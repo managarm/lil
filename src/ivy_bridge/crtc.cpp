@@ -311,15 +311,21 @@ void lil_ivb_shutdown (struct LilGpu* gpu, struct LilCrtc* crtc) {
         *pri_surf = *pri_surf;
     }
 
+    //disable vga: screen off through SR01 first, then disable the VGA plane
+    if (lil_outb && lil_inb) {
+        lil_outb(0x3C4, 1);
+        lil_outb(0x3C5, lil_inb(0x3C5) | (1 << 5));
+        lil_usleep(100);
+    }
+    volatile uint32_t* vga_control = (uint32_t*)(gpu->mmio_start + VGA_CONTROL);
+    set_mask(vga_control, 1, (1u << 31));
+    (void)*vga_control;
+
     //5: disable cpu pipe
     volatile uint32_t* pipe_config = (uint32_t*)(gpu->mmio_start + PIPE_CONF_BASE + crtc->pipe_id * 0x1000);
     set_mask(pipe_config, 0, (1u << 31));
     //6: Wait for CPU pipe off status
     wait_mask(pipe_config, 0, (1 << 30));
-
-    //disable vga
-    volatile uint32_t* vga_control = (uint32_t*)(gpu->mmio_start + VGA_CONTROL);
-    set_mask(vga_control, 1, (1u << 31));
 
     //7: Disable CPU panel fitters
     for (int i = 0; i < 3; i++) {
