@@ -14,7 +14,7 @@ Currently, `lil` is in active development. It might or might not work on your ha
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **PCH split (ILK-style)** | Ironlake | 5 | 🔴 | 🔴 | 🔴 | 🔴 | 🔴 | 🔴 | ➖ | ➖ |
 | | Sandy Bridge | 6 | 🔴 | 🔴 | 🔴 | 🔴 | 🔴 | 🔴 | ➖ | ➖ |
-| | Ivy Bridge | 7 | 🔴 | 🔴 | 🔴 | 🔴 | 🔴 | 🔴 | ➖ | ➖ |
+| | Ivy Bridge | 7 | 🔴 | ✅ | 🔴 | 🔴 | 🔴 | 🔴 | ➖ | ➖ |
 | **DDI (HSW-style)** | Haswell | 7 | 🔴¹ | ➖ | ➖ | 🔴 | 🔴 | 🔴 | ➖ | ➖ |
 | | Broadwell | 8 | 🔴¹ | ➖ | ➖ | 🔴 | 🔴 | 🔴 | ➖ | ➖ |
 | **Gen9 (SKL-style)** | Skylake | 9 | ➖ | ➖ | ➖ | ✅² | 🔴 | 🔴 | ➖ | ➖ |
