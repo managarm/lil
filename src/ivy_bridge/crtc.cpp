@@ -418,6 +418,7 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
     *vtotal = ((mode.vtotal - 1) << 16) | (mode.vactive - 1);
     *vblank = ((mode.vtotal - 1) << 16) | (mode.vactive - 1);
     *vsync = ((mode.vsyncEnd - 1) << 16) | (mode.vsyncStart - 1);
+    *srcsz = ((mode.hactive - 1) << 16) | (mode.vactive - 1);
 
     volatile uint32_t* pipe_m_1      = (uint32_t*)(gpu->mmio_start  + M_1_VALUE_BASE       + 0x1000 * crtc->pipe_id);
     write_fdi_m_n(pipe_m_1, mode.clock);
