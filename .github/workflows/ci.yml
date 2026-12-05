@@ -3,6 +3,22 @@ name: CI
 on: [push, pull_request]
 
 jobs:
+    meson-format:
+        name: Check meson formatting
+        runs-on: ubuntu-24.04
+        container: debian:trixie
+        steps:
+          - name: Install prerequisites
+            run: |
+                set -x
+                apt-get update
+                apt-get install -y python3-pip
+                pip3 install meson --break-system-packages
+          - name: Checkout lil
+            uses: actions/checkout@v7
+          - name: Run meson format
+            run: meson format -qr
+
     build-lil:
         name: Build lil
         runs-on: ubuntu-24.04
