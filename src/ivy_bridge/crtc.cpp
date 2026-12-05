@@ -363,8 +363,9 @@ void lil_ivb_shutdown (struct LilGpu* gpu, struct LilCrtc* crtc) {
                 gpu, crtc->connector,
                 crtc->connector->get_state(gpu, crtc->connector) & ~(1u << 31)
             );
+        lil_sleep(1);
         //c: disable pch transcoder
-        *pch_trans_conf &= ~TRANS_ENABLE;
+        *pch_trans_conf = 0;
         //d: Wait for PCH transcoder off status (PCH transcoder config register transcoder state)
         wait_mask(pch_trans_conf, 0, TRANS_STATE_ENABLE);
         set_mask(pch_trans_workaround, 0, TRANS_WORKAROUND_TIMING_OVERRIDE);
@@ -379,11 +380,14 @@ void lil_ivb_shutdown (struct LilGpu* gpu, struct LilCrtc* crtc) {
         //TODO this should only be done if disabling the last pch transcoder
         set_mask(fdi_rx_ctl, 0, FDI_PCDCLK);
         //clear the auto training bits in the same write as the disable bits
-        set_mask(fdi_tx_ctl, 0, FDI_TX_PLL_ENABLE | (1 << 10));
-        (void)*fdi_tx_ctl;
-        lil_sleep(100);
         set_mask(fdi_rx_ctl, 0, FDI_RX_PLL_ENABLE | (1 << 10));
         (void)*fdi_rx_ctl;
+        set_mask(fdi_tx_ctl, 0, FDI_TX_PLL_ENABLE | (1 << 10));
+        (void)*fdi_tx_ctl;
+
+        *pipe_config &= ~(3u << 27);
+        *pch_trans_workaround &= ~(3u << 27);
+
         lil_sleep(100);
     }
 }
