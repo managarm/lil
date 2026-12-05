@@ -188,15 +188,19 @@ static bool check_params(PllParams params, int refclock, PllLilLimits limits) {
 
     if(dot < limits.dot.min || dot > limits.dot.max)
         return false;
-    if(vco < limits.vco.min || dot > limits.vco.max)
+    if(vco < limits.vco.min || vco > limits.vco.max)
         return false;
     return true;
 }
 
+// PCH DPLL reference: 120 MHz SSC output (see program_dref()).
+static constexpr int PCH_DPLL_REFCLK = 120000;
+
 /*
- * Returns a set of divisors for the desired target clock with the given
+ * Returns the closest set of divisors for the desired target clock with the given
  * refclk, or FALSE.  The returned values represent the clock equation:
  * reflck * (5 * (m1 + 2) + (m2 + 2)) / (n + 2) / p1 / p2.
+ * n, m1 and m2 are register encodings; p1 and p2 are the actual dividers.
  *
  * Target and reference clocks are specified in kHz.
  */
@@ -204,9 +208,8 @@ static bool find_params(PllLilLimits* limits, LilModeInfo* mode, PllParams *para
     bool found = false;
     /* approximately equals target * 0.00585 */
     int target = mode->clock;
-    int err_most = (target >> 8) + (target >> 9);
+    int best_err = (target >> 8) + (target >> 9) + 1;
     int p2 = limits->p2.slow;
-    uint32_t refclk = 120000;
 
     for(int n = limits->n.min; n <= limits->n.max; ++n) {
         for(int m1 = limits->m1.max; m1 >= limits->m1.min; --m1) {
@@ -214,22 +217,21 @@ static bool find_params(PllLilLimits* limits, LilModeInfo* mode, PllParams *para
                 for(int p1 = limits->p1.max; p1 >= limits->p1.min; --p1) {
                     //n, m1, m2, p1, p2;
                     PllParams clock = {n, m1, m2, p1, p2};
-                    if(!check_params(clock, refclk, *limits)) {
+                    if(!check_params(clock, PCH_DPLL_REFCLK, *limits)) {
                         continue;
                     }
-                    int error = abs(compute_dot(clock, refclk) - target);
-                    if(error <= err_most) {
+                    int error = abs(compute_dot(clock, PCH_DPLL_REFCLK) - target);
+                    if(error < best_err) {
                         *params = clock;
+                        best_err = error;
                         found = true;
-                        goto end;
                     }
                 }
             }
         }
     }
-    end:
     return found;
- }
+}
 
 static void set_mask (volatile uint32_t* reg, bool set, uint32_t mask) {
     if (set) {
