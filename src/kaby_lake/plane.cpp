@@ -9,6 +9,9 @@
 #include "src/kaby_lake/watermarks.hpp"
 #include "src/regs.hpp"
 
+#include "regs/cpu_display.hpp"
+#include "regs/mmio.hpp"
+
 namespace {
 
 void wait_for_vblank(LilGpu *gpu, LilPlane *plane) {
@@ -25,16 +28,25 @@ namespace kbl::plane {
 bool update_primary_surface(
     struct LilGpu *gpu, struct LilPlane *plane, GpuAddr surface_address, GpuAddr line_stride
 ) {
+	using namespace regs::cpu;
+
 	if (surface_address & 0xFFF)
 		return false;
 
-	REG(PRI_SURFACE(plane->pipe_id)) = surface_address;
+	regs::Mmio<regs::Generation::KabyLake> mmio{gpu->mmio_start};
+	mmio.write<PRI_SURF>(
+	    static_cast<regs::Pipe>(plane->pipe_id), PRI_SURF::BaseAddress{surface_address}
+	);
 
 	return true;
 }
 
 void page_flip(LilGpu *gpu, LilCrtc *crtc) {
-	REG(PRI_SURFACE(crtc->pipe_id)) = REG(PRI_SURFACE(crtc->pipe_id));
+	using namespace regs::cpu;
+
+	regs::Mmio<regs::Generation::KabyLake> mmio{gpu->mmio_start};
+	auto pipe = static_cast<regs::Pipe>(crtc->pipe_id);
+	mmio.write(pipe, mmio.read<PRI_SURF>(pipe));
 }
 
 namespace {
