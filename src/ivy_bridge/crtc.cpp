@@ -233,6 +233,18 @@ static bool find_params(PllLilLimits* limits, LilModeInfo* mode, PllParams *para
     return found;
 }
 
+// PCH_DREF_CONTROL: SSC source, non-spread source and 120 MHz SSC1 output enabled,
+// as the PCH DPLL uses the SSC input for LVDS.
+static void program_dref(struct LilGpu* gpu) {
+    volatile uint32_t* dref = (uint32_t*)(gpu->mmio_start + 0xC6200);
+    uint32_t val = (2u << 11) | (2u << 9) | (1u << 1);
+    if (*dref != val) {
+        *dref = val;
+        (void)*dref;
+        lil_usleep(200);
+    }
+}
+
 static void set_mask (volatile uint32_t* reg, bool set, uint32_t mask) {
     if (set) {
         *reg = *reg | mask;
@@ -355,6 +367,9 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
     //b: Wait for delay given in panel requirements
     lil_sleep(100);
 
+    //2: Enable PCH clock reference source and PCH SSC modulator, wait for warmup
+    program_dref(gpu);
+
     //this step is reordered due to the way linux does it
     //6: Configure CPU pipe timings, M/N/TU, and other pipe settings
     LilModeInfo mode = crtc->current_mode;
@@ -386,8 +401,6 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
     );
 
     //c: Leave panel power override enabled until later step
-    //2: Enable PCH clock reference source and PCH SSC modulator, wait for warmup
-    ////(already enabled in theory)
     //4: If enabling port on PCH:
     //a: Enable PCH FDI Receiver PLL, wait for warmup plus DMI latency
     volatile uint32_t* fdi_rx_ctl = (uint32_t*)(gpu->mmio_start + FDI_RX_CTL_BASE + 0x1000 * crtc->pipe_id);
