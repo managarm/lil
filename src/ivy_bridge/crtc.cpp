@@ -423,6 +423,10 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
     volatile uint32_t* pipe_m_1      = (uint32_t*)(gpu->mmio_start  + M_1_VALUE_BASE       + 0x1000 * crtc->pipe_id);
     write_fdi_m_n(pipe_m_1, mode.clock);
 
+    //6 bpc with dithering; don't inherit anything else (e.g. the gamma mode) from the firmware
+    volatile uint32_t* pipe_config = (uint32_t*)(gpu->mmio_start + PIPE_CONF_BASE + crtc->pipe_id * 0x1000);
+    *pipe_config = 0x50;
+
     //enable connector again (done here because of linux)
     crtc->connector->set_state(
         gpu, crtc->connector,
@@ -439,7 +443,8 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
     volatile uint32_t* pch_trans_workaround = (uint32_t*)(gpu->mmio_start + TRANS_WORKAROUND_REG_BASE + 0x1000 * crtc->pipe_id);
     volatile uint32_t* dpll_sel = (uint32_t*)(gpu->mmio_start + DPLL_SEL);
     uint32_t val = *fdi_rx_ctl;
-    val &= ~(7 << 19) | (0x7 << 16);
+    val &= ~((7 << 19) | (7 << 16));
+    val |= 2 << 16; // 6 bpc
     *fdi_rx_ctl = val | FDI_RX_PLL_ENABLE;
     (void)*fdi_rx_ctl;
     lil_sleep(10);
@@ -452,8 +457,7 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
     (void)*fdi_tx_ctl;
     lil_sleep(10);
     //7: Enable CPU pipe
-    volatile uint32_t* pipe_config = (uint32_t*)(gpu->mmio_start + PIPE_CONF_BASE + crtc->pipe_id * 0x1000);
-    set_mask(pipe_config, 1, PIPE_ENABLE | (1 << 14));
+    set_mask(pipe_config, 1, PIPE_ENABLE);
     (void)*pipe_config;
     //8: Configure and enable CPU planes TODO do this based on planes
     volatile uint32_t* pri_surf = (uint32_t*)(gpu->mmio_start + PRI_SURF_BASE + 0x1000 * crtc->pipe_id);
