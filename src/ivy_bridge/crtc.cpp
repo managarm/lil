@@ -233,6 +233,20 @@ static bool find_params(PllLilLimits* limits, LilModeInfo* mode, PllParams *para
     return found;
 }
 
+static uint32_t pch_fp_value(PllParams params) {
+	return (params.n << 16) | (params.m1 << 8) | params.m2;
+}
+
+static uint32_t pch_lvds_dpll_value(PllParams params) {
+	uint32_t p1 = 1u << (params.p1 - 1);
+	uint32_t val = 2u << 26; // mode: LVDS
+	val |= (params.p2 == 7 ? 1u : 0u) << 24; // P2: /14 single channel, /7 dual channel
+	val |= p1 << 16; // P1 for FPx0
+	val |= 3u << 13; // reference: SSC input
+	val |= p1; // P1 for FPx1
+	return val;
+}
+
 // PCH_DREF_CONTROL: SSC source, non-spread source and 120 MHz SSC1 output enabled,
 // as the PCH DPLL uses the SSC input for LVDS.
 static void program_dref(struct LilGpu* gpu) {
@@ -356,8 +370,10 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
     lil_sleep(10);
     PllParams params = {};
     if (!find_params(&crtc->connector->limits, &crtc->current_mode, &params)) {
-        //todo errors
+        lil_log(ERROR, "ivb: no PCH DPLL divisors for %u kHz\n", crtc->current_mode.clock);
+        return;
     }
+    LilModeInfo mode = crtc->current_mode;
 
     //1: Enable panel power as needed to retrieve panel configuration
     //a: Enable panel power override using AUX VDD enable override bit
@@ -370,9 +386,16 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
     //2: Enable PCH clock reference source and PCH SSC modulator, wait for warmup
     program_dref(gpu);
 
+    //configure PCH DPLL A; it gets enabled after FDI training
+    volatile uint32_t* dpll_a_ctl = (uint32_t*)(gpu->mmio_start + DPLLA_CTL);
+    uint32_t dpll_val = pch_lvds_dpll_value(params);
+    *(volatile uint32_t*)(gpu->mmio_start + 0xC6040) = pch_fp_value(params);
+    *(volatile uint32_t*)(gpu->mmio_start + 0xC6044) = pch_fp_value(params);
+    *dpll_a_ctl = dpll_val;
+    (void)*dpll_a_ctl;
+
     //this step is reordered due to the way linux does it
     //6: Configure CPU pipe timings, M/N/TU, and other pipe settings
-    LilModeInfo mode = crtc->current_mode;
     volatile uint32_t* htotal = (uint32_t*)(gpu->mmio_start + HTOTAL_BASE + 0x1000 * crtc->pipe_id);
     volatile uint32_t* hblank = (uint32_t*)(gpu->mmio_start + HBLANK_BASE + 0x1000 * crtc->pipe_id);
     volatile uint32_t* hsync = (uint32_t*)(gpu->mmio_start  + HSYNC_BASE  + 0x1000 * crtc->pipe_id);
@@ -409,8 +432,6 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
     //register used for different kinds of workarounds, the singular bits are unknown
     volatile uint32_t* pch_trans_workaround = (uint32_t*)(gpu->mmio_start + TRANS_WORKAROUND_REG_BASE + 0x1000 * crtc->pipe_id);
     volatile uint32_t* dpll_sel = (uint32_t*)(gpu->mmio_start + DPLL_SEL);
-    volatile uint32_t* dpll_a_ctl = (uint32_t*)(gpu->mmio_start + DPLLA_CTL);
-    volatile uint32_t* dpll_b_ctl = (uint32_t*)(gpu->mmio_start + DPLLB_CTL);
     uint32_t val = *fdi_rx_ctl;
     val &= ~(7 << 19) | (0x7 << 16);
     *fdi_rx_ctl = val | FDI_RX_PLL_ENABLE;
@@ -659,11 +680,16 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
 	    //d: Configure DPLL_SEL to set the DPLL to transcoder mapping and enable DPLL to the transcoder
         //TODO set DPLL_SEL based on the actual dpll chosen
         //in general figure out how dpll sharing works
-        uint8_t pipe_to_sel_bit[] = {3, 7, 11};
-	    set_mask(dpll_sel, 1, (1 << pipe_to_sel_bit[crtc->pipe_id]));
-        set_mask(dpll_a_ctl, 1, (1u << 31));
-        (void)dpll_a_ctl;
-        lil_sleep(100);
+        //c: enable PCH DPLL A first and wait for warmup
+        *dpll_a_ctl = dpll_val | (1u << 31);
+        (void)*dpll_a_ctl;
+        lil_usleep(150);
+        //per transcoder: enable bit 3/7/11, DPLL select bit 0/4/8 (0 = DPLL A)
+        val = *dpll_sel;
+        val &= ~(1u << (4 * crtc->pipe_id));
+        val |= 1u << (3 + 4 * crtc->pipe_id);
+        *dpll_sel = val;
+        (void)*dpll_sel;
 	    //f: Configure PCH transcoder timings, M/N/TU, and other transcoder settings
         volatile uint32_t* pch_htotal = (uint32_t*)(gpu->mmio_start + PCH_HTOTAL_BASE + 0x1000 * crtc->pipe_id);
         volatile uint32_t* pch_hblank = (uint32_t*)(gpu->mmio_start + PCH_HBLANK_BASE + 0x1000 * crtc->pipe_id);
