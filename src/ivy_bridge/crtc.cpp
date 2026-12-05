@@ -297,6 +297,7 @@ void lil_ivb_shutdown (struct LilGpu* gpu, struct LilCrtc* crtc) {
     //3: Disable panel power through panel power sequencing (this does not seem to be done in linux so for now we don't do it)
     volatile uint32_t* pp_control = (uint32_t*)(gpu->mmio_start + PP_CONTROL);
     volatile uint32_t* pp_status = (uint32_t*)(gpu->mmio_start + PP_STATUS);
+    *pp_control |= 0xABCD0000; // unlock the panel power sequencer registers
     set_mask(pp_control, 0, PP_ON);
     wait_mask(pp_status, 0, PP_STATUS_ON);
 
@@ -385,13 +386,9 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
     }
     LilModeInfo mode = crtc->current_mode;
 
-    //1: Enable panel power as needed to retrieve panel configuration
-    //a: Enable panel power override using AUX VDD enable override bit
     volatile uint32_t* pp_control = (uint32_t*)(gpu->mmio_start + PP_CONTROL);
     volatile uint32_t* pp_status = (uint32_t*)(gpu->mmio_start + PP_STATUS);
-    set_mask(pp_control, 1, (1 << 3));
-    //b: Wait for delay given in panel requirements
-    lil_sleep(100);
+    *pp_control |= 0xABCD0000; // unlock the panel power sequencer registers
 
     //LVDS port on transcoder A with active-low syncs
     //TODO: take sync polarity, 18/24 bit and channel count from the mode/VBT
@@ -433,7 +430,6 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
     volatile uint32_t* pipe_config = (uint32_t*)(gpu->mmio_start + PIPE_CONF_BASE + crtc->pipe_id * 0x1000);
     *pipe_config = 0x50;
 
-    //c: Leave panel power override enabled until later step
     //4: If enabling port on PCH:
     //a: Enable PCH FDI Receiver PLL, wait for warmup plus DMI latency
     volatile uint32_t* fdi_rx_ctl = (uint32_t*)(gpu->mmio_start + FDI_RX_CTL_BASE + 0x1000 * crtc->pipe_id);
