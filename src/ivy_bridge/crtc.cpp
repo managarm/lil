@@ -15,7 +15,7 @@
 #define  plane_ctl_off 0x1000
 #define  PIPE_CONF_BASE 0x70008
 #define  VGA_CONTROL 0x41000
-#define  PF_CTRL_BASE 0x68880
+#define  PF_CTRL_BASE 0x68080
 #define  PF_WIN_SZ_BASE 0x68074
 #define  PF_WIN_POS_BASE 0x68070
 #define  panel_fitter_reg_off 0x800
@@ -53,7 +53,7 @@
 #define  HTOTAL_BASE 0x60000
 #define  HBLANK_BASE 0x60004
 #define  HSYNC_BASE 0x60008
-#define  VTOTAL_BASE 0x60008
+#define  VTOTAL_BASE 0x6000C
 #define  VBLANK_BASE 0x60010
 #define  VSYNC_BASE 0x60014
 #define  SRCSZ_BASE 0x6001C
@@ -81,7 +81,7 @@
 #define  FDI_RX_FDI_DELAY_90 (0x90 << 0)
 #define  FDI_RX_IIR 0xf0014
 #define  DPLLA_CTL 0xC6014
-#define  DPLLB_CTL 0xC6014
+#define  DPLLB_CTL 0xC6018
 #define  PCH_HTOTAL_BASE 0xE0000
 #define  PCH_HBLANK_BASE 0xE0004
 #define  PCH_HSYNC_BASE 0xE0008
