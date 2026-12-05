@@ -259,6 +259,15 @@ static void program_dref(struct LilGpu* gpu) {
     }
 }
 
+// FDI data and link M/N for 6 bpc over one lane at 270 MHz, with a TU size of 64.
+static void write_fdi_m_n(volatile uint32_t* data_m, uint32_t pixel_clock) {
+    uint64_t clock = pixel_clock;
+    data_m[0] = (0b111111 << 25) | (uint32_t)(clock * 18 * 0x800000 / (270000 * 8));
+    data_m[1] = 0x800000;
+    data_m[4] = (uint32_t)(clock * 0x100000 / 270000);
+    data_m[5] = 0x100000;
+}
+
 static void set_mask (volatile uint32_t* reg, bool set, uint32_t mask) {
     if (set) {
         *reg = *reg | mask;
@@ -411,11 +420,7 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
     *vsync = ((mode.vsyncEnd - 1) << 16) | (mode.vsyncStart - 1);
 
     volatile uint32_t* pipe_m_1      = (uint32_t*)(gpu->mmio_start  + M_1_VALUE_BASE       + 0x1000 * crtc->pipe_id);
-    volatile uint32_t* pipe_n_1      = (uint32_t*)(gpu->mmio_start  + N_1_VALUE_BASE       + 0x1000 * crtc->pipe_id);
-    volatile uint32_t* pipe_link_m_1 = (uint32_t*)(gpu->mmio_start  + LINK_M_1_VALUE_BASE  + 0x1000 * crtc->pipe_id);
-    volatile uint32_t* pipe_link_n_1 = (uint32_t*)(gpu->mmio_start  + LINK_N_1_VALUE_BASE  + 0x1000 * crtc->pipe_id);
-    *pipe_m_1 = (0b111111 << 25) | compute_m(params);
-    *pipe_n_1 = params.n;
+    write_fdi_m_n(pipe_m_1, mode.clock);
 
     //enable connector again (done here because of linux)
     crtc->connector->set_state(
@@ -705,11 +710,7 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
         *pch_vsync = ((mode.vsyncEnd - 1) << 16) | (mode.vsyncStart - 1);
 
         volatile uint32_t* pch_pipe_m_1      = (uint32_t*)(gpu->mmio_start  + PCH_M_1       + 0x1000 * crtc->pipe_id);
-        volatile uint32_t* pch_pipe_n_1      = (uint32_t*)(gpu->mmio_start  + PCH_N_1       + 0x1000 * crtc->pipe_id);
-        volatile uint32_t* pch_pipe_link_m_1 = (uint32_t*)(gpu->mmio_start  + PCH_LINK_M_1  + 0x1000 * crtc->pipe_id);
-        volatile uint32_t* pch_pipe_link_n_1 = (uint32_t*)(gpu->mmio_start  + PCH_LINK_N_1  + 0x1000 * crtc->pipe_id);
-        *pch_pipe_m_1 = (0b111111 << 25) | compute_m(params);
-        *pch_pipe_n_1 = params.n;
+        write_fdi_m_n(pch_pipe_m_1, mode.clock);
         //the following procedure is not documented in the intel PRMs
         uint32_t temp = *fdi_tx_ctl;
         temp &= ~FDI_LINK_TRAIN_NONE_IVB;
