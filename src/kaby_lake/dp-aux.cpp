@@ -324,7 +324,7 @@ void read_edid(struct LilGpu *gpu, LilConnector *con, DisplayData *buf) {
 #define DP_DUAL_MODE_ADDR 0x40
 
 bool dual_mode_read(LilGpu *gpu, LilConnector *con, uint8_t offset, void *buffer, size_t size) {
-	if (gmbus_read(gpu, con, DP_DUAL_MODE_ADDR, offset, size, (uint8_t *)(buffer))
+	if (gmbus::read(gpu, con, DP_DUAL_MODE_ADDR, offset, size, (uint8_t *)(buffer))
 	    != LilError::LIL_SUCCESS)
 		return false;
 

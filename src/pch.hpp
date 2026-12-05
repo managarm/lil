@@ -2,8 +2,19 @@
 
 #include <lil/intel.h>
 
+enum LilPchGen {
+	INVALID_PCH_GEN,
+	NO_PCH,
+	WPT,
+	LPT,
+	LPT_LP,
+	SPT,
+	SPT_LP,
+	KBP,
+};
+
 namespace pch {
 
 void get_gen(LilGpu *gpu);
 
-}
+} // namespace pch

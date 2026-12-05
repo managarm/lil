@@ -281,7 +281,9 @@ static void wait_mask(volatile uint32_t *reg, bool set, uint32_t mask) {
 	}
 }
 
-void lil_ivb_shutdown(struct LilGpu *gpu, struct LilCrtc *crtc) {
+namespace ivb::crtc {
+
+void shutdown(LilGpu *gpu, LilCrtc *crtc) {
 	// TODO: it might be necessary to disable interrupts for the gpu here.
 	// or at least underrun reporting since there is apparently an hw bug
 	// that raises them during modesetting.
@@ -400,7 +402,7 @@ void lil_ivb_shutdown(struct LilGpu *gpu, struct LilCrtc *crtc) {
 }
 
 // TODO check what "panel requirements" are
-void lil_ivb_commit_modeset(struct LilGpu *gpu, struct LilCrtc *crtc) {
+void commit_modeset(LilGpu *gpu, LilCrtc *crtc) {
 	lil_sleep(10);
 	PllParams params = {};
 	if (!find_params(&crtc->connector->limits, &crtc->current_mode, &params)) {
@@ -794,3 +796,5 @@ void lil_ivb_commit_modeset(struct LilGpu *gpu, struct LilCrtc *crtc) {
 	*cpu_backlight_ctl = 0xffff;
 	set_mask(pp_control, 1, (1 << 2));
 }
+
+} // namespace ivb::crtc

@@ -79,7 +79,7 @@ void kbl_crtc_init(LilGpu *lil_gpu, LilCrtc *crtc) {
 
 	crtc->pll_id = pll_id;
 
-	auto f = vbt_get_bdb_block<bdb_fixed_mode_set>(gpu->vbt_header);
+	auto f = vbt::get_bdb_block<bdb_fixed_mode_set>(gpu->vbt_header);
 	if (f) {
 		/* TODO: handle the VBT bdb block for fixed mode set */
 		lil_assert(!f->feature_enable);
@@ -188,7 +188,7 @@ void init_gpu(LilGpu *lil_gpu) {
 
 	wm_latency_setup(gpu);
 
-	vbt_setup_children(gpu);
+	vbt::setup_children(gpu);
 
 	for (size_t i = 0; i < gpu->num_connectors; i++) {
 		lil_log(INFO, "pre-enabling connector %lu\n", i);

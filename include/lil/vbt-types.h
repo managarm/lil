@@ -2,6 +2,10 @@
 
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 struct vbt_header {
 	uint8_t signature[20];
 	uint16_t version;
@@ -12,3 +16,7 @@ struct vbt_header {
 	uint32_t bdb_offset;
 	uint32_t aim_offset[4];
 } __attribute__((packed));
+
+#ifdef __cplusplus
+}
+#endif

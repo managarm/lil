@@ -13,13 +13,13 @@ namespace kbl::encoder {
 void edp_init(LilGpu *lil_gpu, LilEncoder *enc) {
 	auto gpu = static_cast<Gpu *>(lil_gpu);
 
-	auto lvds_options = vbt_get_bdb_block<bdb_lvds_options>(gpu->vbt_header);
-	auto edp = vbt_get_bdb_block<bdb_edp>(gpu->vbt_header);
+	auto lvds_options = vbt::get_bdb_block<bdb_lvds_options>(gpu->vbt_header);
+	auto edp = vbt::get_bdb_block<bdb_edp>(gpu->vbt_header);
 	if (!edp)
 		lil_panic("BDB eDP not found");
 
 	uint8_t panel_type = lvds_options->panel_type;
-	auto lfp_blc = vbt_get_bdb_block<bdb_lfp_blc>(gpu->vbt_header);
+	auto lfp_blc = vbt::get_bdb_block<bdb_lfp_blc>(gpu->vbt_header);
 
 	enc->edp.backlight_control_method_type = lfp_blc->backlight_control[panel_type].type & 0xF;
 	enc->edp.backlight_inverter_type = lfp_blc->panel[panel_type].type & 3;
@@ -30,7 +30,7 @@ void edp_init(LilGpu *lil_gpu, LilEncoder *enc) {
 
 	enc->edp.ssc_bits = (lvds_options->ssc_bits >> panel_type) & 1;
 
-	auto general_defs = vbt_get_bdb_block<bdb_general_definitions>(gpu->vbt_header);
+	auto general_defs = vbt::get_bdb_block<bdb_general_definitions>(gpu->vbt_header);
 
 	if (gpu->connectors[0].ddi_id) {
 		enc->edp.edp_max_lanes = 4;
@@ -108,7 +108,7 @@ void edp_init(LilGpu *lil_gpu, LilEncoder *enc) {
 			break;
 	}
 
-	auto general_features = vbt_get_bdb_block<bdb_general_features>(gpu->vbt_header);
+	auto general_features = vbt::get_bdb_block<bdb_general_features>(gpu->vbt_header);
 	if (!general_features)
 		lil_panic("BDB general features not found");
 
@@ -119,13 +119,13 @@ void edp_init(LilGpu *lil_gpu, LilEncoder *enc) {
 void dp_init(LilGpu *lil_gpu, LilEncoder *enc, struct child_device *dev) {
 	auto gpu = static_cast<Gpu *>(lil_gpu);
 
-	auto general_features = vbt_get_bdb_block<bdb_general_features>(gpu->vbt_header);
+	auto general_features = vbt::get_bdb_block<bdb_general_features>(gpu->vbt_header);
 	if (!general_features)
 		lil_panic("BDB general features not found");
 
 	enc->dp.vbios_hotplug_support = general_features->vbios_hotplug_support;
 
-	auto general_defs = vbt_get_bdb_block<bdb_general_definitions>(gpu->vbt_header);
+	auto general_defs = vbt::get_bdb_block<bdb_general_definitions>(gpu->vbt_header);
 	enc->dp.ddc_pin = dev->ddc_pin;
 	enc->dp.aux_ch = dev->aux_channel;
 	enc->dp.onboard_redriver_emph_vswing = dev->onboard_redriver & 0x3f;
@@ -136,7 +136,7 @@ void dp_init(LilGpu *lil_gpu, LilEncoder *enc, struct child_device *dev) {
 void hdmi_init(LilGpu *lil_gpu, LilEncoder *enc, struct child_device *dev) {
 	auto gpu = static_cast<Gpu *>(lil_gpu);
 
-	auto general_defs = vbt_get_bdb_block<bdb_general_definitions>(gpu->vbt_header);
+	auto general_defs = vbt::get_bdb_block<bdb_general_definitions>(gpu->vbt_header);
 
 	uint8_t iboost_level = 0;
 	switch (dev->hdmi_iboost_level) {

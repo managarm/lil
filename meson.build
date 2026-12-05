@@ -19,7 +19,6 @@ public_headers = files(
     'include/lil/fourcc.h',
     'include/lil/imports.h',
     'include/lil/intel.h',
-    'include/lil/pch.h',
     'include/lil/vbt-types.h',
     'include/lil/vbt.h',
 )
@@ -66,7 +65,7 @@ sources = files(
 )
 
 util_sources = files(
-	'utils/linux.c',
+	'utils/linux.cpp',
 )
 
 util_vbt_sources = util_sources + files(

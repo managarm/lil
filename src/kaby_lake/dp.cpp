@@ -261,7 +261,7 @@ LilConnectorInfo get_connector_info(LilGpu *lil_gpu, struct LilConnector *connec
 			continue;
 		}
 
-		edid_timing_to_mode(&edid, edid.detailTimings[i], &info[j++]);
+		edid::timing_to_mode(&edid, edid.detailTimings[i], &info[j++]);
 	}
 
 	ret.modes = info;

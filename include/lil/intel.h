@@ -4,7 +4,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <lil/pch.h>
 #ifdef __cplusplus
 extern "C" {
 #endif

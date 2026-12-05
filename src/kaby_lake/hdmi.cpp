@@ -119,7 +119,7 @@ bool pre_enable(LilGpu *lil_gpu, LilConnector *con) {
 	LilModeInfo out = {};
 	uint8_t signature[8] = {};
 	uint8_t null = 0;
-	if (!gmbus_read(gpu, con, 0x50, 0, 8, signature))
+	if (!gmbus::read(gpu, con, 0x50, 0, 8, signature))
 		return false;
 	bool init = !is_lspcon_adaptor(gpu, con->crtc); // TODO: do a signature check
 	return init;
@@ -127,7 +127,7 @@ bool pre_enable(LilGpu *lil_gpu, LilConnector *con) {
 
 bool is_connected(LilGpu *gpu, LilConnector *con) {
 	DisplayData edid = {};
-	bool read = gmbus_read(gpu, con, 0x50, 0, 128, reinterpret_cast<uint8_t *>(&edid));
+	bool read = gmbus::read(gpu, con, 0x50, 0, 128, reinterpret_cast<uint8_t *>(&edid));
 
 	if (!read)
 		return false;
@@ -142,7 +142,7 @@ LilConnectorInfo get_connector_info(LilGpu *gpu, LilConnector *con) {
 	LilModeInfo *info = (LilModeInfo *)lil_malloc(sizeof(LilModeInfo) * 4);
 
 	DisplayData edid = {};
-	bool read = gmbus_read(gpu, con, 0x50, 0, 128, reinterpret_cast<uint8_t *>(&edid));
+	bool read = gmbus::read(gpu, con, 0x50, 0, 128, reinterpret_cast<uint8_t *>(&edid));
 
 	int j = 0;
 	for (int i = 0; i < 4; i++) { // Maybe 4 Detailed Timings
@@ -153,7 +153,7 @@ LilConnectorInfo get_connector_info(LilGpu *gpu, LilConnector *con) {
 		if (con->type == HDMI && edid.detailTimings[i].pixelClock * 10 > 300000)
 			continue;
 
-		edid_timing_to_mode(&edid, edid.detailTimings[i], &info[j++]);
+		edid::timing_to_mode(&edid, edid.detailTimings[i], &info[j++]);
 	}
 
 	ret.modes = info;

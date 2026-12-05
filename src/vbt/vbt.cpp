@@ -88,28 +88,30 @@ const struct vbt_header *lil_vbt_locate(LilGpu *lil_gpu) {
 	return vbt_header;
 }
 
-void vbt_init(LilGpu *lil_gpu) {
+namespace vbt {
+
+void init(LilGpu *lil_gpu) {
 	auto gpu = static_cast<Gpu *>(lil_gpu);
 
 	gpu->vbt_header = lil_vbt_locate(lil_gpu);
 	lil_log(VERBOSE, "lil: gpu->vbt_header addr 0x%lx\n", (uintptr_t)gpu->vbt_header);
 
-	const struct bdb_header *bdb_hdr = vbt_get_bdb_header(gpu->vbt_header);
+	const struct bdb_header *bdb_hdr = get_bdb_header(gpu->vbt_header);
 	if (!bdb_hdr)
 		lil_panic("BDB header not found");
 
-	auto driver_features_block = vbt_get_bdb_block<bdb_driver_features>(gpu->vbt_header);
+	auto driver_features_block = get_bdb_block<bdb_driver_features>(gpu->vbt_header);
 	if (!driver_features_block)
 		lil_panic("BDB driver features not found");
 
-	auto general_defs = vbt_get_bdb_block<bdb_general_definitions>(gpu->vbt_header);
+	auto general_defs = get_bdb_block<bdb_general_definitions>(gpu->vbt_header);
 	if (!general_defs)
 		lil_panic("BDB general definitions not found");
 }
 
 namespace {
 
-uint32_t vbt_handle_to_port(uint32_t handle) {
+uint32_t handle_to_port(uint32_t handle) {
 	switch (handle) {
 		case 4:
 			return 0;
@@ -126,7 +128,7 @@ uint32_t vbt_handle_to_port(uint32_t handle) {
 	}
 }
 
-enum LilAuxChannel vbt_parse_aux_channel(uint8_t aux_ch) {
+enum LilAuxChannel parse_aux_channel(uint8_t aux_ch) {
 	switch (aux_ch) {
 		case 0x40:
 			return AUX_CH_A;
@@ -159,14 +161,14 @@ enum LilAuxChannel vbt_parse_aux_channel(uint8_t aux_ch) {
 
 } // namespace
 
-void vbt_setup_children(LilGpu *lil_gpu) {
+void setup_children(LilGpu *lil_gpu) {
 	auto gpu = static_cast<Gpu *>(lil_gpu);
 	size_t con_id = 0;
 
 	const struct bdb_driver_features *driver_features =
-	    vbt_get_bdb_block<bdb_driver_features>(gpu->vbt_header);
+	    get_bdb_block<bdb_driver_features>(gpu->vbt_header);
 	const struct bdb_general_definitions *general_defs =
-	    vbt_get_bdb_block<bdb_general_definitions>(gpu->vbt_header);
+	    get_bdb_block<bdb_general_definitions>(gpu->vbt_header);
 
 	if (driver_features->lvds_config != LVDS_CONFIG_NONE && !skipEmbeddedDisplayPort) {
 		auto dev = reinterpret_cast<const child_device *>(&general_defs->child_dev);
@@ -179,9 +181,9 @@ void vbt_setup_children(LilGpu *lil_gpu) {
 		con->id = 0;
 		con->type = EDP;
 		con->on_pch = true;
-		con->ddi_id = vbt_dvo_to_ddi(dev->dvo_port);
+		con->ddi_id = dvo_to_ddi(dev->dvo_port);
 		lil_assert(con->ddi_id == 0 || con->ddi_id == 3);
-		con->aux_ch = vbt_parse_aux_channel(dev->aux_channel);
+		con->aux_ch = parse_aux_channel(dev->aux_channel);
 
 		con->get_connector_info = kbl::dp::get_connector_info;
 		con->is_connected = kbl::dp::is_connected;
@@ -225,10 +227,10 @@ void vbt_setup_children(LilGpu *lil_gpu) {
 			case DEVICE_TYPE_DP: {
 				LilConnector *con = &gpu->connectors[con_id];
 
-				con->id = vbt_handle_to_port(dev->handle);
+				con->id = handle_to_port(dev->handle);
 				con->type = DISPLAYPORT;
-				con->ddi_id = vbt_dvo_to_ddi(dev->dvo_port);
-				con->aux_ch = vbt_parse_aux_channel(dev->aux_channel);
+				con->ddi_id = dvo_to_ddi(dev->dvo_port);
+				con->aux_ch = parse_aux_channel(dev->aux_channel);
 
 				con->get_connector_info = kbl::dp::get_connector_info;
 				con->is_connected = kbl::dp::is_connected;
@@ -263,10 +265,10 @@ void vbt_setup_children(LilGpu *lil_gpu) {
 			case DEVICE_TYPE_HDMI: {
 				LilConnector *con = &gpu->connectors[con_id];
 
-				con->id = vbt_handle_to_port(dev->handle);
+				con->id = handle_to_port(dev->handle);
 				con->type = HDMI;
-				con->ddi_id = vbt_dvo_to_ddi(dev->dvo_port);
-				con->aux_ch = vbt_parse_aux_channel(dev->aux_channel);
+				con->ddi_id = dvo_to_ddi(dev->dvo_port);
+				con->aux_ch = parse_aux_channel(dev->aux_channel);
 
 				con->get_connector_info = kbl::hdmi::get_connector_info;
 				con->is_connected = kbl::hdmi::is_connected;
@@ -299,11 +301,11 @@ void vbt_setup_children(LilGpu *lil_gpu) {
 			case DEVICE_TYPE_DP_DUAL_MODE: {
 				LilConnector *con = &gpu->connectors[con_id];
 
-				con->id = vbt_handle_to_port(dev->handle);
+				con->id = handle_to_port(dev->handle);
 				// TODO: don't hardcode this to HDMI
 				con->type = HDMI;
-				con->ddi_id = vbt_dvo_to_ddi(dev->dvo_port);
-				con->aux_ch = vbt_parse_aux_channel(dev->aux_channel);
+				con->ddi_id = dvo_to_ddi(dev->dvo_port);
+				con->aux_ch = parse_aux_channel(dev->aux_channel);
 
 				con->get_connector_info = kbl::hdmi::get_connector_info;
 				con->is_connected = kbl::hdmi::is_connected;
@@ -341,3 +343,5 @@ void vbt_setup_children(LilGpu *lil_gpu) {
 
 	gpu->num_connectors = con_id;
 }
+
+} // namespace vbt
