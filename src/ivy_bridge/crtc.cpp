@@ -286,10 +286,6 @@ static void wait_mask (volatile uint32_t* reg, bool set, uint32_t mask) {
 }
 
 void lil_ivb_shutdown (struct LilGpu* gpu, struct LilCrtc* crtc) {
-    //disable the backlight
-    volatile uint32_t* cpu_backlight_ctl = (uint32_t*)(gpu->mmio_start + BLC_PWM_CPU_CTL);
-    *cpu_backlight_ctl = 0;
-
     //TODO: it might be necessary to disable interrupts for the gpu here.
     //or at least underrun reporting since there is apparently an hw bug
     //that raises them during modesetting.
@@ -300,6 +296,10 @@ void lil_ivb_shutdown (struct LilGpu* gpu, struct LilCrtc* crtc) {
     *pp_control |= 0xABCD0000; // unlock the panel power sequencer registers
     set_mask(pp_control, 0, PP_ON);
     wait_mask(pp_status, 0, PP_STATUS_ON);
+
+    //disable the backlight
+    volatile uint32_t* cpu_backlight_ctl = (uint32_t*)(gpu->mmio_start + BLC_PWM_CPU_CTL);
+    *cpu_backlight_ctl = 0;
 
     //4: Disable CPU planes (VGA or hires)
     volatile uint32_t* primary_plane_control = (uint32_t*)(gpu->mmio_start + PRI_CTL_BASE + crtc->pipe_id * 0x1000);
