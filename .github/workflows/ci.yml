@@ -12,8 +12,8 @@ jobs:
             run: |
                 set -x
                 apt-get update
-                apt-get install -y gcc ninja-build clang-tidy python3-pip
-                pip3 install meson --break-system-packages
+                apt-get install -y gcc ninja-build clang-tidy python3-pip git
+                pip3 install meson clang-format --break-system-packages
           - name: Checkout lil
             uses: actions/checkout@v2
           - name: Prepare build
@@ -41,3 +41,8 @@ jobs:
           - name: Run clang-tidy
             run: |
                 run-clang-tidy -config-file .clang-tidy -p build -extra-arg=-fno-caret-diagnostics -warnings-as-errors=* -quiet "\.(h|c|cpp|hpp)$"
+          - name: Check formatting
+            run: |
+                git config --global --add safe.directory "$GITHUB_WORKSPACE"
+                ninja clang-format-check
+            working-directory: build/
