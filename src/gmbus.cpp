@@ -39,14 +39,17 @@
 #define GMBUS_SW_READY (1 << 30)
 #define GMBUS_CLEAR_INTERRUPT (1 << 31)
 
+namespace gmbus {
+
+namespace {
+
 enum class GmbusStatus {
 	Success,
 	Nak,
 	Timeout,
 };
 
-static bool
-gmbus2_wait_for_mask(LilGpu *gpu, LilConnector *con, uint32_t mask, bool wait_for_unset) {
+bool wait_for_gmbus2_mask(LilGpu *gpu, LilConnector *con, uint32_t mask, bool wait_for_unset) {
 	size_t tries = 0;
 	while (true) {
 		uint32_t status = REG(GMBUS2);
@@ -63,7 +66,7 @@ gmbus2_wait_for_mask(LilGpu *gpu, LilConnector *con, uint32_t mask, bool wait_fo
 	return true;
 }
 
-static uint8_t ddc_pin(LilConnector *con) {
+uint8_t ddc_pin(LilConnector *con) {
 	switch (con->type) {
 		case DISPLAYPORT:
 			return con->encoder->dp.ddc_pin;
@@ -76,7 +79,7 @@ static uint8_t ddc_pin(LilConnector *con) {
 	}
 }
 
-static void gmbus_setup(LilGpu *gpu, LilConnector *con) {
+void setup(LilGpu *gpu, LilConnector *con) {
 	REG(GMBUS0) = ddc_pin(con);
 
 	uint32_t status = REG(GMBUS2);
@@ -84,11 +87,11 @@ static void gmbus_setup(LilGpu *gpu, LilConnector *con) {
 	if (status & (GMBUS_NAK)) {
 		REG(GMBUS1) = (1 << 31);
 		REG(GMBUS1) = 0;
-		lil_assert(gmbus2_wait_for_mask(gpu, con, 0x200, true));
+		lil_assert(wait_for_gmbus2_mask(gpu, con, 0x200, true));
 	}
 }
 
-static GmbusStatus gmbus_wait_progress(LilGpu *gpu, LilConnector *con) {
+GmbusStatus wait_progress(LilGpu *gpu, LilConnector *con) {
 	size_t tries = 0;
 
 	while (1) {
@@ -97,7 +100,7 @@ static GmbusStatus gmbus_wait_progress(LilGpu *gpu, LilConnector *con) {
 		if (status & (GMBUS_NAK)) {
 			REG(GMBUS1) = (1 << 31);
 			REG(GMBUS1) = 0;
-			lil_assert(gmbus2_wait_for_mask(gpu, con, 0x200, true));
+			lil_assert(wait_for_gmbus2_mask(gpu, con, 0x200, true));
 			return GmbusStatus::Nak;
 		}
 
@@ -109,7 +112,7 @@ static GmbusStatus gmbus_wait_progress(LilGpu *gpu, LilConnector *con) {
 	}
 }
 
-static GmbusStatus gmbus_wait_completion(LilGpu *gpu, LilConnector *con) {
+GmbusStatus wait_completion(LilGpu *gpu, LilConnector *con) {
 	size_t tries = 0;
 
 	while (1) {
@@ -118,7 +121,7 @@ static GmbusStatus gmbus_wait_completion(LilGpu *gpu, LilConnector *con) {
 		if (status & (GMBUS_NAK)) {
 			REG(GMBUS1) = (1 << 31);
 			REG(GMBUS1) = 0;
-			lil_assert(gmbus2_wait_for_mask(gpu, con, 0x200, true));
+			lil_assert(wait_for_gmbus2_mask(gpu, con, 0x200, true));
 			return GmbusStatus::Nak;
 		}
 
@@ -130,7 +133,7 @@ static GmbusStatus gmbus_wait_completion(LilGpu *gpu, LilConnector *con) {
 	}
 }
 
-static bool gmbus_transfer(
+bool transfer(
     LilGpu *gpu,
     LilConnector *con,
     uint8_t offset,
@@ -174,7 +177,7 @@ static bool gmbus_transfer(
 		gmbus_command_val |= GMBUS_WRITE;
 
 retry:
-	gmbus_setup(gpu, con);
+	setup(gpu, con);
 
 	if (write)
 		write_stream();
@@ -182,7 +185,7 @@ retry:
 	REG(GMBUS1) = gmbus_command_val;
 
 	if (write)
-		if (status = gmbus_wait_progress(gpu, con); status != GmbusStatus::Success) {
+		if (status = wait_progress(gpu, con); status != GmbusStatus::Success) {
 			if (status == GmbusStatus::Timeout)
 				return false;
 
@@ -191,7 +194,7 @@ retry:
 
 	while (progress < len) {
 		if (!write) {
-			if (status = gmbus_wait_progress(gpu, con); status != GmbusStatus::Success) {
+			if (status = wait_progress(gpu, con); status != GmbusStatus::Success) {
 				if (status == GmbusStatus::Timeout)
 					return false;
 
@@ -202,7 +205,7 @@ retry:
 		} else {
 			write_stream();
 
-			if (status = gmbus_wait_progress(gpu, con); status != GmbusStatus::Success) {
+			if (status = wait_progress(gpu, con); status != GmbusStatus::Success) {
 				if (status == GmbusStatus::Timeout)
 					return false;
 
@@ -211,7 +214,7 @@ retry:
 		}
 	}
 
-	if (gmbus_wait_completion(gpu, con) == GmbusStatus::Nak || retries > 3) {
+	if (wait_completion(gpu, con) == GmbusStatus::Nak || retries > 3) {
 		return false;
 	}
 
@@ -221,7 +224,7 @@ handle_error:
 	if (retries++ > 3)
 		return false;
 
-	if (!gmbus2_wait_for_mask(gpu, con, (1 << 9), true)) {
+	if (!wait_for_gmbus2_mask(gpu, con, (1 << 9), true)) {
 		return false;
 	}
 
@@ -232,40 +235,41 @@ handle_error:
 	goto retry;
 }
 
-bool gmbus_read(
-    LilGpu *gpu, LilConnector *con, uint8_t offset, uint8_t index, size_t len, uint8_t *buf
-) {
+} // namespace
+
+bool read(LilGpu *gpu, LilConnector *con, uint8_t offset, uint8_t index, size_t len, uint8_t *buf) {
 	LilEncoder *enc = con->encoder;
 	uint8_t pin_pair = ddc_pin(con);
 
 	lil_assert((pin_pair & ~7) == 0);
 
-	return gmbus_transfer(gpu, con, offset, index, len, buf, false);
+	return transfer(gpu, con, offset, index, len, buf, false);
 }
 
-bool gmbus_write(
-    LilGpu *gpu, LilConnector *con, uint8_t offset, uint8_t index, size_t len, uint8_t *buf
-) {
+bool
+write(LilGpu *gpu, LilConnector *con, uint8_t offset, uint8_t index, size_t len, uint8_t *buf) {
 	LilEncoder *enc = con->encoder;
 	uint8_t pin_pair = ddc_pin(con);
 	size_t retries = 0;
 	GmbusStatus status;
 
 	lil_assert((pin_pair & ~7) == 0);
-	return gmbus_transfer(gpu, con, offset, index, len, buf, true);
+	return transfer(gpu, con, offset, index, len, buf, true);
 }
 
-uint8_t lil_gmbus_get_mode_info(LilGpu *gpu, LilConnector *con, LilModeInfo *out) {
+uint8_t get_mode_info(LilGpu *gpu, LilConnector *con, LilModeInfo *out) {
 	DisplayData edid = {};
-	gmbus_read(gpu, con, 0x50, 0, 128, (uint8_t *)&edid);
+	read(gpu, con, 0x50, 0, 128, (uint8_t *)&edid);
 
 	int j = 0;
 	for (int i = 0; i < 4; i++) {
 		if (edid.detailTimings[i].pixelClock == 0)
 			continue; // Not a timing descriptor
 
-		edid_timing_to_mode(&edid, edid.detailTimings[i], &out[j++]);
+		edid::timing_to_mode(&edid, edid.detailTimings[i], &out[j++]);
 	}
 
 	return j;
 }
+
+} // namespace gmbus

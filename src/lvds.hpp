@@ -2,15 +2,11 @@
 
 #include <lil/intel.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
+namespace lvds {
 
-bool lil_lvds_is_connected(struct LilGpu *gpu, struct LilConnector *connector);
-LilConnectorInfo lil_lvds_get_connector_info(struct LilGpu *gpu, struct LilConnector *connector);
-void lil_lvds_set_state(struct LilGpu *gpu, struct LilConnector *connector, uint32_t state);
-uint32_t lil_lvds_get_state(struct LilGpu *gpu, struct LilConnector *connector);
+bool is_connected(LilGpu *gpu, LilConnector *connector);
+LilConnectorInfo get_connector_info(LilGpu *gpu, LilConnector *connector);
+void set_state(LilGpu *gpu, LilConnector *connector, uint32_t state);
+uint32_t get_state(LilGpu *gpu, LilConnector *connector);
 
-#ifdef __cplusplus
-}
-#endif
+} // namespace lvds

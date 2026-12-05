@@ -10,14 +10,16 @@ static void flush_gtt(LilGpu *gpu) {
 	(void)*gfx_flsh_cntl;
 }
 
-void lil_ivb_vmem_clear(LilGpu *gpu) {
+namespace ivb::gtt {
+
+void vmem_clear(LilGpu *gpu) {
 	for (size_t i = 0; i < (gpu->gtt_size >> 12); i++) {
 		GTT32_ENTRY(gpu, i << 12) = 0;
 	}
 	flush_gtt(gpu);
 }
 
-void lil_ivb_vmem_map(LilGpu *gpu, uint64_t host, GpuAddr gpu_addr) {
+void vmem_map(LilGpu *gpu, uint64_t host, GpuAddr gpu_addr) {
 	if ((host & ~0xFFFFFFFFFF) != 0)
 		lil_panic("Ivy Bridge GPU only supports 40-bit host addresses");
 
@@ -25,3 +27,5 @@ void lil_ivb_vmem_map(LilGpu *gpu, uint64_t host, GpuAddr gpu_addr) {
 	    host | (((host >> 32) & 0xFF) << 4) | GTT_IVB_CACHE_UNCACHED | GTT_PAGE_PRESENT;
 	flush_gtt(gpu);
 }
+
+} // namespace ivb::gtt

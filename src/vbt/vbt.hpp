@@ -11,7 +11,9 @@
 
 #include "src/vbt/vbt-types.hpp"
 
-const struct bdb_header *vbt_get_bdb_header(const struct vbt_header *hdr);
+namespace vbt {
+
+const struct bdb_header *get_bdb_header(const struct vbt_header *hdr);
 
 inline size_t bdb_block_size(const void *hdr) {
 	if (*(uint8_t *)hdr == BDB_MIPI_SEQUENCE && *(uint8_t *)(uintptr_t(hdr) + 3) >= 3)
@@ -26,8 +28,8 @@ template <typename T>
 	    typename std::integral_constant<bdb_block_id, T::blockId>;
 	    requires std::derived_from<T, bdb_block_header>;
     }
-const T *vbt_get_bdb_block(const struct vbt_header *hdr) {
-	const struct bdb_header *bdb = vbt_get_bdb_header(hdr);
+const T *get_bdb_block(const struct vbt_header *hdr) {
+	const struct bdb_header *bdb = get_bdb_header(hdr);
 	auto block =
 	    reinterpret_cast<const struct bdb_block_header *>(uintptr_t(bdb) + bdb->header_size);
 	size_t index = 0;
@@ -44,8 +46,8 @@ const T *vbt_get_bdb_block(const struct vbt_header *hdr) {
 }
 
 inline const bdb_block_header *
-vbt_get_bdb_block_generic(const struct vbt_header *hdr, enum bdb_block_id id) {
-	const struct bdb_header *bdb = vbt_get_bdb_header(hdr);
+get_bdb_block_generic(const struct vbt_header *hdr, enum bdb_block_id id) {
+	const struct bdb_header *bdb = get_bdb_header(hdr);
 	auto block =
 	    reinterpret_cast<const struct bdb_block_header *>(uintptr_t(bdb) + bdb->header_size);
 	size_t index = 0;
@@ -61,8 +63,10 @@ vbt_get_bdb_block_generic(const struct vbt_header *hdr, enum bdb_block_id id) {
 	return nullptr;
 }
 
-void vbt_init(LilGpu *gpu);
-void vbt_setup_children(LilGpu *gpu);
+void init(LilGpu *gpu);
+void setup_children(LilGpu *gpu);
 
-LilDdiId vbt_dvo_to_ddi(uint8_t dvo_id);
-const char *vbt_dvo_get_name(uint8_t dvo);
+LilDdiId dvo_to_ddi(uint8_t dvo_id);
+const char *dvo_get_name(uint8_t dvo);
+
+} // namespace vbt

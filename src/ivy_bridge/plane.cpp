@@ -5,9 +5,10 @@
 #define PRI_SURF_BASE 0x7019C
 #define PRI_TILEOFF_BASE 0x701A4
 
-bool lil_ivb_update_primary_surface(
-    struct LilGpu *gpu, struct LilPlane *plane, GpuAddr surface_address, GpuAddr line_stride
-) {
+namespace ivb::plane {
+
+bool
+update_primary_surface(LilGpu *gpu, LilPlane *plane, GpuAddr surface_address, GpuAddr line_stride) {
 	if (line_stride > (32 * 1024)
 	    || (line_stride & 0x3F) != 0) // Stride must be smaller than 32K and 64 byte aligned
 		return false;
@@ -30,3 +31,5 @@ bool lil_ivb_update_primary_surface(
 
 	return true;
 }
+
+} // namespace ivb::plane

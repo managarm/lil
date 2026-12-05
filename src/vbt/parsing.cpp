@@ -22,7 +22,9 @@ const struct vbt_header *vbt_get_header(const void *vbt, size_t size) {
 	return nullptr;
 }
 
-const struct bdb_header *vbt_get_bdb_header(const struct vbt_header *hdr) {
+namespace vbt {
+
+const struct bdb_header *get_bdb_header(const struct vbt_header *hdr) {
 	auto bdb = reinterpret_cast<struct bdb_header *>(uintptr_t(hdr) + hdr->bdb_offset);
 
 	if (std::string_view{reinterpret_cast<const char *>(bdb->signature), 16}
@@ -32,7 +34,7 @@ const struct bdb_header *vbt_get_bdb_header(const struct vbt_header *hdr) {
 	return bdb;
 }
 
-LilDdiId vbt_dvo_to_ddi(uint8_t dvo_id) {
+LilDdiId dvo_to_ddi(uint8_t dvo_id) {
 	switch (dvo_id) {
 		case 1:
 			return DDI_B;
@@ -96,7 +98,7 @@ static struct {
     {DVO_PORT_TV, "TV"},
 };
 
-const char *vbt_dvo_get_name(uint8_t dvo) {
+const char *dvo_get_name(uint8_t dvo) {
 	if (dvo > DVO_PORT_MAX)
 		return nullptr;
 
@@ -104,3 +106,5 @@ const char *vbt_dvo_get_name(uint8_t dvo) {
 
 	return (val != std::end(dvo_port_names)) ? val->name : nullptr;
 }
+
+} // namespace vbt

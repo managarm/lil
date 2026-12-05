@@ -2,4 +2,8 @@
 
 #include "src/base.hpp"
 
-void lil_init_ivb_gpu(Gpu *ret);
+namespace ivb {
+
+void init_gpu(Gpu *gpu);
+
+} // namespace ivb

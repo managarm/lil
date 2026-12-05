@@ -1,6 +1,8 @@
 #include "src/ivy_bridge/interrupt.hpp"
 
-void lil_ivb_enable_display_interrupt(LilGpu *gpu, uint32_t enable_mask) {
+namespace ivb::interrupt {
+
+void enable(LilGpu *gpu, uint32_t enable_mask) {
 	volatile uint32_t *de_isr = (uint32_t *)(gpu->mmio_start + 0x44000);
 	volatile uint32_t *de_imr = (uint32_t *)(gpu->mmio_start + 0x44004);
 	// iir is write 1 to clear
@@ -45,7 +47,7 @@ void lil_ivb_enable_display_interrupt(LilGpu *gpu, uint32_t enable_mask) {
 	}
 }
 
-void lil_ivb_process_display_interrupt(struct LilGpu *gpu) {
+void process(LilGpu *gpu) {
 	volatile uint32_t *de_iir = (uint32_t *)(gpu->mmio_start + 0x44008);
 	gpu->connectors[0].vblank = *de_iir & (1);
 	gpu->connectors[0].vsync = *de_iir & (1 << 1);
@@ -58,3 +60,5 @@ void lil_ivb_process_display_interrupt(struct LilGpu *gpu) {
 	// write 1 to clear interrupt conditions
 	*de_iir |= 0b11;
 }
+
+} // namespace ivb::interrupt

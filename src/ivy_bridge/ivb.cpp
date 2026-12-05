@@ -45,7 +45,9 @@ uint32_t *get_formats(struct LilGpu *gpu, size_t *num) {
 	return supported_formats.data();
 }
 
-void lil_init_ivb_gpu(Gpu *ret) {
+namespace ivb {
+
+void init_gpu(Gpu *ret) {
 	ret->gpio_start = 0xC0000;
 	uintptr_t base = 0;
 	uintptr_t len = 0;
@@ -55,8 +57,8 @@ void lil_init_ivb_gpu(Gpu *ret) {
 	// the GTT follows the 2 MiB of registers in BAR 0
 	ret->gtt_address = ret->mmio_start + 0x200000;
 	ret->gtt_size = get_gtt_size(static_cast<Gpu *>(ret));
-	ret->vmem_clear = lil_ivb_vmem_clear;
-	ret->vmem_map = lil_ivb_vmem_map;
+	ret->vmem_clear = gtt::vmem_clear;
+	ret->vmem_map = gtt::vmem_map;
 
 	base = 0;
 	len = 0;
@@ -71,10 +73,10 @@ void lil_init_ivb_gpu(Gpu *ret) {
 
 	ret->connectors[0].id = 0;
 	ret->connectors[0].type = LVDS;
-	ret->connectors[0].get_connector_info = lil_lvds_get_connector_info;
-	ret->connectors[0].is_connected = lil_lvds_is_connected;
-	ret->connectors[0].get_state = lil_lvds_get_state;
-	ret->connectors[0].set_state = lil_lvds_set_state;
+	ret->connectors[0].get_connector_info = lvds::get_connector_info;
+	ret->connectors[0].is_connected = lvds::is_connected;
+	ret->connectors[0].get_state = lvds::get_state;
+	ret->connectors[0].set_state = lvds::set_state;
 	ret->connectors[0].limits = ivb_limits_single_lvds;
 	ret->connectors[0].on_pch = true;
 	ret->connectors[0].crtc = reinterpret_cast<LilCrtc *>(lil_malloc(sizeof(LilCrtc)));
@@ -84,12 +86,14 @@ void lil_init_ivb_gpu(Gpu *ret) {
 	for (size_t i = 0; i < ret->connectors[0].crtc->num_planes; i++) {
 		ret->connectors[0].crtc->planes[i].enabled = 0;
 		ret->connectors[0].crtc->planes[i].pipe_id = 0;
-		ret->connectors[0].crtc->planes[i].update_surface = lil_ivb_update_primary_surface;
+		ret->connectors[0].crtc->planes[i].update_surface = plane::update_primary_surface;
 		ret->connectors[0].crtc->planes[i].get_formats = get_formats;
 	}
 	ret->connectors[0].crtc->pipe_id = 0;
-	ret->connectors[0].crtc->commit_modeset = lil_ivb_commit_modeset;
-	ret->connectors[0].crtc->shutdown = lil_ivb_shutdown;
-	ret->enable_display_interrupt = lil_ivb_enable_display_interrupt;
-	ret->process_interrupt = lil_ivb_process_display_interrupt;
+	ret->connectors[0].crtc->commit_modeset = crtc::commit_modeset;
+	ret->connectors[0].crtc->shutdown = crtc::shutdown;
+	ret->enable_display_interrupt = interrupt::enable;
+	ret->process_interrupt = interrupt::process;
 }
+
+} // namespace ivb

@@ -1,5 +1,10 @@
+#pragma once
+
 #include <lil/intel.h>
 
-bool lil_ivb_update_primary_surface(
-    struct LilGpu *gpu, struct LilPlane *plane, GpuAddr surface_address, GpuAddr line_stride
-);
+namespace ivb::plane {
+
+bool
+update_primary_surface(LilGpu *gpu, LilPlane *plane, GpuAddr surface_address, GpuAddr line_stride);
+
+} // namespace ivb::plane

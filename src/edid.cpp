@@ -2,7 +2,9 @@
 
 #include "src/edid.hpp"
 
-void edid_timing_to_mode(DisplayData *edid, DetailTiming timing, LilModeInfo *mode) {
+namespace edid {
+
+void timing_to_mode(DisplayData *edid, DetailTiming timing, LilModeInfo *mode) {
 	mode->clock = timing.pixelClock * 10;
 
 	uint32_t horz_active = timing.horzActive | ((uint32_t)(timing.horzActiveBlankMsb >> 4) << 8);
@@ -82,3 +84,5 @@ void edid_timing_to_mode(DisplayData *edid, DetailTiming timing, LilModeInfo *mo
 	mode->horizontalMm = timing.dimensionHeight | ((timing.dimensionMsb & 0x0F) << 8);
 	mode->horizontalMm = timing.dimensionWidth | ((timing.dimensionMsb & 0xF0) << 4);
 }
+
+} // namespace edid
