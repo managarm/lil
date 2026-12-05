@@ -674,8 +674,6 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
             lil_log(ERROR, "ivb: FDI link training failed on pipe %u\n", crtc->pipe_id);
             return;
         }
-	    //v: Enable PCH FDI Receiver Fill Start and Fill End Error Correction
-	    set_mask(fdi_rx_ctl, 1,  (1 << 27) | (1 << 26));
 #endif
 
 	    //steps reordered because of linux
@@ -717,8 +715,12 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
         temp = *fdi_rx_ctl;
         temp &= ~FDI_LINK_TRAIN_PATTERN_MASK_CPT;
         temp |= FDI_LINK_TRAIN_NORMAL_CPT;
-        *fdi_rx_ctl = temp | FDI_RX_ENHANCE_FRAME_ENABLE | (1 << 27) | (1 << 26);
-        *fdi_rx_ctl;
+        *fdi_rx_ctl = temp | FDI_RX_ENHANCE_FRAME_ENABLE;
+        (void)*fdi_rx_ctl;
+        //wait for the idle pattern before enabling fill start/end error correction
+        lil_usleep(1000);
+        set_mask(fdi_rx_ctl, 1, (1 << 27) | (1 << 26));
+        (void)*fdi_rx_ctl;
         lil_sleep(100);
 	    //h: Enable PCH transcoder
         temp = *pch_trans_workaround;
