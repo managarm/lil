@@ -11,6 +11,7 @@
 #define  CUR_CTL_BASE 0x70080
 #define  PRI_CTL_BASE 0x70180
 #define  PRI_LINOFF_BASE 0x70184
+#define  PRI_STRIDE_BASE 0x70188
 #define  PRI_SURF_BASE 0x7019C
 #define  plane_ctl_off 0x1000
 #define  PIPE_CONF_BASE 0x70008
@@ -460,19 +461,15 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
     (void)*pipe_config;
     //8: Configure and enable CPU planes TODO do this based on planes
     volatile uint32_t* pri_surf = (uint32_t*)(gpu->mmio_start + PRI_SURF_BASE + 0x1000 * crtc->pipe_id);
+    volatile uint32_t* pri_stride = (uint32_t*)(gpu->mmio_start + PRI_STRIDE_BASE + 0x1000 * crtc->pipe_id);
     volatile uint32_t* pri_linoff = (uint32_t*)(gpu->mmio_start + PRI_LINOFF_BASE + 0x1000 * crtc->pipe_id);
+    volatile uint32_t* primary_plane_control = (uint32_t*)(gpu->mmio_start + PRI_CTL_BASE + crtc->pipe_id * 0x1000);
 
-    if (crtc->planes[0].enabled) {
-        volatile uint32_t* primary_plane_control = (uint32_t*)(gpu->mmio_start + PRI_CTL_BASE + crtc->pipe_id * 0x1000);
-        val = *primary_plane_control;
-        val |= PLANE_ENABLE;
-        val &= (0b1111 << 26);
-        val |= (0b0110 << 26);
-        *primary_plane_control = val;
-
-        *pri_linoff  = crtc->planes[0].surface_address & 0xfff;
-        *pri_surf  = crtc->planes[0].surface_address & ~0xfff;
-    }
+    //XRGB8888, trickle feed disabled
+    *primary_plane_control = PLANE_ENABLE | (0b0110 << 26) | (1 << 14);
+    *pri_stride = (mode.hactive * 4 + 63) & ~63u;
+    *pri_linoff  = crtc->planes[0].surface_address & 0xfff;
+    *pri_surf  = crtc->planes[0].surface_address & ~0xfff;
 
     volatile uint32_t* fdi_rx_tu_size = (uint32_t*)(gpu->mmio_start + FDI_RX_TU_SIZE_BASE + 0x1000 * crtc->pipe_id);
     volatile uint32_t* fdi_rx_imr = (uint32_t*)(gpu->mmio_start + FDI_RX_IMR_BASE + 0x1000 * crtc->pipe_id);
