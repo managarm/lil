@@ -604,7 +604,8 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
         }
 #else
         lil_sleep(100);
-        for(int i = 0; i < 8; i++) {
+        bool trained = false;
+        for(i = 0; i < 8 && !trained; i++) {
             /* disable first in case we need to retry */
             uint32_t temp = *fdi_tx_ctl;
             temp &= ~(FDI_LINK_TRAIN_AUTO | FDI_LINK_TRAIN_NONE_IVB);
@@ -632,20 +633,18 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
             temp |= FDI_LINK_TRAIN_PATTERN_1_CPT;
             temp |= FDI_COMPOSITE_SYNC;
             *fdi_rx_ctl = temp | FDI_ENABLE;
-            (void)fdi_rx_ctl;
-            lil_sleep(1);
+            (void)*fdi_rx_ctl;
+            lil_usleep(1);
 
-            for (int j = 0; j < 4; j++) {
-                (void)*fdi_rx_iir;
-
-                if (temp & FDI_RX_BIT_LOCK ||
-                    (*fdi_rx_iir & FDI_RX_BIT_LOCK)) {
+            for (retry = 0; retry < 4; retry++) {
+                temp = *fdi_rx_iir;
+                if (temp & FDI_RX_BIT_LOCK) {
                     *fdi_rx_iir = temp | FDI_RX_BIT_LOCK;
                     break;
                 }
-                lil_sleep(1); /* should be 0.5us */
+                lil_usleep(1);
             }
-            if (i == 4) {
+            if (retry == 4) {
                 continue;
             }
             //train 2
@@ -659,25 +658,22 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
             temp |= FDI_LINK_TRAIN_PATTERN_2_CPT;
             *fdi_rx_ctl = temp;
             (void)*fdi_rx_ctl;
+            lil_usleep(2);
 
-            lil_sleep(4); // should be 1.5us
-
-            for (i = 0; i < 4; i++) {
-                (void)*fdi_rx_iir;
-
-                if (temp & FDI_RX_SYMBOL_LOCK ||
-                    (*fdi_rx_iir & FDI_RX_SYMBOL_LOCK)) {
+            for (retry = 0; retry < 4; retry++) {
+                temp = *fdi_rx_iir;
+                if (temp & FDI_RX_SYMBOL_LOCK) {
                     *fdi_rx_iir = temp | FDI_RX_SYMBOL_LOCK;
-                    goto train_done;
+                    trained = true;
+                    break;
                 }
-                lil_sleep(2); // should be 1.5us
-            }
-            if (i == 4) {
-                //train failed
-                lil_panic("link training failed");
+                lil_usleep(1);
             }
         }
-        train_done:
+        if (!trained) {
+            lil_log(ERROR, "ivb: FDI link training failed on pipe %u\n", crtc->pipe_id);
+            return;
+        }
 	    //v: Enable PCH FDI Receiver Fill Start and Fill End Error Correction
 	    set_mask(fdi_rx_ctl, 1,  (1 << 27) | (1 << 26));
 #endif
