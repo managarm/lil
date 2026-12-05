@@ -743,4 +743,5 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
     //set_mask(backlight_pwm_data, 1, 0xffff);
     volatile uint32_t* cpu_backlight_ctl = (uint32_t*)(gpu->mmio_start + BLC_PWM_CPU_CTL);
     *cpu_backlight_ctl = 0xffff;
+    set_mask(pp_control, 1, (1 << 2));
 }
