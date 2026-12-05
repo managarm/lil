@@ -9,4 +9,3 @@ void dithering_enable(LilGpu *gpu, LilCrtc *crtc, uint8_t bpp);
 void scaler_disable(LilGpu *gpu, LilCrtc *crtc);
 
 } // namespace kbl::pipe
-

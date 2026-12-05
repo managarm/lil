@@ -1,7 +1,7 @@
 #pragma once
 
-#include <stddef.h>
 #include <lil/intel.h>
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {

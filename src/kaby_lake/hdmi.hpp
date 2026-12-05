@@ -11,4 +11,4 @@ void shutdown(LilGpu *gpu, LilCrtc *crtc);
 void commit_modeset(LilGpu *gpu, LilCrtc *crtc);
 void pll_enable_sequence(LilGpu *gpu, LilCrtc *crtc);
 
-}
+} // namespace kbl::hdmi

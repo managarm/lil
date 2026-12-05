@@ -24,13 +24,13 @@ namespace {
 bool ddi_in_use_by_hdport(LilGpu *gpu, enum LilDdiId ddi_id) {
 	uint32_t val = REG(HDPORT_STATE);
 
-	if((val & HDPORT_STATE_ENABLED) == 0) {
+	if ((val & HDPORT_STATE_ENABLED) == 0) {
 		return false;
 	}
 
 	uint32_t mask = 0;
 
-	switch(ddi_id) {
+	switch (ddi_id) {
 		case DDI_A:
 		case DDI_E:
 			return false;
@@ -49,13 +49,13 @@ bool ddi_in_use_by_hdport(LilGpu *gpu, enum LilDdiId ddi_id) {
 }
 
 bool is_lspcon_adaptor(LilGpu *gpu, LilCrtc *crtc) {
-	if(!crtc->connector->encoder->dp.aux_ch)
+	if (!crtc->connector->encoder->dp.aux_ch)
 		return false;
 
 	LilConnector *con = crtc->connector;
 
 	uint8_t val = 0;
-	if(!kbl::dp::aux::dual_mode_read(gpu, con, 0x10, &val, 1))
+	if (!kbl::dp::aux::dual_mode_read(gpu, con, 0x10, &val, 1))
 		return false;
 
 	lil_log(VERBOSE, "HDMI ID read = %#x\n", val);
@@ -63,37 +63,34 @@ bool is_lspcon_adaptor(LilGpu *gpu, LilCrtc *crtc) {
 	return (val & 0xF8) == 0xA8;
 }
 
-uint8_t HDMI_DDI_TRANS_TABLE[] = {
-	0x18, 0x00, 0x00, 0x00, 0xAC, 0x00, 0x00, 0x00, 0x12, 0x50,
-	0x00, 0x00, 0x9D, 0x00, 0x00, 0x00, 0x11, 0x70, 0x00, 0x00,
-	0x88, 0x00, 0x00, 0x00, 0x18, 0x00, 0x00, 0x00, 0xA1, 0x00,
-	0x00, 0x00, 0x18, 0x00, 0x00, 0x00, 0x98, 0x00, 0x00, 0x00,
-	0x13, 0x40, 0x00, 0x00, 0x88, 0x00, 0x00, 0x00, 0x12, 0x60,
-	0x00, 0x80, 0xCD, 0x00, 0x00, 0x00, 0x18, 0x00, 0x00, 0x00,
-	0xDF, 0x00, 0x00, 0x00, 0x15, 0x30, 0x00, 0x80, 0xCD, 0x00,
-	0x00, 0x00, 0x15, 0x30, 0x00, 0x80, 0xC0, 0x00, 0x00, 0x00,
-	0x18, 0x00, 0x00, 0x80, 0xC0, 0x00, 0x00, 0x00
-};
+uint8_t HDMI_DDI_TRANS_TABLE[] = {0x18, 0x00, 0x00, 0x00, 0xAC, 0x00, 0x00, 0x00, 0x12, 0x50, 0x00,
+                                  0x00, 0x9D, 0x00, 0x00, 0x00, 0x11, 0x70, 0x00, 0x00, 0x88, 0x00,
+                                  0x00, 0x00, 0x18, 0x00, 0x00, 0x00, 0xA1, 0x00, 0x00, 0x00, 0x18,
+                                  0x00, 0x00, 0x00, 0x98, 0x00, 0x00, 0x00, 0x13, 0x40, 0x00, 0x00,
+                                  0x88, 0x00, 0x00, 0x00, 0x12, 0x60, 0x00, 0x80, 0xCD, 0x00, 0x00,
+                                  0x00, 0x18, 0x00, 0x00, 0x00, 0xDF, 0x00, 0x00, 0x00, 0x15, 0x30,
+                                  0x00, 0x80, 0xCD, 0x00, 0x00, 0x00, 0x15, 0x30, 0x00, 0x80, 0xC0,
+                                  0x00, 0x00, 0x00, 0x18, 0x00, 0x00, 0x80, 0xC0, 0x00, 0x00, 0x00};
 
 } // namespace
 
 bool pre_enable(LilGpu *lil_gpu, LilConnector *con) {
 	auto gpu = static_cast<Gpu *>(lil_gpu);
 
-	if(con->ddi_id == DDI_E || ddi_in_use_by_hdport(gpu, con->ddi_id))
+	if (con->ddi_id == DDI_E || ddi_in_use_by_hdport(gpu, con->ddi_id))
 		return false;
 
-	if((gpu->variant == ULT || gpu->variant == ULX) && con->ddi_id == DDI_D)
+	if ((gpu->variant == ULT || gpu->variant == ULX) && con->ddi_id == DDI_D)
 		return false;
 
-	if(!kbl::ddi::buf_enabled(gpu, con->crtc)) {
+	if (!kbl::ddi::buf_enabled(gpu, con->crtc)) {
 		lil_log(INFO, "DDI %c not enabled, enabling\n", '0' + con->ddi_id);
 
 		// Gemini Lake and Broxton do not have SFUSE_STRAP.
-		if(gpu->subgen != SUBGEN_GEMINI_LAKE) {
+		if (gpu->subgen != SUBGEN_GEMINI_LAKE) {
 			uint32_t sfuse_strap_mask = 0;
 
-			switch(con->ddi_id) {
+			switch (con->ddi_id) {
 				case DDI_B: {
 					sfuse_strap_mask = 4;
 					break;
@@ -110,7 +107,7 @@ bool pre_enable(LilGpu *lil_gpu, LilConnector *con) {
 					break;
 			}
 
-			if((REG(SFUSE_STRAP) & sfuse_strap_mask) == 0)
+			if ((REG(SFUSE_STRAP) & sfuse_strap_mask) == 0)
 				return false;
 		}
 
@@ -122,7 +119,7 @@ bool pre_enable(LilGpu *lil_gpu, LilConnector *con) {
 	LilModeInfo out = {};
 	uint8_t signature[8] = {};
 	uint8_t null = 0;
-	if(!gmbus_read(gpu, con, 0x50, 0, 8, signature))
+	if (!gmbus_read(gpu, con, 0x50, 0, 8, signature))
 		return false;
 	bool init = !is_lspcon_adaptor(gpu, con->crtc); // TODO: do a signature check
 	return init;
@@ -132,7 +129,8 @@ bool is_connected(LilGpu *gpu, LilConnector *con) {
 	DisplayData edid = {};
 	bool read = gmbus_read(gpu, con, 0x50, 0, 128, reinterpret_cast<uint8_t *>(&edid));
 
-	if(!read) return false;
+	if (!read)
+		return false;
 
 	uint8_t expected[8] = {0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00};
 
@@ -140,27 +138,27 @@ bool is_connected(LilGpu *gpu, LilConnector *con) {
 }
 
 LilConnectorInfo get_connector_info(LilGpu *gpu, LilConnector *con) {
-    LilConnectorInfo ret = {};
-    LilModeInfo* info = (LilModeInfo *) lil_malloc(sizeof(LilModeInfo) * 4);
+	LilConnectorInfo ret = {};
+	LilModeInfo *info = (LilModeInfo *)lil_malloc(sizeof(LilModeInfo) * 4);
 
-    DisplayData edid = {};
-    bool read = gmbus_read(gpu, con, 0x50, 0, 128, reinterpret_cast<uint8_t *>(&edid));
+	DisplayData edid = {};
+	bool read = gmbus_read(gpu, con, 0x50, 0, 128, reinterpret_cast<uint8_t *>(&edid));
 
-    int j = 0;
-    for(int i = 0; i < 4; i++) { // Maybe 4 Detailed Timings
-        if(edid.detailTimings[i].pixelClock == 0)
-            continue; // Not a timing descriptor
+	int j = 0;
+	for (int i = 0; i < 4; i++) { // Maybe 4 Detailed Timings
+		if (edid.detailTimings[i].pixelClock == 0)
+			continue; // Not a timing descriptor
 
 		// TODO: with DVI this the max pixel clock is 165'000 afaict
-		if(con->type == HDMI && edid.detailTimings[i].pixelClock * 10 > 300000)
+		if (con->type == HDMI && edid.detailTimings[i].pixelClock * 10 > 300000)
 			continue;
 
-        edid_timing_to_mode(&edid, edid.detailTimings[i], &info[j++]);
-    }
+		edid_timing_to_mode(&edid, edid.detailTimings[i], &info[j++]);
+	}
 
-    ret.modes = info;
-    ret.num_modes = j;
-    return ret;
+	ret.modes = info;
+	ret.num_modes = j;
+	return ret;
 }
 
 void shutdown(LilGpu *gpu, LilCrtc *crtc) {
@@ -174,7 +172,7 @@ void shutdown(LilGpu *gpu, LilCrtc *crtc) {
 	kbl::transcoder::ddi_disable(gpu, crtc->transcoder);
 	kbl::pipe::scaler_disable(gpu, crtc);
 	kbl::transcoder::clock_disable(gpu, crtc);
-	if(DDI_BUF_CTL(con->ddi_id) & DDI_BUF_CTL_PORT_REVERSAL)
+	if (DDI_BUF_CTL(con->ddi_id) & DDI_BUF_CTL_PORT_REVERSAL)
 		REG(DDI_BUF_CTL(con->ddi_id)) &= ~DDI_BUF_CTL_PORT_REVERSAL;
 	REG(DDI_BUF_CTL(con->ddi_id)) &= ~DDI_BUF_CTL_ENABLE;
 	kbl::ddi::balance_leg_set(gpu, con->ddi_id, 0);
@@ -186,18 +184,21 @@ void shutdown(LilGpu *gpu, LilCrtc *crtc) {
 
 namespace {
 
-void enable_vblank(LilGpu *gpu, LilCrtc *crtc) {
-	REG(IMR(crtc->pipe_id)) &= ~1;
-}
+void enable_vblank(LilGpu *gpu, LilCrtc *crtc) { REG(IMR(crtc->pipe_id)) &= ~1; }
 
 uint32_t kbl_chicken_trans_reg_for_port(LilCrtc *crtc) {
-	switch(crtc->transcoder) {
-		case TRANSCODER_A: return CHICKEN_TRANS_A;
-		case TRANSCODER_B: return CHICKEN_TRANS_B;
-		case TRANSCODER_C: return CHICKEN_TRANS_C;
+	switch (crtc->transcoder) {
+		case TRANSCODER_A:
+			return CHICKEN_TRANS_A;
+		case TRANSCODER_B:
+			return CHICKEN_TRANS_B;
+		case TRANSCODER_C:
+			return CHICKEN_TRANS_C;
 		// case TRANSCODER_D: return CHICKEN_TRANS_D;
-		case TRANSCODER_EDP: return CHICKEN_TRANS_EDP;
-		default: lil_panic("unhandled transcoder");
+		case TRANSCODER_EDP:
+			return CHICKEN_TRANS_EDP;
+		default:
+			lil_panic("unhandled transcoder");
 	}
 }
 
@@ -211,7 +212,7 @@ void commit_modeset(LilGpu *lil_gpu, LilCrtc *crtc) {
 	LilConnector *con = crtc->connector;
 
 	// TODO: we can't rely on this
-	if(gpu->cdclk_freq != gpu->boot_cdclk_freq) {
+	if (gpu->cdclk_freq != gpu->boot_cdclk_freq) {
 		kbl::cdclk::set_freq(gpu, gpu->boot_cdclk_freq);
 	}
 
@@ -244,18 +245,20 @@ void commit_modeset(LilGpu *lil_gpu, LilCrtc *crtc) {
 	kbl::pipe::dithering_enable(gpu, crtc, crtc->current_mode.bpp);
 
 	/* Display WA #1143: skl,kbl,cfl */
-	if(gpu->gen == GEN_SKL) {
+	if (gpu->gen == GEN_SKL) {
 		uint32_t reg = kbl_chicken_trans_reg_for_port(crtc);
 		uint32_t val = REG(reg);
 
-		val |= CHICKEN_TRANS_DDI_TRAINING_OVERRIDE_VALUE | CHICKEN_TRANS_DDI_TRAINING_OVERRIDE_ENABLE;
+		val |=
+		    CHICKEN_TRANS_DDI_TRAINING_OVERRIDE_VALUE | CHICKEN_TRANS_DDI_TRAINING_OVERRIDE_ENABLE;
 
 		REG(reg) = val;
 		REG(reg);
 
 		lil_usleep(1);
 
-		val &= CHICKEN_TRANS_DDI_TRAINING_OVERRIDE_VALUE | CHICKEN_TRANS_DDI_TRAINING_OVERRIDE_ENABLE;
+		val &=
+		    CHICKEN_TRANS_DDI_TRAINING_OVERRIDE_VALUE | CHICKEN_TRANS_DDI_TRAINING_OVERRIDE_ENABLE;
 
 		REG(reg) = val;
 	}
@@ -266,12 +269,12 @@ void commit_modeset(LilGpu *lil_gpu, LilCrtc *crtc) {
 
 	uint8_t balance_leg = 0;
 
-	if(con->encoder->hdmi.iboost) {
+	if (con->encoder->hdmi.iboost) {
 		balance_leg = con->encoder->hdmi.iboost_level;
 	} else {
 		balance_leg = 3;
 
-		if(gpu->variant != ULX) {
+		if (gpu->variant != ULX) {
 			balance_leg = 1;
 		}
 	}
@@ -283,7 +286,7 @@ void commit_modeset(LilGpu *lil_gpu, LilCrtc *crtc) {
 	uint32_t dip_data[8] = {};
 	::hdmi::avi::infoframe_populate(crtc, &dip_data);
 
-	for(size_t i = 0; i < 8; i++) {
+	for (size_t i = 0; i < 8; i++) {
 		REG(kbl::transcoder::base(crtc->transcoder) + VIDEO_DIP_AVI_DATA(i)) = dip_data[i];
 	}
 
@@ -293,33 +296,40 @@ void commit_modeset(LilGpu *lil_gpu, LilCrtc *crtc) {
 namespace {
 
 uint8_t even_candidate_div[36] = {
-	4, 6, 8, 0xA,
-	0xC, 0xE, 0x10, 0x12,
-	0x14, 0x18, 0x1C, 0x1E,
-	0x20, 0x24, 0x28, 0x2A,
-	0x2C, 0x30, 0x34, 0x36,
-	0x38, 0x3C, 0x40, 0x42,
-	0x44, 0x46, 0x48, 0x4C,
-	0x4E, 0x50, 0x54, 0x58,
-	0x5A, 0x5C, 0x60, 0x62,
+    4,    6,    8,    0xA,  0xC,  0xE,  0x10, 0x12, 0x14, 0x18, 0x1C, 0x1E,
+    0x20, 0x24, 0x28, 0x2A, 0x2C, 0x30, 0x34, 0x36, 0x38, 0x3C, 0x40, 0x42,
+    0x44, 0x46, 0x48, 0x4C, 0x4E, 0x50, 0x54, 0x58, 0x5A, 0x5C, 0x60, 0x62,
 };
 
 uint8_t odd_candidate_div[7] = {
-	3, 5, 7, 9, 15, 21, 35,
+    3,
+    5,
+    7,
+    9,
+    15,
+    21,
+    35,
 };
 
 uint64_t dco_central_freq_list[3] = {
-	8400000000,
-	9000000000,
-	9600000000,
+    8400000000,
+    9000000000,
+    9600000000,
 };
 
 // TODO(CLEAN;UNCLEAR_ACTIONS)	what the fuck
-bool dpll_find_dco_divider(uint8_t *candidate, uint8_t table_len, uint64_t afe_clock, uint8_t *dco_central_freq_index, uint64_t *dco_freq_dev, uint8_t *out_div) {
+bool dpll_find_dco_divider(
+    uint8_t *candidate,
+    uint8_t table_len,
+    uint64_t afe_clock,
+    uint8_t *dco_central_freq_index,
+    uint64_t *dco_freq_dev,
+    uint8_t *out_div
+) {
 	bool valid_dco_found = false;
 
-	for(uint8_t dco_central_freq_i = 0; dco_central_freq_i < 3; dco_central_freq_i++) {
-		if(table_len) {
+	for (uint8_t dco_central_freq_i = 0; dco_central_freq_i < 3; dco_central_freq_i++) {
+		if (table_len) {
 			size_t remaining_candidates = table_len;
 			uint8_t *candidate_div = candidate;
 			bool dco_freq_within_bounds = false;
@@ -328,15 +338,19 @@ bool dpll_find_dco_divider(uint8_t *candidate, uint8_t table_len, uint64_t afe_c
 				uint64_t dco_freq = afe_clock * *candidate_div;
 				uint64_t dco_freq_deviation = 0;
 
-				if(dco_freq <= dco_central_freq_list[dco_central_freq_i]) {
-					dco_freq_deviation = 10000 * (dco_central_freq_list[dco_central_freq_i] - dco_freq) / dco_central_freq_list[dco_central_freq_i];
+				if (dco_freq <= dco_central_freq_list[dco_central_freq_i]) {
+					dco_freq_deviation = 10000
+					                     * (dco_central_freq_list[dco_central_freq_i] - dco_freq)
+					                     / dco_central_freq_list[dco_central_freq_i];
 					dco_freq_within_bounds = dco_freq_deviation < 600;
 				} else {
-					dco_freq_deviation = 10000 * (dco_freq - dco_central_freq_list[dco_central_freq_i]) / dco_central_freq_list[dco_central_freq_i];
+					dco_freq_deviation = 10000
+					                     * (dco_freq - dco_central_freq_list[dco_central_freq_i])
+					                     / dco_central_freq_list[dco_central_freq_i];
 					dco_freq_within_bounds = dco_freq_deviation < 100;
 				}
 
-				if(dco_freq_within_bounds && dco_freq_deviation <= *dco_freq_dev) {
+				if (dco_freq_within_bounds && dco_freq_deviation <= *dco_freq_dev) {
 					valid_dco_found = true;
 					*out_div = *candidate_div;
 					*dco_central_freq_index = dco_central_freq_i;
@@ -345,7 +359,7 @@ bool dpll_find_dco_divider(uint8_t *candidate, uint8_t table_len, uint64_t afe_c
 
 				++candidate_div;
 				--remaining_candidates;
-			} while(remaining_candidates);
+			} while (remaining_candidates);
 		}
 	}
 
@@ -396,16 +410,16 @@ void get_multiplier(struct p_div *mul, uint8_t num) {
 	uint8_t num_one_shift = num >> 1;
 
 	if (num_one_shift == 1 || num_one_shift == 2 || num_one_shift == 3 || num_one_shift == 5) {
-			mul->p0 = 2;
-			mul->p1 = 1;
-			mul->p2 = num_one_shift;
-			return;
+		mul->p0 = 2;
+		mul->p1 = 1;
+		mul->p2 = num_one_shift;
+		return;
 	}
 
 	if ((num & 2) != 0) {
 		if (num_one_shift == 3 * (num_one_shift / 3)) {
-				mul->p0 = 3;
-				mul->p1 = num_one_shift / 3;
+			mul->p0 = 3;
+			mul->p1 = num_one_shift / 3;
 		} else {
 			if (num_one_shift != 7 * (num_one_shift / 7)) {
 				return;
@@ -431,8 +445,12 @@ void pll_enable_sequence(LilGpu *gpu, LilCrtc *crtc) {
 	struct p_div multiplier{};
 	struct p_div multipliers{};
 
-	if(dpll_find_dco_divider(even_candidate_div, 36, afe_clock, &dvo_freq_index, &dco_freq_dev, &out_div) ||
-		dpll_find_dco_divider(odd_candidate_div, 7, afe_clock, &dvo_freq_index, &dco_freq_dev, &out_div)) {
+	if (dpll_find_dco_divider(
+	        even_candidate_div, 36, afe_clock, &dvo_freq_index, &dco_freq_dev, &out_div
+	    )
+	    || dpll_find_dco_divider(
+	        odd_candidate_div, 7, afe_clock, &dvo_freq_index, &dco_freq_dev, &out_div
+	    )) {
 		get_multiplier(&multiplier, out_div);
 
 		memcpy(&multipliers, &multiplier, sizeof(multiplier));
@@ -443,17 +461,18 @@ void pll_enable_sequence(LilGpu *gpu, LilCrtc *crtc) {
 	uint64_t dco_fraction = ((dco_frequency % 24000000) << 15) / 24000000;
 	uint64_t central_freq = dco_central_freq_list[dvo_freq_index] / 1000000;
 
-	REG(DPLL_CFGCR1(crtc->pll_id)) = dco_int | ((dco_fraction | 0xFFC00000) << 9) | (REG(DPLL_CFGCR1(crtc->pll_id) & 0xFF000000));
+	REG(DPLL_CFGCR1(crtc->pll_id)) = dco_int | ((dco_fraction | 0xFFC00000) << 9)
+	                                 | (REG(DPLL_CFGCR1(crtc->pll_id) & 0xFF000000));
 
 	uint32_t dpll_cfgcr2_val = 0;
 
-	if(multipliers.p1 > 1) {
+	if (multipliers.p1 > 1) {
 		dpll_cfgcr2_val = (multipliers.p1 << 8) | 0x80;
 	}
 
 	uint32_t k_div = 0;
 
-	switch(multipliers.p2) {
+	switch (multipliers.p2) {
 		case 1:
 			k_div = 3;
 			break;
@@ -469,7 +488,7 @@ void pll_enable_sequence(LilGpu *gpu, LilCrtc *crtc) {
 
 	uint32_t p_div = 0;
 
-	switch(multipliers.p0) {
+	switch (multipliers.p0) {
 		case 1:
 			break;
 		case 2:
@@ -487,13 +506,14 @@ void pll_enable_sequence(LilGpu *gpu, LilCrtc *crtc) {
 
 	uint32_t central_freq_val = 0;
 
-	if(central_freq == 8400) {
+	if (central_freq == 8400) {
 		central_freq_val = 3;
-	} else if(central_freq == 9000) {
+	} else if (central_freq == 9000) {
 		central_freq_val = 1;
 	}
 
-	REG(DPLL_CFGCR2(crtc->pll_id)) = central_freq_val | dpll_cfgcr2_val | (REG(DPLL_CFGCR2(crtc->pll_id)) & 0xFFFF0000);
+	REG(DPLL_CFGCR2(crtc->pll_id)) =
+	    central_freq_val | dpll_cfgcr2_val | (REG(DPLL_CFGCR2(crtc->pll_id)) & 0xFFFF0000);
 }
 
 } // namespace kbl::hdmi

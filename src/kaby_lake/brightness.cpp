@@ -3,9 +3,7 @@
 
 namespace kbl::brightness {
 
-uint16_t get(LilGpu *gpu, LilConnector *con) {
-	return REG(BLC_PWM_DATA) & 0xFFFF;
-}
+uint16_t get(LilGpu *gpu, LilConnector *con) { return REG(BLC_PWM_DATA) & 0xFFFF; }
 
 void set(LilGpu *gpu, LilConnector *con, uint16_t level) {
 	uint32_t reg = REG(BLC_PWM_DATA);

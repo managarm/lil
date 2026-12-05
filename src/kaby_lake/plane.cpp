@@ -14,7 +14,7 @@ namespace {
 void wait_for_vblank(LilGpu *gpu, LilPlane *plane) {
 	REG(IIR(plane->pipe_id)) |= 1;
 
-	if(!wait_for_bit_set(REG_PTR(IIR(plane->pipe_id)), 1, 500000, 1000))
+	if (!wait_for_bit_set(REG_PTR(IIR(plane->pipe_id)), 1, 500000, 1000))
 		lil_log(WARNING, "timeout on wait_for_vblank\n");
 }
 
@@ -22,13 +22,15 @@ void wait_for_vblank(LilGpu *gpu, LilPlane *plane) {
 
 namespace kbl::plane {
 
-bool update_primary_surface(struct LilGpu* gpu, struct LilPlane* plane, GpuAddr surface_address, GpuAddr line_stride) {
-	if(surface_address & 0xFFF)
+bool update_primary_surface(
+    struct LilGpu *gpu, struct LilPlane *plane, GpuAddr surface_address, GpuAddr line_stride
+) {
+	if (surface_address & 0xFFF)
 		return false;
 
-    REG(PRI_SURFACE(plane->pipe_id)) = surface_address;
+	REG(PRI_SURFACE(plane->pipe_id)) = surface_address;
 
-    return true;
+	return true;
 }
 
 void page_flip(LilGpu *gpu, LilCrtc *crtc) {
@@ -60,15 +62,15 @@ void enable(LilGpu *lil_gpu, LilCrtc *crtc, bool vblank_wait) {
 	wm[7] = (gpu->mem_latency_second_set >> 24) & 0xFF;
 
 	lil_log(VERBOSE, "memory latency levels:\n");
-	for(size_t level = 0; level < 8; level++) {
+	for (size_t level = 0; level < 8; level++) {
 		lil_log(VERBOSE, "\tlevel %zu: %u us\n", level, wm[level]);
 	}
 
 	size_t valid_levels = 8;
 
-	for(size_t level = 1; level < valid_levels; level++) {
-		if(wm[level] == 0) {
-			for(size_t i = level + 1; i < valid_levels; i++) {
+	for (size_t level = 1; level < valid_levels; level++) {
+		if (wm[level] == 0) {
+			for (size_t i = level + 1; i < valid_levels; i++) {
 				wm[i] = 0;
 			}
 
@@ -77,26 +79,39 @@ void enable(LilGpu *lil_gpu, LilCrtc *crtc, bool vblank_wait) {
 		}
 	}
 
-	if(!wm[0]) {
-		for(size_t level = 0; level < valid_levels; level++) {
+	if (!wm[0]) {
+		for (size_t level = 0; level < valid_levels; level++) {
 			wm[level] += 2;
 		}
 	}
 
 	lil_log(VERBOSE, "linetime: %u us\n", linetime_us(pixel_clock, htotal));
-	for(size_t level = 0; level < valid_levels; level++) {
-		auto [blocks, lines] = kbl::watermarks::calculate(pixel_clock, crtc->current_mode.hactive, htotal, wm[level], level).value();
+	for (size_t level = 0; level < valid_levels; level++) {
+		auto [blocks, lines] = kbl::watermarks::calculate(
+		                           pixel_clock, crtc->current_mode.hactive, htotal, wm[level], level
+		)
+		                           .value();
 
-		if(wm[level]) {
-			REG(PLANE_WM(crtc->pipe_id, level)) = (1 << 31) | (blocks & 0x3FF) | ((lines & 0x1F) << 14);
+		if (wm[level]) {
+			REG(PLANE_WM(crtc->pipe_id, level)) =
+			    (1 << 31) | (blocks & 0x3FF) | ((lines & 0x1F) << 14);
 
-			lil_log(VERBOSE, "[%ux%u] level %zu: %zu blocks %zu lines (level %u)\n", crtc->current_mode.hactive, crtc->current_mode.vactive, level, blocks, lines, wm[level]);
+			lil_log(
+			    VERBOSE,
+			    "[%ux%u] level %zu: %zu blocks %zu lines (level %u)\n",
+			    crtc->current_mode.hactive,
+			    crtc->current_mode.vactive,
+			    level,
+			    blocks,
+			    lines,
+			    wm[level]
+			);
 		}
 	}
 
 	uint32_t pixel_format = PLANE_CTL_SOURCE_PIXEL_FORMAT_RGB_8_8_8_8 | PLANE_CTL_COLOR_ORDER_BGRX;
 
-	switch(crtc->planes[0].pixel_format) {
+	switch (crtc->planes[0].pixel_format) {
 		case FORMAT_XBGR8888:
 			pixel_format = PLANE_CTL_SOURCE_PIXEL_FORMAT_RGB_8_8_8_8 | PLANE_CTL_COLOR_ORDER_RGBX;
 			break;
@@ -108,11 +123,12 @@ void enable(LilGpu *lil_gpu, LilCrtc *crtc, bool vblank_wait) {
 			break;
 	}
 
-	REG(PLANE_CTL(crtc->pipe_id)) |= PLANE_CTL_ENABLE | PLANE_CTL_INTERNAL_GAMMA_DISABLE | pixel_format;
+	REG(PLANE_CTL(crtc->pipe_id)) |=
+	    PLANE_CTL_ENABLE | PLANE_CTL_INTERNAL_GAMMA_DISABLE | pixel_format;
 
 	page_flip(gpu, crtc);
 
-	if(vblank_wait)
+	if (vblank_wait)
 		wait_for_vblank(gpu, &crtc->planes[0]);
 }
 
@@ -122,7 +138,7 @@ void disable(LilGpu *gpu, LilCrtc *crtc) {
 	page_flip(gpu, crtc);
 	wait_for_vblank(gpu, &crtc->planes[0]);
 
-	for(size_t i = 0; i < 8; i++) {
+	for (size_t i = 0; i < 8; i++) {
 		REG(PLANE_WM_1(crtc->pipe_id) + (4 * i)) = 0;
 	}
 
@@ -130,12 +146,13 @@ void disable(LilGpu *gpu, LilCrtc *crtc) {
 }
 
 void size_set(LilGpu *gpu, LilCrtc *crtc) {
-	REG(PLANE_SIZE(crtc->pipe_id)) = (crtc->current_mode.hactive - 1) | ((crtc->current_mode.vactive - 1) << 16);
+	REG(PLANE_SIZE(crtc->pipe_id)) =
+	    (crtc->current_mode.hactive - 1) | ((crtc->current_mode.vactive - 1) << 16);
 }
 
 std::array<uint32_t, 2> supported_formats = {
-	FORMAT_XBGR8888,
-	FORMAT_XRGB8888,
+    FORMAT_XBGR8888,
+    FORMAT_XRGB8888,
 };
 
 uint32_t *get_formats(struct LilGpu *gpu, size_t *num) {

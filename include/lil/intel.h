@@ -1,8 +1,8 @@
 #pragma once
 
 #include <stdbool.h>
-#include <stdint.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #include <lil/pch.h>
 #ifdef __cplusplus
@@ -18,12 +18,7 @@ typedef enum LilError {
 	LIL_INVALID_PLL,
 } LilError;
 
-typedef enum LilConnectorType {
-    HDMI,
-    LVDS,
-    DISPLAYPORT,
-    EDP
-} LilConnectorType;
+typedef enum LilConnectorType { HDMI, LVDS, DISPLAYPORT, EDP } LilConnectorType;
 
 typedef struct LilModeInfo {
 	/* pixel clock in KHz */
@@ -57,29 +52,33 @@ enum LilDdiId {
 };
 
 typedef enum LilPlaneType {
-    PRIMARY, CURSOR, SPRITE,
+	PRIMARY,
+	CURSOR,
+	SPRITE,
 } LilPlaneType;
 
-//generic plane
+// generic plane
 typedef struct LilPlane {
-    LilPlaneType type;
-    GpuAddr surface_address;
-    bool enabled;
-    uint32_t pipe_id;
+	LilPlaneType type;
+	GpuAddr surface_address;
+	bool enabled;
+	uint32_t pipe_id;
 	uint32_t pixel_format;
 
-    bool (*update_surface) (struct LilGpu* gpu, struct LilPlane* plane, GpuAddr surface_address, GpuAddr line_stride);
-    uint32_t *(*get_formats) (struct LilGpu* gpu, size_t *num);
+	bool (*update_surface)(
+	    struct LilGpu *gpu, struct LilPlane *plane, GpuAddr surface_address, GpuAddr line_stride
+	);
+	uint32_t *(*get_formats)(struct LilGpu *gpu, size_t *num);
 } LilPlane;
 
 struct LilConnector;
 
 typedef enum LilTranscoder {
-    TRANSCODER_A,
-    TRANSCODER_B,
-    TRANSCODER_C,
-    TRANSCODER_EDP,
-    INVALID_TRANSCODER,
+	TRANSCODER_A,
+	TRANSCODER_B,
+	TRANSCODER_C,
+	TRANSCODER_EDP,
+	INVALID_TRANSCODER,
 } LilTranscoder;
 
 typedef enum LilPllId {
@@ -91,18 +90,18 @@ typedef enum LilPllId {
 } LilPllId;
 
 typedef struct LilCrtc {
-    LilModeInfo current_mode;
-    struct LilConnector* connector;
+	LilModeInfo current_mode;
+	struct LilConnector *connector;
 
-    LilTranscoder transcoder;
+	LilTranscoder transcoder;
 
-    uint32_t pipe_id;
+	uint32_t pipe_id;
 
-    uint32_t num_planes;
-    LilPlane* planes;
+	uint32_t num_planes;
+	LilPlane *planes;
 
-    void (*shutdown) (struct LilGpu* gpu, struct LilCrtc* crtc);
-    void (*commit_modeset) (struct LilGpu* gpu, struct LilCrtc* crtc);
+	void (*shutdown)(struct LilGpu *gpu, struct LilCrtc *crtc);
+	void (*commit_modeset)(struct LilGpu *gpu, struct LilCrtc *crtc);
 
 	LilPllId pll_id;
 } LilCrtc;
@@ -176,22 +175,22 @@ typedef struct LilEncoder {
 } LilEncoder;
 
 typedef struct LilConnectorInfo {
-    uint32_t num_modes;
-    LilModeInfo* modes;
+	uint32_t num_modes;
+	LilModeInfo *modes;
 } LilConnectorInfo;
 
 typedef struct LilMinMax {
-    int min, max;
+	int min, max;
 } LilMinMax;
 
 typedef struct LilLimit {
-    int dot_limit;
-    int slow, fast;
+	int dot_limit;
+	int slow, fast;
 } LilLimit;
 
 typedef struct PllLilLimits {
-    LilMinMax dot, vco, n, m, m1, m2, p, p1;
-    LilLimit p2;
+	LilMinMax dot, vco, n, m, m1, m2, p, p1;
+	LilLimit p2;
 } PllLilLimits;
 
 enum LilAuxChannel {
@@ -207,53 +206,56 @@ enum LilAuxChannel {
 };
 
 typedef struct LilConnector {
-    bool (*is_connected) (struct LilGpu* gpu, struct LilConnector* connector);
-    LilConnectorInfo (*get_connector_info) (struct LilGpu* gpu, struct LilConnector* connector);
-    void (*set_state) (struct LilGpu* gpu, struct LilConnector* connector, uint32_t state);
-    uint32_t (*get_state) (struct LilGpu* gpu, struct LilConnector* connector);
+	bool (*is_connected)(struct LilGpu *gpu, struct LilConnector *connector);
+	LilConnectorInfo (*get_connector_info)(struct LilGpu *gpu, struct LilConnector *connector);
+	void (*set_state)(struct LilGpu *gpu, struct LilConnector *connector, uint32_t state);
+	uint32_t (*get_state)(struct LilGpu *gpu, struct LilConnector *connector);
 
-    uint32_t id;
-    LilConnectorType type;
+	uint32_t id;
+	LilConnectorType type;
 
-    PllLilLimits limits;
+	PllLilLimits limits;
 
-    LilCrtc* crtc;
+	LilCrtc *crtc;
 	LilEncoder *encoder;
 
-    bool on_pch;
+	bool on_pch;
 
-    //this field is changed by lil_process_interrupt
-    //indicates whether vertical sync/blank is happening for this connector.
-    bool vsync;
-    bool vblank;
+	// this field is changed by lil_process_interrupt
+	// indicates whether vertical sync/blank is happening for this connector.
+	bool vsync;
+	bool vblank;
 
 	enum LilDdiId ddi_id;
 	enum LilAuxChannel aux_ch;
 } LilConnector;
 
 typedef enum LilInterruptEnableMask {
-    VBLANK_A, VSYNC_A,
-    VBLANK_B, VSYNC_B,
-    VBLANK_C, VSYNC_C
+	VBLANK_A,
+	VSYNC_A,
+	VBLANK_B,
+	VSYNC_B,
+	VBLANK_C,
+	VSYNC_C
 } LilInterruptEnableMask;
 
 typedef struct LilGpu {
-    uint32_t max_connectors;
-    uint32_t num_connectors;
-    LilConnector *connectors;
+	uint32_t max_connectors;
+	uint32_t num_connectors;
+	LilConnector *connectors;
 
-    uintptr_t gpio_start;
-    uintptr_t mmio_start;
-    uintptr_t vram;
-    uintptr_t gtt_address;
-    size_t gtt_size;
+	uintptr_t gpio_start;
+	uintptr_t mmio_start;
+	uintptr_t vram;
+	uintptr_t gtt_address;
+	size_t gtt_size;
 	size_t stolen_memory_pages;
 
-    void (*enable_display_interrupt) (struct LilGpu* gpu, uint32_t enable_mask);
-    void (*process_interrupt) (struct LilGpu* gpu);
+	void (*enable_display_interrupt)(struct LilGpu *gpu, uint32_t enable_mask);
+	void (*process_interrupt)(struct LilGpu *gpu);
 
-    void (*vmem_clear) (struct LilGpu* gpu);
-    void (*vmem_map) (struct LilGpu* gpu, uint64_t host, GpuAddr gpu_addr);
+	void (*vmem_clear)(struct LilGpu *gpu);
+	void (*vmem_map)(struct LilGpu *gpu, uint64_t host, GpuAddr gpu_addr);
 
 	void *dev;
 } LilGpu;
@@ -269,7 +271,6 @@ typedef struct LilGpu {
  * - call commit_modeset
  */
 bool lil_init_gpu(LilGpu **ret, void *pci_device, uint16_t pch_id);
-
 
 #ifdef __cplusplus
 }

@@ -10,12 +10,17 @@
 namespace kbl::transcoder {
 
 uint32_t base(LilTranscoder id) {
-	switch(id) {
-		case TRANSCODER_A: return TRANSCODER_A_BASE;
-		case TRANSCODER_B: return TRANSCODER_B_BASE;
-		case TRANSCODER_C: return TRANSCODER_C_BASE;
-		case TRANSCODER_EDP: return TRANSCODER_EDP_BASE;
-		default: lil_panic("invalid transcoder");
+	switch (id) {
+		case TRANSCODER_A:
+			return TRANSCODER_A_BASE;
+		case TRANSCODER_B:
+			return TRANSCODER_B_BASE;
+		case TRANSCODER_C:
+			return TRANSCODER_C_BASE;
+		case TRANSCODER_EDP:
+			return TRANSCODER_EDP_BASE;
+		default:
+			lil_panic("invalid transcoder");
 	}
 }
 
@@ -31,16 +36,17 @@ void disable(LilGpu *gpu, LilTranscoder transcoder) {
 void ddi_disable(LilGpu *lil_gpu, LilTranscoder transcoder) {
 	auto gpu = static_cast<Gpu *>(lil_gpu);
 
-	REG(base(transcoder) + TRANS_DDI_FUNC_CTL) &= ~(TRANS_DDI_FUNC_CTL_ENABLE | TRANS_DDI_FUNC_CTL_SELECT_DDI_MASK);
+	REG(base(transcoder) + TRANS_DDI_FUNC_CTL) &=
+	    ~(TRANS_DDI_FUNC_CTL_ENABLE | TRANS_DDI_FUNC_CTL_SELECT_DDI_MASK);
 
-	if(gpu->subgen == SUBGEN_GEMINI_LAKE) {
+	if (gpu->subgen == SUBGEN_GEMINI_LAKE) {
 		// Quirk: delay for 100ms
 		lil_sleep(100);
 	}
 }
 
 void clock_disable(LilGpu *gpu, LilCrtc *crtc) {
-	if(crtc->transcoder != TRANSCODER_EDP && crtc->connector->type != EDP) {
+	if (crtc->transcoder != TRANSCODER_EDP && crtc->connector->type != EDP) {
 		REG(TRANS_CLK_SEL(crtc->transcoder)) &= ~TRANS_CLK_SEL_CLOCK_MASK;
 	}
 }
@@ -55,18 +61,29 @@ void configure_clock(LilGpu *gpu, LilCrtc *crtc) {
 	uint32_t val = 0;
 
 	// transcoder EDP always uses DDI A clock
-	if(crtc->transcoder == TRANSCODER_EDP)
+	if (crtc->transcoder == TRANSCODER_EDP)
 		return;
 
-	switch(crtc->connector->ddi_id) {
-		case DDI_A: val = TRANS_CLK_SEL_CLOCK_NONE; break;
-		case DDI_B: val = TRANS_CLK_SEL_CLOCK_DDI_B; break;
-		case DDI_C: val = TRANS_CLK_SEL_CLOCK_DDI_C; break;
-		case DDI_D: val = TRANS_CLK_SEL_CLOCK_DDI_D; break;
-		case DDI_E: val = TRANS_CLK_SEL_CLOCK_DDI_E; break;
+	switch (crtc->connector->ddi_id) {
+		case DDI_A:
+			val = TRANS_CLK_SEL_CLOCK_NONE;
+			break;
+		case DDI_B:
+			val = TRANS_CLK_SEL_CLOCK_DDI_B;
+			break;
+		case DDI_C:
+			val = TRANS_CLK_SEL_CLOCK_DDI_C;
+			break;
+		case DDI_D:
+			val = TRANS_CLK_SEL_CLOCK_DDI_D;
+			break;
+		case DDI_E:
+			val = TRANS_CLK_SEL_CLOCK_DDI_E;
+			break;
 	}
 
-	REG(TRANS_CLK_SEL(crtc->transcoder)) = (REG(TRANS_CLK_SEL(crtc->transcoder)) & TRANS_CLK_SEL_CLOCK_MASK) | val;
+	REG(TRANS_CLK_SEL(crtc->transcoder)) =
+	    (REG(TRANS_CLK_SEL(crtc->transcoder)) & TRANS_CLK_SEL_CLOCK_MASK) | val;
 }
 
 void timings_configure(LilGpu *gpu, LilCrtc *crtc) {
@@ -74,14 +91,16 @@ void timings_configure(LilGpu *gpu, LilCrtc *crtc) {
 
 	REG(base(crtc->transcoder) + TRANS_HTOTAL) = ((mode->htotal - 1) << 16) | (mode->hactive - 1);
 	REG(base(crtc->transcoder) + TRANS_HBLANK) = ((mode->htotal - 1) << 16) | (mode->hactive - 1);
-	REG(base(crtc->transcoder) + TRANS_HSYNC) = ((mode->hsyncEnd - 1) << 16) | (mode->hsyncStart - 1);
+	REG(base(crtc->transcoder) + TRANS_HSYNC) =
+	    ((mode->hsyncEnd - 1) << 16) | (mode->hsyncStart - 1);
 	REG(base(crtc->transcoder) + TRANS_VTOTAL) = ((mode->vtotal - 1) << 16) | (mode->vactive - 1);
 	REG(base(crtc->transcoder) + TRANS_VBLANK) = ((mode->vtotal - 1) << 16) | (mode->vactive - 1);
-	REG(base(crtc->transcoder) + TRANS_VSYNC) = ((mode->vsyncEnd - 1) << 16) | (mode->vsyncStart - 1);
+	REG(base(crtc->transcoder) + TRANS_VSYNC) =
+	    ((mode->vsyncEnd - 1) << 16) | (mode->vsyncStart - 1);
 
 	REG(base(crtc->transcoder) + TRANS_CONF) &= ~TRANS_CONF_INTERLACED_MODE_MASK;
 
-	switch(crtc->pipe_id) {
+	switch (crtc->pipe_id) {
 		case 0:
 			lil_assert(restrictMultipleOutputs);
 			REG(PLANE_BUF_CFG_1_A) = 0x037b0000;
@@ -96,7 +115,7 @@ void timings_configure(LilGpu *gpu, LilCrtc *crtc) {
 void bpp_set(LilGpu *gpu, LilCrtc *crtc, uint8_t bpp) {
 	uint32_t val = 0;
 
-	switch(bpp) {
+	switch (bpp) {
 		case 18:
 			val = TRANS_DDI_FUNC_CTL_MODE_6_BPC;
 			break;
@@ -113,16 +132,18 @@ void bpp_set(LilGpu *gpu, LilCrtc *crtc, uint8_t bpp) {
 			lil_panic("unsupported bpp");
 	}
 
-	REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL) = (REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL) & ~TRANS_DDI_FUNC_CTL_MODE_BPC_MASK) | val;
+	REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL) =
+	    (REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL) & ~TRANS_DDI_FUNC_CTL_MODE_BPC_MASK)
+	    | val;
 }
 
 void set_dp_msa_misc(LilGpu *gpu, LilCrtc *crtc, uint8_t bpp) {
-	if(crtc->connector->type != EDP && crtc->connector->type != DISPLAYPORT)
+	if (crtc->connector->type != EDP && crtc->connector->type != DISPLAYPORT)
 		return;
 
 	uint32_t val = 0;
 
-	switch(bpp) {
+	switch (bpp) {
 		case 18:
 			val = DP_MSA_MISC_6_BPC;
 			break;
@@ -143,10 +164,10 @@ void set_dp_msa_misc(LilGpu *gpu, LilCrtc *crtc, uint8_t bpp) {
 }
 
 void ddi_polarity_setup(LilGpu *gpu, LilCrtc *crtc) {
-	if(crtc->current_mode.hsyncPolarity && crtc->current_mode.vsyncPolarity) {
+	if (crtc->current_mode.hsyncPolarity && crtc->current_mode.vsyncPolarity) {
 		uint32_t val = REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL);
 
-		if(crtc->current_mode.hsyncPolarity == 2)
+		if (crtc->current_mode.hsyncPolarity == 2)
 			val |= TRANS_DDI_FUNC_CTL_HSYNC;
 		else
 			val &= ~TRANS_DDI_FUNC_CTL_HSYNC;
@@ -154,7 +175,7 @@ void ddi_polarity_setup(LilGpu *gpu, LilCrtc *crtc) {
 		REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL) = val;
 		val = REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL);
 
-		if(crtc->current_mode.vsyncPolarity == 2)
+		if (crtc->current_mode.vsyncPolarity == 2)
 			val |= TRANS_DDI_FUNC_CTL_VSYNC;
 		else
 			val &= ~TRANS_DDI_FUNC_CTL_VSYNC;
@@ -166,7 +187,7 @@ void ddi_polarity_setup(LilGpu *gpu, LilCrtc *crtc) {
 void ddi_setup(LilGpu *gpu, LilCrtc *crtc, uint32_t lanes) {
 	uint32_t val = 0;
 
-	switch(crtc->connector->ddi_id) {
+	switch (crtc->connector->ddi_id) {
 		case DDI_A:
 			val = TRANS_DDI_FUNC_CTL_SELECT_DDI_NONE;
 			break;
@@ -184,10 +205,11 @@ void ddi_setup(LilGpu *gpu, LilCrtc *crtc, uint32_t lanes) {
 			break;
 	}
 
-	REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL) = (REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL) & 0x8FFFFFFF) | val;
+	REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL) =
+	    (REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL) & 0x8FFFFFFF) | val;
 
-	if(crtc->transcoder == TRANSCODER_EDP) {
-		switch(crtc->pipe_id) {
+	if (crtc->transcoder == TRANSCODER_EDP) {
+		switch (crtc->pipe_id) {
 			case 0:
 				val = TRANS_DDI_FUNC_CTL_EDP_INPUT_PIPE_A;
 				break;
@@ -204,19 +226,25 @@ void ddi_setup(LilGpu *gpu, LilCrtc *crtc, uint32_t lanes) {
 		REG(TRANSCODER_EDP_BASE + TRANS_DDI_FUNC_CTL) = val;
 	}
 
-	switch(crtc->connector->type) {
+	switch (crtc->connector->type) {
 		case HDMI:
-			REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL) = (REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL) & ~TRANS_DDI_FUNC_CTL_MODE_SELECT_MASK) | TRANS_DDI_FUNC_CTL_MODE_SELECT_HDMI;
+			REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL) =
+			    (REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL)
+			     & ~TRANS_DDI_FUNC_CTL_MODE_SELECT_MASK)
+			    | TRANS_DDI_FUNC_CTL_MODE_SELECT_HDMI;
 			break;
 		case DISPLAYPORT:
 		case EDP:
-			REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL) = (REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL) & ~TRANS_DDI_FUNC_CTL_MODE_SELECT_MASK) | TRANS_DDI_FUNC_CTL_MODE_SELECT_DP_SST;
+			REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL) =
+			    (REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL)
+			     & ~TRANS_DDI_FUNC_CTL_MODE_SELECT_MASK)
+			    | TRANS_DDI_FUNC_CTL_MODE_SELECT_DP_SST;
 			break;
 		default:
 			lil_panic("unimplemented connector type");
 	}
 
-	switch(lanes) {
+	switch (lanes) {
 		case 0:
 			goto trans_ddi_enable;
 		case 1:
@@ -232,7 +260,8 @@ void ddi_setup(LilGpu *gpu, LilCrtc *crtc, uint32_t lanes) {
 			lil_panic("invalid lane count");
 	}
 
-	REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL) = (REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL) & ~TRANS_DDI_FUNC_CTL_MODE_MASK) | val;
+	REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL) =
+	    (REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL) & ~TRANS_DDI_FUNC_CTL_MODE_MASK) | val;
 trans_ddi_enable:
 	REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL) |= TRANS_DDI_FUNC_CTL_ENABLE;
 }
@@ -256,7 +285,14 @@ void compute_m_n(uint32_t *ret_m, uint32_t *ret_n, uint32_t m, uint32_t n, uint3
 
 } // namespace
 
-void configure_m_n(LilGpu *gpu, LilCrtc *crtc, uint32_t pixel_clock, uint32_t link_rate, uint32_t lanes, uint32_t bits_per_pixel) {
+void configure_m_n(
+    LilGpu *gpu,
+    LilCrtc *crtc,
+    uint32_t pixel_clock,
+    uint32_t link_rate,
+    uint32_t lanes,
+    uint32_t bits_per_pixel
+) {
 	uint32_t data_m, data_n;
 	uint32_t link_m, link_n;
 	uint64_t strm_clk = 10 * pixel_clock;

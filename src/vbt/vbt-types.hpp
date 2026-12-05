@@ -37,45 +37,45 @@ enum bdb_block_id {
 struct bdb_general_features : bdb_block_header {
 	static constexpr bdb_block_id blockId = BDB_GENERAL_FEATURES;
 
-	uint8_t panel_fitting: 2;
-	uint8_t flexaim: 1;
-	uint8_t msg_enable: 1;
-	uint8_t clear_screen: 3;
-	uint8_t color_flip: 1;
+	uint8_t panel_fitting : 2;
+	uint8_t flexaim : 1;
+	uint8_t msg_enable : 1;
+	uint8_t clear_screen : 3;
+	uint8_t color_flip : 1;
 
-	uint8_t download_ext_vbt: 1;
-	uint8_t enable_ssc: 1;
-	uint8_t ssc_freq: 1;
-	uint8_t enable_lfp_on_override: 1;
-	uint8_t disable_ssc_ddt: 1;
-	uint8_t underscan_vga_timings: 1;
-	uint8_t display_clock_mode: 1;
-	uint8_t vbios_hotplug_support: 1;
+	uint8_t download_ext_vbt : 1;
+	uint8_t enable_ssc : 1;
+	uint8_t ssc_freq : 1;
+	uint8_t enable_lfp_on_override : 1;
+	uint8_t disable_ssc_ddt : 1;
+	uint8_t underscan_vga_timings : 1;
+	uint8_t display_clock_mode : 1;
+	uint8_t vbios_hotplug_support : 1;
 
-	uint8_t disable_smooth_vision: 1;
-	uint8_t single_dvi: 1;
-	uint8_t rotate_180: 1;
-	uint8_t fdi_rx_polarity_inverted: 1;
-	uint8_t vbios_extended_mode: 1;
-	uint8_t copy_ilfp_dtd_to_sdvo_lvds_dtd: 1;
-	uint8_t panel_best_fit_timing: 1;
-	uint8_t ignore_strap_state: 1;
+	uint8_t disable_smooth_vision : 1;
+	uint8_t single_dvi : 1;
+	uint8_t rotate_180 : 1;
+	uint8_t fdi_rx_polarity_inverted : 1;
+	uint8_t vbios_extended_mode : 1;
+	uint8_t copy_ilfp_dtd_to_sdvo_lvds_dtd : 1;
+	uint8_t panel_best_fit_timing : 1;
+	uint8_t ignore_strap_state : 1;
 
 	uint8_t legacy_monitor_detect;
 
-	uint8_t int_crt_support: 1;
-	uint8_t int_tv_support: 1;
-	uint8_t int_efp_support: 1;
-	uint8_t dp_ssc_enable: 1;
-	uint8_t dp_ssc_freq: 1;
-	uint8_t dp_ssc_dongle_supported: 1;
-	uint8_t _reserved0: 2;
+	uint8_t int_crt_support : 1;
+	uint8_t int_tv_support : 1;
+	uint8_t int_efp_support : 1;
+	uint8_t dp_ssc_enable : 1;
+	uint8_t dp_ssc_freq : 1;
+	uint8_t dp_ssc_dongle_supported : 1;
+	uint8_t _reserved0 : 2;
 
-	uint8_t tc_hpd_retry_timeout: 7;
-	uint8_t _reserved1: 1;
+	uint8_t tc_hpd_retry_timeout : 7;
+	uint8_t _reserved1 : 1;
 
-	uint8_t afc_startup_config: 2;
-	uint8_t _reserved2: 6;
+	uint8_t afc_startup_config : 2;
+	uint8_t _reserved2 : 6;
 } __attribute__((packed));
 
 /* block 2 */
@@ -117,25 +117,25 @@ struct child_device {
 			uint8_t i2c_speed;
 			uint8_t onboard_redriver;
 			uint8_t ondock_redriver;
-			uint8_t hdmi_level_shifter_value: 5;
-			uint8_t hdmi_max_data_rate: 3;
+			uint8_t hdmi_level_shifter_value : 5;
+			uint8_t hdmi_max_data_rate : 3;
 
 			uint16_t dtd_buf_ptr;
 
-			uint8_t edidless_efp: 1;
-			uint8_t compression_enable: 1;
-			uint8_t compression_method_cps: 1;
-			uint8_t ganged_edp: 1;
-			uint8_t lttpr_non_transparent: 1;
-			uint8_t disable_compression_for_ext_disp: 1;
-			uint8_t _reserved0: 2;
+			uint8_t edidless_efp : 1;
+			uint8_t compression_enable : 1;
+			uint8_t compression_method_cps : 1;
+			uint8_t ganged_edp : 1;
+			uint8_t lttpr_non_transparent : 1;
+			uint8_t disable_compression_for_ext_disp : 1;
+			uint8_t _reserved0 : 2;
 
-			uint8_t compression_structure_index: 4;
-			uint8_t _reserved1: 4;
+			uint8_t compression_structure_index : 4;
+			uint8_t _reserved1 : 4;
 
-			uint8_t hdmi_max_frl_rate: 4;
-			uint8_t hdmi_max_frl_rate_valid: 1;
-			uint8_t _reserved2: 3;
+			uint8_t hdmi_max_frl_rate : 4;
+			uint8_t hdmi_max_frl_rate_valid : 1;
+			uint8_t _reserved2 : 3;
 
 			uint8_t _reserved3;
 		} __attribute__((packed));
@@ -158,27 +158,27 @@ struct child_device {
 		} __attribute__((packed));
 
 		struct {
-			uint8_t efp_routed: 1;
-			uint8_t lane_reversal: 1;
-			uint8_t lspcon: 1;
-			uint8_t iboost: 1;
-			uint8_t hpd_invert: 1;
-			uint8_t use_vbt_vswing: 1;
-			uint8_t dp_max_lane_count: 2;
-			uint8_t hdmi_support: 1;
-			uint8_t dp_support: 1;
-			uint8_t tmds_support: 1;
-			uint8_t support_reserved: 5;
+			uint8_t efp_routed : 1;
+			uint8_t lane_reversal : 1;
+			uint8_t lspcon : 1;
+			uint8_t iboost : 1;
+			uint8_t hpd_invert : 1;
+			uint8_t use_vbt_vswing : 1;
+			uint8_t dp_max_lane_count : 2;
+			uint8_t hdmi_support : 1;
+			uint8_t dp_support : 1;
+			uint8_t tmds_support : 1;
+			uint8_t support_reserved : 5;
 			uint8_t aux_channel;
 			uint8_t dongle_detect;
 		} __attribute__((packed));
 	} __attribute__((packed));
 
-	uint8_t pipe_cap: 2;
-	uint8_t sdvo_stall: 1;
-	uint8_t hpd_status: 2;
-	uint8_t integrated_encoder: 1;
-	uint8_t capabilities_reserved: 2;
+	uint8_t pipe_cap : 2;
+	uint8_t sdvo_stall : 1;
+	uint8_t hpd_status : 2;
+	uint8_t integrated_encoder : 1;
+	uint8_t capabilities_reserved : 2;
 	uint8_t dvo_wiring;
 
 	union {
@@ -188,26 +188,26 @@ struct child_device {
 
 	uint16_t extended_type;
 	uint8_t dvo_function;
-	uint8_t dp_usb_type_c: 1;
-	uint8_t tbt: 1;
-	uint8_t flags2_reserved: 2;
-	uint8_t dp_port_trace_length: 4;
+	uint8_t dp_usb_type_c : 1;
+	uint8_t tbt : 1;
+	uint8_t flags2_reserved : 2;
+	uint8_t dp_port_trace_length : 4;
 	uint8_t dp_gpio_index;
 	uint16_t dp_gpio_pin_num;
-	uint8_t dp_iboost_level: 4;
-	uint8_t hdmi_iboost_level: 4;
-	uint8_t dp_max_link_rate: 3;
-	uint8_t dp_max_link_rate_reserved: 5;
+	uint8_t dp_iboost_level : 4;
+	uint8_t hdmi_iboost_level : 4;
+	uint8_t dp_max_link_rate : 3;
+	uint8_t dp_max_link_rate_reserved : 5;
 } __attribute__((packed));
 
 struct bdb_general_definitions : bdb_block_header {
 	static constexpr bdb_block_id blockId = BDB_GENERAL_DEFINITIONS;
 
 	uint8_t crt_ddc_gmbus_pin;
-	uint8_t dpms_non_acpi: 1;
-	uint8_t skip_boot_crt_detect: 1;
-	uint8_t dpms_aim: 1;
-	uint8_t _reserved: 5;
+	uint8_t dpms_non_acpi : 1;
+	uint8_t skip_boot_crt_detect : 1;
+	uint8_t dpms_aim : 1;
+	uint8_t _reserved : 5;
 
 	uint8_t boot_display[2];
 	uint8_t child_dev_size;
@@ -215,7 +215,8 @@ struct bdb_general_definitions : bdb_block_header {
 	struct child_device child_dev[0];
 
 	size_t child_devices() const {
-		return (this->size - sizeof(*this) + sizeof(struct bdb_block_header)) / this->child_dev_size;
+		return (this->size - sizeof(*this) + sizeof(struct bdb_block_header))
+		       / this->child_dev_size;
 	}
 
 	struct const_iterator {
@@ -226,20 +227,29 @@ struct bdb_general_definitions : bdb_block_header {
 		using pointer = const struct child_device *;
 		using reference = const struct child_device &;
 
-		const_iterator()
-		: ptr_{nullptr}, size_{0} {}
+		const_iterator() : ptr_{nullptr}, size_{0} {}
 
-		const_iterator(const uint8_t *ptr, uint8_t size)
-		: ptr_{ptr}, size_{size} {}
+		const_iterator(const uint8_t *ptr, uint8_t size) : ptr_{ptr}, size_{size} {}
 
 		reference operator*() const { return *reinterpret_cast<pointer>(ptr_); }
 		pointer operator->() const { return reinterpret_cast<pointer>(ptr_); }
 
-		const_iterator& operator++() { ptr_ += size_; return *this; }
-		const_iterator operator++(int) { const_iterator tmp = *this; ptr_ += size_; return tmp; }
+		const_iterator &operator++() {
+			ptr_ += size_;
+			return *this;
+		}
+		const_iterator operator++(int) {
+			const_iterator tmp = *this;
+			ptr_ += size_;
+			return tmp;
+		}
 
-		friend bool operator== (const const_iterator& a, const const_iterator& b) { return a.ptr_ == b.ptr_; }
-		friend bool operator!= (const const_iterator& a, const const_iterator& b) { return a.ptr_ != b.ptr_; }
+		friend bool operator==(const const_iterator &a, const const_iterator &b) {
+			return a.ptr_ == b.ptr_;
+		}
+		friend bool operator!=(const const_iterator &a, const const_iterator &b) {
+			return a.ptr_ != b.ptr_;
+		}
 
 	private:
 		const uint8_t *ptr_;
@@ -251,7 +261,10 @@ struct bdb_general_definitions : bdb_block_header {
 	}
 
 	const_iterator end() const {
-		return const_iterator{reinterpret_cast<const uint8_t *>(child_dev) + (child_devices() * this->child_dev_size), child_dev_size};
+		return const_iterator{
+		    reinterpret_cast<const uint8_t *>(child_dev) + (child_devices() * this->child_dev_size),
+		    child_dev_size
+		};
 	}
 } __attribute__((packed));
 
@@ -265,24 +278,24 @@ struct bdb_driver_features : bdb_block_header {
 	uint8_t boot_mode_bpp;
 	uint8_t boot_mode_refresh;
 
-	uint16_t enable_lfp_primary: 1;
-	uint16_t selective_mode_pruning: 1;
-	uint16_t dual_frequency: 1;
-	uint16_t render_clock_freq: 1;
-	uint16_t nt_clone_support: 1;
-	uint16_t power_scheme_ui: 1;
-	uint16_t sprite_display_assign: 1;
-	uint16_t cui_aspect_scaling: 1;
-	uint16_t preserve_aspect_ratio: 1;
-	uint16_t sdvo_device_power_down: 1;
-	uint16_t crt_hotplug: 1;
+	uint16_t enable_lfp_primary : 1;
+	uint16_t selective_mode_pruning : 1;
+	uint16_t dual_frequency : 1;
+	uint16_t render_clock_freq : 1;
+	uint16_t nt_clone_support : 1;
+	uint16_t power_scheme_ui : 1;
+	uint16_t sprite_display_assign : 1;
+	uint16_t cui_aspect_scaling : 1;
+	uint16_t preserve_aspect_ratio : 1;
+	uint16_t sdvo_device_power_down : 1;
+	uint16_t crt_hotplug : 1;
 #define LVDS_CONFIG_NONE 0
 #define LVDS_CONFIG_INTEGRATED 1
 #define LVDS_CONFIG_SDVO 2
 #define LVDS_CONFIG_EDP 3
-	uint16_t lvds_config: 2;
-	uint16_t tv_hotplug: 1;
-	uint16_t hdmi_config: 2;
+	uint16_t lvds_config : 2;
+	uint16_t tv_hotplug : 1;
+	uint16_t hdmi_config : 2;
 
 	uint8_t _bits1;
 
@@ -324,13 +337,13 @@ struct edp_power_seq {
 	uint16_t t9;
 	uint16_t t10;
 	uint16_t t12;
-} __attribute__ ((packed));
+} __attribute__((packed));
 
 struct edp_fast_link_params {
-	uint8_t rate: 4;
-	uint8_t lanes: 4;
-	uint8_t preemphasis: 4;
-	uint8_t vswing: 4;
+	uint8_t rate : 4;
+	uint8_t lanes : 4;
+	uint8_t preemphasis : 4;
+	uint8_t vswing : 4;
 } __attribute__((packed));
 
 struct edp_pwm_delays {
@@ -339,8 +352,8 @@ struct edp_pwm_delays {
 } __attribute__((packed));
 
 struct edp_full_link_params {
-	uint8_t preemphasis:4;
-	uint8_t vswing:4;
+	uint8_t preemphasis : 4;
+	uint8_t vswing : 4;
 } __attribute__((packed));
 
 struct edp_apical_params {
@@ -382,13 +395,13 @@ struct bdb_lvds_options : bdb_block_header {
 	uint8_t panel_type;
 	uint8_t panel_type2;
 
-	uint8_t pfit_mode: 2;
-	uint8_t pfit_text_mode_enhanced: 1;
-	uint8_t pfit_gfx_mode_enhanced: 1;
-	uint8_t pfit_ratio_auto: 1;
-	uint8_t pixel_dither: 1;
-	uint8_t lvds_edid: 1;
-	uint8_t rsvd2: 1;
+	uint8_t pfit_mode : 2;
+	uint8_t pfit_text_mode_enhanced : 1;
+	uint8_t pfit_gfx_mode_enhanced : 1;
+	uint8_t pfit_ratio_auto : 1;
+	uint8_t pixel_dither : 1;
+	uint8_t lvds_edid : 1;
+	uint8_t rsvd2 : 1;
 	uint8_t rsvd4;
 
 	uint32_t lvds_panel_channel_bits;
@@ -408,9 +421,9 @@ struct bdb_lvds_options : bdb_block_header {
 
 /* block 43 */
 struct lfp_backlight_data_entry {
-	uint8_t type: 2;
-	uint8_t active_low_pwm: 1;
-	uint8_t _reserved0: 5;
+	uint8_t type : 2;
+	uint8_t active_low_pwm : 1;
+	uint8_t _reserved0 : 5;
 
 	uint16_t pwm_freq_hz;
 	uint8_t min_brightness;
@@ -419,8 +432,8 @@ struct lfp_backlight_data_entry {
 } __attribute__((packed));
 
 struct lfp_backlight_control_method {
-	uint8_t type: 4;
-	uint8_t controller: 4;
+	uint8_t type : 4;
+	uint8_t controller : 4;
 } __attribute__((packed));
 
 struct bdb_lfp_blc : bdb_block_header {

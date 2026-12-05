@@ -15,7 +15,7 @@ void edp_init(LilGpu *lil_gpu, LilEncoder *enc) {
 
 	auto lvds_options = vbt_get_bdb_block<bdb_lvds_options>(gpu->vbt_header);
 	auto edp = vbt_get_bdb_block<bdb_edp>(gpu->vbt_header);
-	if(!edp)
+	if (!edp)
 		lil_panic("BDB eDP not found");
 
 	uint8_t panel_type = lvds_options->panel_type;
@@ -32,14 +32,14 @@ void edp_init(LilGpu *lil_gpu, LilEncoder *enc) {
 
 	auto general_defs = vbt_get_bdb_block<bdb_general_definitions>(gpu->vbt_header);
 
-	if(gpu->connectors[0].ddi_id) {
+	if (gpu->connectors[0].ddi_id) {
 		enc->edp.edp_max_lanes = 4;
 	} else {
 		uint8_t max_lanes = 4;
 
 		if (std::ranges::any_of(*general_defs, [](auto &dev) {
-			return dev.device_type && (dev.dvo_port == 12 || dev.dvo_port == 11);
-		}))
+			    return dev.device_type && (dev.dvo_port == 12 || dev.dvo_port == 11);
+		    }))
 			max_lanes = 2;
 
 		enc->edp.edp_max_lanes = max_lanes;
@@ -57,11 +57,12 @@ void edp_init(LilGpu *lil_gpu, LilEncoder *enc) {
 	enc->edp.edp_iboost = general_defs->child_dev[0].iboost;
 	enc->edp.edp_port_reversal = general_defs->child_dev[0].lane_reversal;
 	enc->edp.pwm_on_to_backlight_enable = edp->pwm_delays[panel_type].pwm_on_to_backlight_enable;
-	enc->edp.edp_full_link_params_provided = ((edp->full_link_params_provided >> panel_type) & 1) != 0;
+	enc->edp.edp_full_link_params_provided =
+	    ((edp->full_link_params_provided >> panel_type) & 1) != 0;
 
 	uint32_t fast_link_rate = edp->fast_link_params[panel_type].rate;
 
-	switch(fast_link_rate) {
+	switch (fast_link_rate) {
 		case 0:
 			enc->edp.edp_fast_link_rate = 6;
 			break;
@@ -77,7 +78,7 @@ void edp_init(LilGpu *lil_gpu, LilEncoder *enc) {
 
 	uint32_t color_depth = (edp->color_depth >> (2 * panel_type)) & 3;
 
-	switch(color_depth) {
+	switch (color_depth) {
 		case 0:
 			enc->edp.edp_color_depth = 18;
 			break;
@@ -92,7 +93,7 @@ void edp_init(LilGpu *lil_gpu, LilEncoder *enc) {
 			break;
 	}
 
-	switch(general_defs->child_dev[0].dp_iboost_level) {
+	switch (general_defs->child_dev[0].dp_iboost_level) {
 		case 0:
 			enc->edp.edp_balance_leg_val = 1;
 			break;
@@ -108,7 +109,7 @@ void edp_init(LilGpu *lil_gpu, LilEncoder *enc) {
 	}
 
 	auto general_features = vbt_get_bdb_block<bdb_general_features>(gpu->vbt_header);
-	if(!general_features)
+	if (!general_features)
 		lil_panic("BDB general features not found");
 
 	enc->edp.edp_vbios_hotplug_support = general_features->vbios_hotplug_support;
@@ -119,7 +120,7 @@ void dp_init(LilGpu *lil_gpu, LilEncoder *enc, struct child_device *dev) {
 	auto gpu = static_cast<Gpu *>(lil_gpu);
 
 	auto general_features = vbt_get_bdb_block<bdb_general_features>(gpu->vbt_header);
-	if(!general_features)
+	if (!general_features)
 		lil_panic("BDB general features not found");
 
 	enc->dp.vbios_hotplug_support = general_features->vbios_hotplug_support;
@@ -138,7 +139,7 @@ void hdmi_init(LilGpu *lil_gpu, LilEncoder *enc, struct child_device *dev) {
 	auto general_defs = vbt_get_bdb_block<bdb_general_definitions>(gpu->vbt_header);
 
 	uint8_t iboost_level = 0;
-	switch(dev->hdmi_iboost_level) {
+	switch (dev->hdmi_iboost_level) {
 		case 0:
 			iboost_level = 1;
 			break;

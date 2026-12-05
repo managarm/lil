@@ -6,9 +6,9 @@
 
 namespace {
 
-void program_pulse_count(LilGpu* gpu, LilConnector* connector) {
+void program_pulse_count(LilGpu *gpu, LilConnector *connector) {
 	uint32_t pulse_count;
-	switch(connector->type) {
+	switch (connector->type) {
 		case DISPLAYPORT: {
 			pulse_count = 0x007CE; // 2000 microseconds
 			break;
@@ -21,7 +21,7 @@ void program_pulse_count(LilGpu* gpu, LilConnector* connector) {
 			lil_panic("kbl_program_pulse_count: unhandled connector");
 		}
 	}
-	switch(connector->ddi_id) {
+	switch (connector->ddi_id) {
 		case DDI_A: {
 			REG(SHPD_PULSE_CNT_A) = pulse_count;
 			break;
@@ -50,7 +50,7 @@ void program_pulse_count(LilGpu* gpu, LilConnector* connector) {
 namespace kbl::hpd {
 
 void enable(LilGpu *gpu, LilCrtc *crtc) {
-	switch(crtc->connector->ddi_id) {
+	switch (crtc->connector->ddi_id) {
 		case DDI_A:
 			// AFAIK, hotplug for DDIA is always enabled
 			break;
@@ -72,7 +72,7 @@ void enable(LilGpu *gpu, LilCrtc *crtc) {
 		}
 	}
 
-	if(!crtc->connector->encoder->dp.vbios_hotplug_support) {
+	if (!crtc->connector->encoder->dp.vbios_hotplug_support) {
 		return;
 	}
 
@@ -80,7 +80,7 @@ void enable(LilGpu *gpu, LilCrtc *crtc) {
 
 	uint32_t sdeier_val = 0;
 
-	switch(crtc->connector->ddi_id) {
+	switch (crtc->connector->ddi_id) {
 		case DDI_B: {
 			REG(SDEIMR) &= ~0x200000;
 			sdeier_val = REG(SDEIER) | 0x200000;
