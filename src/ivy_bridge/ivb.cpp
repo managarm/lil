@@ -52,7 +52,8 @@ void lil_init_ivb_gpu(Gpu *ret) {
     lil_get_bar(ret->dev, 0, &base, &len);
     ret->mmio_start = base;
 
-    ret->gtt_address = ret->mmio_start + (len / 2); // Half of the BAR space is registers, half is GTT PTEs
+    // the GTT follows the 2 MiB of registers in BAR 0
+    ret->gtt_address = ret->mmio_start + 0x200000;
     ret->gtt_size = get_gtt_size(static_cast<Gpu *>(ret));
     ret->vmem_clear = lil_ivb_vmem_clear;
     ret->vmem_map = lil_ivb_vmem_map;

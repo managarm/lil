@@ -11,11 +11,12 @@
 #define  CUR_CTL_BASE 0x70080
 #define  PRI_CTL_BASE 0x70180
 #define  PRI_LINOFF_BASE 0x70184
+#define  PRI_STRIDE_BASE 0x70188
 #define  PRI_SURF_BASE 0x7019C
 #define  plane_ctl_off 0x1000
 #define  PIPE_CONF_BASE 0x70008
 #define  VGA_CONTROL 0x41000
-#define  PF_CTRL_BASE 0x68880
+#define  PF_CTRL_BASE 0x68080
 #define  PF_WIN_SZ_BASE 0x68074
 #define  PF_WIN_POS_BASE 0x68070
 #define  panel_fitter_reg_off 0x800
@@ -53,7 +54,7 @@
 #define  HTOTAL_BASE 0x60000
 #define  HBLANK_BASE 0x60004
 #define  HSYNC_BASE 0x60008
-#define  VTOTAL_BASE 0x60008
+#define  VTOTAL_BASE 0x6000C
 #define  VBLANK_BASE 0x60010
 #define  VSYNC_BASE 0x60014
 #define  SRCSZ_BASE 0x6001C
@@ -81,7 +82,7 @@
 #define  FDI_RX_FDI_DELAY_90 (0x90 << 0)
 #define  FDI_RX_IIR 0xf0014
 #define  DPLLA_CTL 0xC6014
-#define  DPLLB_CTL 0xC6014
+#define  DPLLB_CTL 0xC6018
 #define  PCH_HTOTAL_BASE 0xE0000
 #define  PCH_HBLANK_BASE 0xE0004
 #define  PCH_HSYNC_BASE 0xE0008
@@ -188,15 +189,19 @@ static bool check_params(PllParams params, int refclock, PllLilLimits limits) {
 
     if(dot < limits.dot.min || dot > limits.dot.max)
         return false;
-    if(vco < limits.vco.min || dot > limits.vco.max)
+    if(vco < limits.vco.min || vco > limits.vco.max)
         return false;
     return true;
 }
 
+// PCH DPLL reference: 120 MHz SSC output (see program_dref()).
+static constexpr int PCH_DPLL_REFCLK = 120000;
+
 /*
- * Returns a set of divisors for the desired target clock with the given
+ * Returns the closest set of divisors for the desired target clock with the given
  * refclk, or FALSE.  The returned values represent the clock equation:
  * reflck * (5 * (m1 + 2) + (m2 + 2)) / (n + 2) / p1 / p2.
+ * n, m1 and m2 are register encodings; p1 and p2 are the actual dividers.
  *
  * Target and reference clocks are specified in kHz.
  */
@@ -204,9 +209,8 @@ static bool find_params(PllLilLimits* limits, LilModeInfo* mode, PllParams *para
     bool found = false;
     /* approximately equals target * 0.00585 */
     int target = mode->clock;
-    int err_most = (target >> 8) + (target >> 9);
+    int best_err = (target >> 8) + (target >> 9) + 1;
     int p2 = limits->p2.slow;
-    uint32_t refclk = 120000;
 
     for(int n = limits->n.min; n <= limits->n.max; ++n) {
         for(int m1 = limits->m1.max; m1 >= limits->m1.min; --m1) {
@@ -214,22 +218,56 @@ static bool find_params(PllLilLimits* limits, LilModeInfo* mode, PllParams *para
                 for(int p1 = limits->p1.max; p1 >= limits->p1.min; --p1) {
                     //n, m1, m2, p1, p2;
                     PllParams clock = {n, m1, m2, p1, p2};
-                    if(!check_params(clock, refclk, *limits)) {
+                    if(!check_params(clock, PCH_DPLL_REFCLK, *limits)) {
                         continue;
                     }
-                    int error = abs(compute_dot(clock, refclk) - target);
-                    if(error <= err_most) {
+                    int error = abs(compute_dot(clock, PCH_DPLL_REFCLK) - target);
+                    if(error < best_err) {
                         *params = clock;
+                        best_err = error;
                         found = true;
-                        goto end;
                     }
                 }
             }
         }
     }
-    end:
     return found;
- }
+}
+
+static uint32_t pch_fp_value(PllParams params) {
+	return (params.n << 16) | (params.m1 << 8) | params.m2;
+}
+
+static uint32_t pch_lvds_dpll_value(PllParams params) {
+	uint32_t p1 = 1u << (params.p1 - 1);
+	uint32_t val = 2u << 26; // mode: LVDS
+	val |= (params.p2 == 7 ? 1u : 0u) << 24; // P2: /14 single channel, /7 dual channel
+	val |= p1 << 16; // P1 for FPx0
+	val |= 3u << 13; // reference: SSC input
+	val |= p1; // P1 for FPx1
+	return val;
+}
+
+// PCH_DREF_CONTROL: SSC source, non-spread source and 120 MHz SSC1 output enabled,
+// as the PCH DPLL uses the SSC input for LVDS.
+static void program_dref(struct LilGpu* gpu) {
+    volatile uint32_t* dref = (uint32_t*)(gpu->mmio_start + 0xC6200);
+    uint32_t val = (2u << 11) | (2u << 9) | (1u << 1);
+    if (*dref != val) {
+        *dref = val;
+        (void)*dref;
+        lil_usleep(200);
+    }
+}
+
+// FDI data and link M/N for 6 bpc over one lane at 270 MHz, with a TU size of 64.
+static void write_fdi_m_n(volatile uint32_t* data_m, uint32_t pixel_clock) {
+    uint64_t clock = pixel_clock;
+    data_m[0] = (0b111111 << 25) | (uint32_t)(clock * 18 * 0x800000 / (270000 * 8));
+    data_m[1] = 0x800000;
+    data_m[4] = (uint32_t)(clock * 0x100000 / 270000);
+    data_m[5] = 0x100000;
+}
 
 static void set_mask (volatile uint32_t* reg, bool set, uint32_t mask) {
     if (set) {
@@ -248,10 +286,6 @@ static void wait_mask (volatile uint32_t* reg, bool set, uint32_t mask) {
 }
 
 void lil_ivb_shutdown (struct LilGpu* gpu, struct LilCrtc* crtc) {
-    //disable the backlight
-    volatile uint32_t* cpu_backlight_ctl = (uint32_t*)(gpu->mmio_start + BLC_PWM_CPU_CTL);
-    *cpu_backlight_ctl = 0;
-
     //TODO: it might be necessary to disable interrupts for the gpu here.
     //or at least underrun reporting since there is apparently an hw bug
     //that raises them during modesetting.
@@ -259,14 +293,33 @@ void lil_ivb_shutdown (struct LilGpu* gpu, struct LilCrtc* crtc) {
     //3: Disable panel power through panel power sequencing (this does not seem to be done in linux so for now we don't do it)
     volatile uint32_t* pp_control = (uint32_t*)(gpu->mmio_start + PP_CONTROL);
     volatile uint32_t* pp_status = (uint32_t*)(gpu->mmio_start + PP_STATUS);
+    *pp_control |= 0xABCD0000; // unlock the panel power sequencer registers
     set_mask(pp_control, 0, PP_ON);
     wait_mask(pp_status, 0, PP_STATUS_ON);
 
-    //4: Disable CPU planes (VGA or hires)
-    volatile uint32_t* primary_plane_control = (uint32_t*)(gpu->mmio_start + PRI_CTL_BASE + crtc->pipe_id * 0x1000);
-    volatile uint32_t* cursor_plane_control = (uint32_t*)(gpu->mmio_start + CUR_CTL_BASE + crtc->pipe_id * 0x1000);
-    set_mask(primary_plane_control, 0, (1u << 31));
-    set_mask(cursor_plane_control, 0, (1u << 31));
+    //disable the backlight
+    volatile uint32_t* cpu_backlight_ctl = (uint32_t*)(gpu->mmio_start + BLC_PWM_CPU_CTL);
+    *cpu_backlight_ctl = 0;
+
+    //4: Disable CPU planes (VGA or hires) on all pipes
+    for (int i = 0; i < 3; i++) {
+        volatile uint32_t* primary_plane_control = (uint32_t*)(gpu->mmio_start + PRI_CTL_BASE + i * 0x1000);
+        volatile uint32_t* cursor_plane_control = (uint32_t*)(gpu->mmio_start + CUR_CTL_BASE + i * 0x1000);
+        volatile uint32_t* pri_surf = (uint32_t*)(gpu->mmio_start + PRI_SURF_BASE + i * 0x1000);
+        set_mask(primary_plane_control, 0, (1u << 31));
+        set_mask(cursor_plane_control, 0, (1u << 31));
+        *pri_surf = *pri_surf;
+    }
+
+    //disable vga: screen off through SR01 first, then disable the VGA plane
+    if (lil_outb && lil_inb) {
+        lil_outb(0x3C4, 1);
+        lil_outb(0x3C5, lil_inb(0x3C5) | (1 << 5));
+        lil_usleep(100);
+    }
+    volatile uint32_t* vga_control = (uint32_t*)(gpu->mmio_start + VGA_CONTROL);
+    set_mask(vga_control, 1, (1u << 31));
+    (void)*vga_control;
 
     //5: disable cpu pipe
     volatile uint32_t* pipe_config = (uint32_t*)(gpu->mmio_start + PIPE_CONF_BASE + crtc->pipe_id * 0x1000);
@@ -274,17 +327,15 @@ void lil_ivb_shutdown (struct LilGpu* gpu, struct LilCrtc* crtc) {
     //6: Wait for CPU pipe off status
     wait_mask(pipe_config, 0, (1 << 30));
 
-    //disable vga
-    volatile uint32_t* vga_control = (uint32_t*)(gpu->mmio_start + VGA_CONTROL);
-    set_mask(vga_control, 1, (1u << 31));
-
-    //7: Disable CPU panel fitter
-    volatile uint32_t* pf_ctl = (uint32_t*)(gpu->mmio_start + PF_CTRL_BASE + 0x800 * crtc->pipe_id);
-    volatile uint32_t* pf_winsz = (uint32_t*)(gpu->mmio_start + PF_WIN_SZ_BASE + 0x800 * crtc->pipe_id);
-    volatile uint32_t* pf_winpos = (uint32_t*)(gpu->mmio_start + PF_WIN_POS_BASE + 0x800 * crtc->pipe_id);
-    *pf_ctl = 0;
-    *pf_winsz = 0;
-    *pf_winpos = 0;
+    //7: Disable CPU panel fitters
+    for (int i = 0; i < 3; i++) {
+        volatile uint32_t* pf_ctl = (uint32_t*)(gpu->mmio_start + PF_CTRL_BASE + panel_fitter_reg_off * i);
+        volatile uint32_t* pf_winsz = (uint32_t*)(gpu->mmio_start + PF_WIN_SZ_BASE + panel_fitter_reg_off * i);
+        volatile uint32_t* pf_winpos = (uint32_t*)(gpu->mmio_start + PF_WIN_POS_BASE + panel_fitter_reg_off * i);
+        *pf_winpos = 0;
+        *pf_ctl = 0;
+        *pf_winsz = 0;
+    }
 
     volatile uint32_t* fdi_rx_ctl = (uint32_t*)(gpu->mmio_start + FDI_RX_CTL_BASE + 0x1000 * crtc->pipe_id);
     volatile uint32_t* fdi_tx_ctl = (uint32_t*)(gpu->mmio_start + FDI_TX_CTL_BASE + 0x1000 * crtc->pipe_id);
@@ -312,8 +363,9 @@ void lil_ivb_shutdown (struct LilGpu* gpu, struct LilCrtc* crtc) {
                 gpu, crtc->connector,
                 crtc->connector->get_state(gpu, crtc->connector) & ~(1u << 31)
             );
+        lil_sleep(1);
         //c: disable pch transcoder
-        *pch_trans_conf &= ~TRANS_ENABLE;
+        *pch_trans_conf = 0;
         //d: Wait for PCH transcoder off status (PCH transcoder config register transcoder state)
         wait_mask(pch_trans_conf, 0, TRANS_STATE_ENABLE);
         set_mask(pch_trans_workaround, 0, TRANS_WORKAROUND_TIMING_OVERRIDE);
@@ -328,11 +380,14 @@ void lil_ivb_shutdown (struct LilGpu* gpu, struct LilCrtc* crtc) {
         //TODO this should only be done if disabling the last pch transcoder
         set_mask(fdi_rx_ctl, 0, FDI_PCDCLK);
         //clear the auto training bits in the same write as the disable bits
-        set_mask(fdi_tx_ctl, 0, FDI_TX_PLL_ENABLE | (1 << 10));
-        (void)*fdi_tx_ctl;
-        lil_sleep(100);
         set_mask(fdi_rx_ctl, 0, FDI_RX_PLL_ENABLE | (1 << 10));
         (void)*fdi_rx_ctl;
+        set_mask(fdi_tx_ctl, 0, FDI_TX_PLL_ENABLE | (1 << 10));
+        (void)*fdi_tx_ctl;
+
+        *pipe_config &= ~(3u << 27);
+        *pch_trans_workaround &= ~(3u << 27);
+
         lil_sleep(100);
     }
 }
@@ -342,20 +397,33 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
     lil_sleep(10);
     PllParams params = {};
     if (!find_params(&crtc->connector->limits, &crtc->current_mode, &params)) {
-        //todo errors
+        lil_log(ERROR, "ivb: no PCH DPLL divisors for %u kHz\n", crtc->current_mode.clock);
+        return;
     }
+    LilModeInfo mode = crtc->current_mode;
 
-    //1: Enable panel power as needed to retrieve panel configuration
-    //a: Enable panel power override using AUX VDD enable override bit
     volatile uint32_t* pp_control = (uint32_t*)(gpu->mmio_start + PP_CONTROL);
     volatile uint32_t* pp_status = (uint32_t*)(gpu->mmio_start + PP_STATUS);
-    set_mask(pp_control, 1, (1 << 3));
-    //b: Wait for delay given in panel requirements
-    lil_sleep(100);
+    *pp_control |= 0xABCD0000; // unlock the panel power sequencer registers
+
+    //LVDS port on transcoder A with active-low syncs
+    //TODO: take sync polarity, 18/24 bit and channel count from the mode/VBT
+    volatile uint32_t* lvds_ctl = (uint32_t*)(gpu->mmio_start + LVDS_CTL);
+    *lvds_ctl = (*lvds_ctl & ~(3u << 29)) | (1 << 21) | (1 << 20);
+
+    //2: Enable PCH clock reference source and PCH SSC modulator, wait for warmup
+    program_dref(gpu);
+
+    //configure PCH DPLL A; it gets enabled after FDI training
+    volatile uint32_t* dpll_a_ctl = (uint32_t*)(gpu->mmio_start + DPLLA_CTL);
+    uint32_t dpll_val = pch_lvds_dpll_value(params);
+    *(volatile uint32_t*)(gpu->mmio_start + 0xC6040) = pch_fp_value(params);
+    *(volatile uint32_t*)(gpu->mmio_start + 0xC6044) = pch_fp_value(params);
+    *dpll_a_ctl = dpll_val;
+    (void)*dpll_a_ctl;
 
     //this step is reordered due to the way linux does it
     //6: Configure CPU pipe timings, M/N/TU, and other pipe settings
-    LilModeInfo mode = crtc->current_mode;
     volatile uint32_t* htotal = (uint32_t*)(gpu->mmio_start + HTOTAL_BASE + 0x1000 * crtc->pipe_id);
     volatile uint32_t* hblank = (uint32_t*)(gpu->mmio_start + HBLANK_BASE + 0x1000 * crtc->pipe_id);
     volatile uint32_t* hsync = (uint32_t*)(gpu->mmio_start  + HSYNC_BASE  + 0x1000 * crtc->pipe_id);
@@ -369,23 +437,15 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
     *vtotal = ((mode.vtotal - 1) << 16) | (mode.vactive - 1);
     *vblank = ((mode.vtotal - 1) << 16) | (mode.vactive - 1);
     *vsync = ((mode.vsyncEnd - 1) << 16) | (mode.vsyncStart - 1);
+    *srcsz = ((mode.hactive - 1) << 16) | (mode.vactive - 1);
 
     volatile uint32_t* pipe_m_1      = (uint32_t*)(gpu->mmio_start  + M_1_VALUE_BASE       + 0x1000 * crtc->pipe_id);
-    volatile uint32_t* pipe_n_1      = (uint32_t*)(gpu->mmio_start  + N_1_VALUE_BASE       + 0x1000 * crtc->pipe_id);
-    volatile uint32_t* pipe_link_m_1 = (uint32_t*)(gpu->mmio_start  + LINK_M_1_VALUE_BASE  + 0x1000 * crtc->pipe_id);
-    volatile uint32_t* pipe_link_n_1 = (uint32_t*)(gpu->mmio_start  + LINK_N_1_VALUE_BASE  + 0x1000 * crtc->pipe_id);
-    *pipe_m_1 = (0b111111 << 25) | compute_m(params);
-    *pipe_n_1 = params.n;
+    write_fdi_m_n(pipe_m_1, mode.clock);
 
-    //enable connector again (done here because of linux)
-    crtc->connector->set_state(
-        gpu, crtc->connector,
-        crtc->connector->get_state(gpu, crtc->connector) | (1u << 31)
-    );
+    //6 bpc with dithering; don't inherit anything else (e.g. the gamma mode) from the firmware
+    volatile uint32_t* pipe_config = (uint32_t*)(gpu->mmio_start + PIPE_CONF_BASE + crtc->pipe_id * 0x1000);
+    *pipe_config = 0x50;
 
-    //c: Leave panel power override enabled until later step
-    //2: Enable PCH clock reference source and PCH SSC modulator, wait for warmup
-    ////(already enabled in theory)
     //4: If enabling port on PCH:
     //a: Enable PCH FDI Receiver PLL, wait for warmup plus DMI latency
     volatile uint32_t* fdi_rx_ctl = (uint32_t*)(gpu->mmio_start + FDI_RX_CTL_BASE + 0x1000 * crtc->pipe_id);
@@ -394,10 +454,9 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
     //register used for different kinds of workarounds, the singular bits are unknown
     volatile uint32_t* pch_trans_workaround = (uint32_t*)(gpu->mmio_start + TRANS_WORKAROUND_REG_BASE + 0x1000 * crtc->pipe_id);
     volatile uint32_t* dpll_sel = (uint32_t*)(gpu->mmio_start + DPLL_SEL);
-    volatile uint32_t* dpll_a_ctl = (uint32_t*)(gpu->mmio_start + DPLLA_CTL);
-    volatile uint32_t* dpll_b_ctl = (uint32_t*)(gpu->mmio_start + DPLLB_CTL);
     uint32_t val = *fdi_rx_ctl;
-    val &= ~(7 << 19) | (0x7 << 16);
+    val &= ~((7 << 19) | (7 << 16));
+    val |= 2 << 16; // 6 bpc
     *fdi_rx_ctl = val | FDI_RX_PLL_ENABLE;
     (void)*fdi_rx_ctl;
     lil_sleep(10);
@@ -410,24 +469,19 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
     (void)*fdi_tx_ctl;
     lil_sleep(10);
     //7: Enable CPU pipe
-    volatile uint32_t* pipe_config = (uint32_t*)(gpu->mmio_start + PIPE_CONF_BASE + crtc->pipe_id * 0x1000);
-    set_mask(pipe_config, 1, PIPE_ENABLE | (1 << 14));
+    set_mask(pipe_config, 1, PIPE_ENABLE);
     (void)*pipe_config;
     //8: Configure and enable CPU planes TODO do this based on planes
     volatile uint32_t* pri_surf = (uint32_t*)(gpu->mmio_start + PRI_SURF_BASE + 0x1000 * crtc->pipe_id);
+    volatile uint32_t* pri_stride = (uint32_t*)(gpu->mmio_start + PRI_STRIDE_BASE + 0x1000 * crtc->pipe_id);
     volatile uint32_t* pri_linoff = (uint32_t*)(gpu->mmio_start + PRI_LINOFF_BASE + 0x1000 * crtc->pipe_id);
+    volatile uint32_t* primary_plane_control = (uint32_t*)(gpu->mmio_start + PRI_CTL_BASE + crtc->pipe_id * 0x1000);
 
-    if (crtc->planes[0].enabled) {
-        volatile uint32_t* primary_plane_control = (uint32_t*)(gpu->mmio_start + PRI_CTL_BASE + crtc->pipe_id * 0x1000);
-        val = *primary_plane_control;
-        val |= PLANE_ENABLE;
-        val &= (0b1111 << 26);
-        val |= (0b0110 << 26);
-        *primary_plane_control = val;
-
-        *pri_linoff  = crtc->planes[0].surface_address & 0xfff;
-        *pri_surf  = crtc->planes[0].surface_address & ~0xfff;
-    }
+    //XRGB8888, trickle feed disabled
+    *primary_plane_control = PLANE_ENABLE | (0b0110 << 26) | (1 << 14);
+    *pri_stride = (mode.hactive * 4 + 63) & ~63u;
+    *pri_linoff  = crtc->planes[0].surface_address & 0xfff;
+    *pri_surf  = crtc->planes[0].surface_address & ~0xfff;
 
     volatile uint32_t* fdi_rx_tu_size = (uint32_t*)(gpu->mmio_start + FDI_RX_TU_SIZE_BASE + 0x1000 * crtc->pipe_id);
     volatile uint32_t* fdi_rx_imr = (uint32_t*)(gpu->mmio_start + FDI_RX_IMR_BASE + 0x1000 * crtc->pipe_id);
@@ -562,7 +616,8 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
         }
 #else
         lil_sleep(100);
-        for(int i = 0; i < 8; i++) {
+        bool trained = false;
+        for(i = 0; i < 8 && !trained; i++) {
             /* disable first in case we need to retry */
             uint32_t temp = *fdi_tx_ctl;
             temp &= ~(FDI_LINK_TRAIN_AUTO | FDI_LINK_TRAIN_NONE_IVB);
@@ -590,20 +645,18 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
             temp |= FDI_LINK_TRAIN_PATTERN_1_CPT;
             temp |= FDI_COMPOSITE_SYNC;
             *fdi_rx_ctl = temp | FDI_ENABLE;
-            (void)fdi_rx_ctl;
-            lil_sleep(1);
+            (void)*fdi_rx_ctl;
+            lil_usleep(1);
 
-            for (int j = 0; j < 4; j++) {
-                (void)*fdi_rx_iir;
-
-                if (temp & FDI_RX_BIT_LOCK ||
-                    (*fdi_rx_iir & FDI_RX_BIT_LOCK)) {
+            for (retry = 0; retry < 4; retry++) {
+                temp = *fdi_rx_iir;
+                if (temp & FDI_RX_BIT_LOCK) {
                     *fdi_rx_iir = temp | FDI_RX_BIT_LOCK;
                     break;
                 }
-                lil_sleep(1); /* should be 0.5us */
+                lil_usleep(1);
             }
-            if (i == 4) {
+            if (retry == 4) {
                 continue;
             }
             //train 2
@@ -617,38 +670,38 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
             temp |= FDI_LINK_TRAIN_PATTERN_2_CPT;
             *fdi_rx_ctl = temp;
             (void)*fdi_rx_ctl;
+            lil_usleep(2);
 
-            lil_sleep(4); // should be 1.5us
-
-            for (i = 0; i < 4; i++) {
-                (void)*fdi_rx_iir;
-
-                if (temp & FDI_RX_SYMBOL_LOCK ||
-                    (*fdi_rx_iir & FDI_RX_SYMBOL_LOCK)) {
+            for (retry = 0; retry < 4; retry++) {
+                temp = *fdi_rx_iir;
+                if (temp & FDI_RX_SYMBOL_LOCK) {
                     *fdi_rx_iir = temp | FDI_RX_SYMBOL_LOCK;
-                    goto train_done;
+                    trained = true;
+                    break;
                 }
-                lil_sleep(2); // should be 1.5us
-            }
-            if (i == 4) {
-                //train failed
-                lil_panic("link training failed");
+                lil_usleep(1);
             }
         }
-        train_done:
-	    //v: Enable PCH FDI Receiver Fill Start and Fill End Error Correction
-	    set_mask(fdi_rx_ctl, 1,  (1 << 27) | (1 << 26));
+        if (!trained) {
+            lil_log(ERROR, "ivb: FDI link training failed on pipe %u\n", crtc->pipe_id);
+            return;
+        }
 #endif
 
 	    //steps reordered because of linux
 	    //d: Configure DPLL_SEL to set the DPLL to transcoder mapping and enable DPLL to the transcoder
         //TODO set DPLL_SEL based on the actual dpll chosen
         //in general figure out how dpll sharing works
-        uint8_t pipe_to_sel_bit[] = {3, 7, 11};
-	    set_mask(dpll_sel, 1, (1 << pipe_to_sel_bit[crtc->pipe_id]));
-        set_mask(dpll_a_ctl, 1, (1u << 31));
-        (void)dpll_a_ctl;
-        lil_sleep(100);
+        //c: enable PCH DPLL A first and wait for warmup
+        *dpll_a_ctl = dpll_val | (1u << 31);
+        (void)*dpll_a_ctl;
+        lil_usleep(150);
+        //per transcoder: enable bit 3/7/11, DPLL select bit 0/4/8 (0 = DPLL A)
+        val = *dpll_sel;
+        val &= ~(1u << (4 * crtc->pipe_id));
+        val |= 1u << (3 + 4 * crtc->pipe_id);
+        *dpll_sel = val;
+        (void)*dpll_sel;
 	    //f: Configure PCH transcoder timings, M/N/TU, and other transcoder settings
         volatile uint32_t* pch_htotal = (uint32_t*)(gpu->mmio_start + PCH_HTOTAL_BASE + 0x1000 * crtc->pipe_id);
         volatile uint32_t* pch_hblank = (uint32_t*)(gpu->mmio_start + PCH_HBLANK_BASE + 0x1000 * crtc->pipe_id);
@@ -664,11 +717,7 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
         *pch_vsync = ((mode.vsyncEnd - 1) << 16) | (mode.vsyncStart - 1);
 
         volatile uint32_t* pch_pipe_m_1      = (uint32_t*)(gpu->mmio_start  + PCH_M_1       + 0x1000 * crtc->pipe_id);
-        volatile uint32_t* pch_pipe_n_1      = (uint32_t*)(gpu->mmio_start  + PCH_N_1       + 0x1000 * crtc->pipe_id);
-        volatile uint32_t* pch_pipe_link_m_1 = (uint32_t*)(gpu->mmio_start  + PCH_LINK_M_1  + 0x1000 * crtc->pipe_id);
-        volatile uint32_t* pch_pipe_link_n_1 = (uint32_t*)(gpu->mmio_start  + PCH_LINK_N_1  + 0x1000 * crtc->pipe_id);
-        *pch_pipe_m_1 = (0b111111 << 25) | compute_m(params);
-        *pch_pipe_n_1 = params.n;
+        write_fdi_m_n(pch_pipe_m_1, mode.clock);
         //the following procedure is not documented in the intel PRMs
         uint32_t temp = *fdi_tx_ctl;
         temp &= ~FDI_LINK_TRAIN_NONE_IVB;
@@ -678,8 +727,12 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
         temp = *fdi_rx_ctl;
         temp &= ~FDI_LINK_TRAIN_PATTERN_MASK_CPT;
         temp |= FDI_LINK_TRAIN_NORMAL_CPT;
-        *fdi_rx_ctl = temp | FDI_RX_ENHANCE_FRAME_ENABLE | (1 << 27) | (1 << 26);
-        *fdi_rx_ctl;
+        *fdi_rx_ctl = temp | FDI_RX_ENHANCE_FRAME_ENABLE;
+        (void)*fdi_rx_ctl;
+        //wait for the idle pattern before enabling fill start/end error correction
+        lil_usleep(1000);
+        set_mask(fdi_rx_ctl, 1, (1 << 27) | (1 << 26));
+        (void)*fdi_rx_ctl;
         lil_sleep(100);
 	    //h: Enable PCH transcoder
         temp = *pch_trans_workaround;
@@ -706,4 +759,5 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
     //set_mask(backlight_pwm_data, 1, 0xffff);
     volatile uint32_t* cpu_backlight_ctl = (uint32_t*)(gpu->mmio_start + BLC_PWM_CPU_CTL);
     *cpu_backlight_ctl = 0xffff;
+    set_mask(pp_control, 1, (1 << 2));
 }
