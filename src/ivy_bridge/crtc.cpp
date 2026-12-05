@@ -301,11 +301,15 @@ void lil_ivb_shutdown (struct LilGpu* gpu, struct LilCrtc* crtc) {
     volatile uint32_t* cpu_backlight_ctl = (uint32_t*)(gpu->mmio_start + BLC_PWM_CPU_CTL);
     *cpu_backlight_ctl = 0;
 
-    //4: Disable CPU planes (VGA or hires)
-    volatile uint32_t* primary_plane_control = (uint32_t*)(gpu->mmio_start + PRI_CTL_BASE + crtc->pipe_id * 0x1000);
-    volatile uint32_t* cursor_plane_control = (uint32_t*)(gpu->mmio_start + CUR_CTL_BASE + crtc->pipe_id * 0x1000);
-    set_mask(primary_plane_control, 0, (1u << 31));
-    set_mask(cursor_plane_control, 0, (1u << 31));
+    //4: Disable CPU planes (VGA or hires) on all pipes
+    for (int i = 0; i < 3; i++) {
+        volatile uint32_t* primary_plane_control = (uint32_t*)(gpu->mmio_start + PRI_CTL_BASE + i * 0x1000);
+        volatile uint32_t* cursor_plane_control = (uint32_t*)(gpu->mmio_start + CUR_CTL_BASE + i * 0x1000);
+        volatile uint32_t* pri_surf = (uint32_t*)(gpu->mmio_start + PRI_SURF_BASE + i * 0x1000);
+        set_mask(primary_plane_control, 0, (1u << 31));
+        set_mask(cursor_plane_control, 0, (1u << 31));
+        *pri_surf = *pri_surf;
+    }
 
     //5: disable cpu pipe
     volatile uint32_t* pipe_config = (uint32_t*)(gpu->mmio_start + PIPE_CONF_BASE + crtc->pipe_id * 0x1000);
@@ -317,13 +321,15 @@ void lil_ivb_shutdown (struct LilGpu* gpu, struct LilCrtc* crtc) {
     volatile uint32_t* vga_control = (uint32_t*)(gpu->mmio_start + VGA_CONTROL);
     set_mask(vga_control, 1, (1u << 31));
 
-    //7: Disable CPU panel fitter
-    volatile uint32_t* pf_ctl = (uint32_t*)(gpu->mmio_start + PF_CTRL_BASE + 0x800 * crtc->pipe_id);
-    volatile uint32_t* pf_winsz = (uint32_t*)(gpu->mmio_start + PF_WIN_SZ_BASE + 0x800 * crtc->pipe_id);
-    volatile uint32_t* pf_winpos = (uint32_t*)(gpu->mmio_start + PF_WIN_POS_BASE + 0x800 * crtc->pipe_id);
-    *pf_ctl = 0;
-    *pf_winsz = 0;
-    *pf_winpos = 0;
+    //7: Disable CPU panel fitters
+    for (int i = 0; i < 3; i++) {
+        volatile uint32_t* pf_ctl = (uint32_t*)(gpu->mmio_start + PF_CTRL_BASE + panel_fitter_reg_off * i);
+        volatile uint32_t* pf_winsz = (uint32_t*)(gpu->mmio_start + PF_WIN_SZ_BASE + panel_fitter_reg_off * i);
+        volatile uint32_t* pf_winpos = (uint32_t*)(gpu->mmio_start + PF_WIN_POS_BASE + panel_fitter_reg_off * i);
+        *pf_winpos = 0;
+        *pf_ctl = 0;
+        *pf_winsz = 0;
+    }
 
     volatile uint32_t* fdi_rx_ctl = (uint32_t*)(gpu->mmio_start + FDI_RX_CTL_BASE + 0x1000 * crtc->pipe_id);
     volatile uint32_t* fdi_tx_ctl = (uint32_t*)(gpu->mmio_start + FDI_TX_CTL_BASE + 0x1000 * crtc->pipe_id);
