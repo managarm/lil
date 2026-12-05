@@ -392,6 +392,11 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
     //b: Wait for delay given in panel requirements
     lil_sleep(100);
 
+    //LVDS port on transcoder A with active-low syncs
+    //TODO: take sync polarity, 18/24 bit and channel count from the mode/VBT
+    volatile uint32_t* lvds_ctl = (uint32_t*)(gpu->mmio_start + LVDS_CTL);
+    *lvds_ctl = (*lvds_ctl & ~(3u << 29)) | (1 << 21) | (1 << 20);
+
     //2: Enable PCH clock reference source and PCH SSC modulator, wait for warmup
     program_dref(gpu);
 
@@ -426,12 +431,6 @@ void lil_ivb_commit_modeset (struct LilGpu* gpu, struct LilCrtc* crtc) {
     //6 bpc with dithering; don't inherit anything else (e.g. the gamma mode) from the firmware
     volatile uint32_t* pipe_config = (uint32_t*)(gpu->mmio_start + PIPE_CONF_BASE + crtc->pipe_id * 0x1000);
     *pipe_config = 0x50;
-
-    //enable connector again (done here because of linux)
-    crtc->connector->set_state(
-        gpu, crtc->connector,
-        crtc->connector->get_state(gpu, crtc->connector) | (1u << 31)
-    );
 
     //c: Leave panel power override enabled until later step
     //4: If enabling port on PCH:
