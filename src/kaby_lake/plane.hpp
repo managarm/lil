@@ -4,7 +4,8 @@
 
 namespace kbl::plane {
 
-bool update_primary_surface(LilGpu* gpu, LilPlane* plane, GpuAddr surface_address, GpuAddr line_stride);
+bool
+update_primary_surface(LilGpu *gpu, LilPlane *plane, GpuAddr surface_address, GpuAddr line_stride);
 uint32_t *get_formats(LilGpu *gpu, size_t *num);
 
 void page_flip(LilGpu *gpu, LilCrtc *crtc);

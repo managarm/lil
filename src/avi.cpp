@@ -1,5 +1,5 @@
-#include <lil/intel.h>
 #include <lil/imports.h>
+#include <lil/intel.h>
 
 #include "src/avi.hpp"
 
@@ -58,23 +58,23 @@ enum hdmi_nups {
 struct hdmi_avi_infoframe {
 	uint8_t packet_type;
 	uint8_t version;
-	uint8_t length: 5;
-	uint8_t zeroes0: 3;
+	uint8_t length : 5;
+	uint8_t zeroes0 : 3;
 	uint8_t checksum;
-	uint8_t scan_info: 2;
-	uint8_t bar_info_valid: 2;
-	uint8_t active_info_valid: 1;
-	uint8_t color_indicator: 2;
-	uint8_t reserved0: 1;
-	uint8_t active_format_aspect_ratio: 4;
-	uint8_t picture_aspect_ratio: 2;
-	uint8_t colorimetry: 2;
-	uint8_t nups: 2;
-	uint8_t reserved1: 6;
-	uint8_t video_format: 7;
-	uint8_t reserved2: 1;
-	uint8_t pixel_repitition: 4;
-	uint8_t reserved3: 4;
+	uint8_t scan_info : 2;
+	uint8_t bar_info_valid : 2;
+	uint8_t active_info_valid : 1;
+	uint8_t color_indicator : 2;
+	uint8_t reserved0 : 1;
+	uint8_t active_format_aspect_ratio : 4;
+	uint8_t picture_aspect_ratio : 2;
+	uint8_t colorimetry : 2;
+	uint8_t nups : 2;
+	uint8_t reserved1 : 6;
+	uint8_t video_format : 7;
+	uint8_t reserved2 : 1;
+	uint8_t pixel_repitition : 4;
+	uint8_t reserved3 : 4;
 	uint16_t top_bar;
 	uint16_t bottom_bar;
 	uint16_t left_bar;

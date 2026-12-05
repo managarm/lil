@@ -4,6 +4,6 @@
 
 namespace kbl::hpd {
 
-void enable(LilGpu* gpu, LilCrtc* crtc);
+void enable(LilGpu *gpu, LilCrtc *crtc);
 
 }

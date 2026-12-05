@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define REG_PTR(r) ((volatile uint32_t *) (gpu->mmio_start + (r)))
+#define REG_PTR(r) ((volatile uint32_t *)(gpu->mmio_start + (r)))
 #define REG(r) (*REG_PTR(r))
 
 #define GDT_CHICKEN_BITS 0x09840
@@ -84,7 +84,7 @@
 
 #define NDE_RSTWRN_OPT 0x46408
 
-#define GEN8_CHICKEN_DCPR_1	0x46430
+#define GEN8_CHICKEN_DCPR_1 0x46430
 #define GEN8_CHICKEN_DCPR_1_MASK_WAKEMEM (1 << 13)
 
 #define BLC_PWM_CTL 0x48250
@@ -326,34 +326,36 @@
 #define GEN6_PCODE_DATA 0x138128
 #define GEN6_PCODE_DATA1 0x13812C
 
-static inline bool wait_for_bit_set(volatile uint32_t *reg, uint32_t mask, size_t timeout_us, size_t step_us) {
-	if(timeout_us % step_us != 0) {
+static inline bool
+wait_for_bit_set(volatile uint32_t *reg, uint32_t mask, size_t timeout_us, size_t step_us) {
+	if (timeout_us % step_us != 0) {
 		lil_panic("timeout is not a multiple of step!");
 	}
 
-	while((*reg & mask) != mask) {
+	while ((*reg & mask) != mask) {
 		lil_usleep(step_us);
 
 		timeout_us -= step_us;
 
-		if(!timeout_us)
+		if (!timeout_us)
 			return false;
 	}
 
 	return true;
 }
 
-static inline bool wait_for_bit_unset(volatile uint32_t *reg, uint32_t mask, size_t timeout_us, size_t step_us) {
-	if(timeout_us % step_us != 0) {
+static inline bool
+wait_for_bit_unset(volatile uint32_t *reg, uint32_t mask, size_t timeout_us, size_t step_us) {
+	if (timeout_us % step_us != 0) {
 		lil_panic("timeout is not a multiple of step!");
 	}
 
-	while((*reg & mask) != 0) {
+	while ((*reg & mask) != 0) {
 		lil_usleep(step_us);
 
 		timeout_us -= step_us;
 
-		if(!timeout_us)
+		if (!timeout_us)
 			return false;
 	}
 

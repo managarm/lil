@@ -1,27 +1,19 @@
 #pragma once
 
 #include <concepts>
+#include <lil/imports.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <lil/imports.h>
 #include <utility>
 
 struct Base {
-	static void *operator new(size_t size) {
-		return lil_malloc(size);
-	}
+	static void *operator new(size_t size) { return lil_malloc(size); }
 
-	static void *operator new[](size_t size) {
-		return lil_malloc(size);
-	}
+	static void *operator new[](size_t size) { return lil_malloc(size); }
 
-	static void operator delete(void *ptr) {
-		lil_free(ptr);
-	}
+	static void operator delete(void *ptr) { lil_free(ptr); }
 
-	static void operator delete[](void *ptr) {
-		lil_free(ptr);
-	}
+	static void operator delete[](void *ptr) { lil_free(ptr); }
 
 	virtual ~Base() = default;
 };
@@ -61,17 +53,11 @@ struct Hertz {
 static_assert(std::is_standard_layout_v<Hertz<Prefix::None>>);
 static_assert(std::is_trivial_v<Hertz<Prefix::None>>);
 
-inline Hertz<Prefix::None> operator ""_Hz(unsigned long long f) {
-	return Hertz{f};
-}
+inline Hertz<Prefix::None> operator""_Hz(unsigned long long f) { return Hertz{f}; }
 
-inline Hertz<Prefix::Kilo> operator ""_kHz(unsigned long long f) {
-	return Hertz<Prefix::Kilo>{f};
-}
+inline Hertz<Prefix::Kilo> operator""_kHz(unsigned long long f) { return Hertz<Prefix::Kilo>{f}; }
 
-inline Hertz<Prefix::Mega> operator ""_MHz(unsigned long long f) {
-	return Hertz<Prefix::Mega>{f};
-}
+inline Hertz<Prefix::Mega> operator""_MHz(unsigned long long f) { return Hertz<Prefix::Mega>{f}; }
 
 template <typename T>
 concept PciAccessType =
@@ -85,7 +71,7 @@ enum LilGpuGen {
 enum LilGpuSubGen {
 	SUBGEN_NONE,
 	SUBGEN_GEMINI_LAKE, // Gen9LP
-	SUBGEN_KABY_LAKE, // Gen9p5
+	SUBGEN_KABY_LAKE,   // Gen9p5
 	SUBGEN_COFFEE_LAKE,
 };
 
@@ -96,10 +82,7 @@ enum LilGpuVariant {
 };
 
 struct Gpu : LilGpu, public Base {
-	Gpu(void *dev, uint16_t pch_dev)
-	: pch_dev{pch_dev} {
-		this->dev = dev;
-	}
+	Gpu(void *dev, uint16_t pch_dev) : pch_dev{pch_dev} { this->dev = dev; }
 
 	template <PciAccessType T>
 	T pci_read(uint16_t offset) {

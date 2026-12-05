@@ -22,6 +22,13 @@ void bpp_set(LilGpu *gpu, LilCrtc *crtc, uint8_t bpp);
 void set_dp_msa_misc(LilGpu *gpu, LilCrtc *crtc, uint8_t bpp);
 void ddi_polarity_setup(LilGpu *gpu, LilCrtc *crtc);
 void ddi_setup(LilGpu *gpu, LilCrtc *crtc, uint32_t lanes);
-void configure_m_n(LilGpu *gpu, LilCrtc *crtc, uint32_t pixel_clock, uint32_t link_rate, uint32_t max_lanes, uint32_t bits_per_pixel);
+void configure_m_n(
+    LilGpu *gpu,
+    LilCrtc *crtc,
+    uint32_t pixel_clock,
+    uint32_t link_rate,
+    uint32_t max_lanes,
+    uint32_t bits_per_pixel
+);
 
-} // namespace kbL::transcoder
+} // namespace kbl::transcoder

@@ -15,7 +15,7 @@ LilError disable(LilGpu *gpu, LilConnector *con) {
 	uint8_t shift = 0;
 	uint32_t mask = 0;
 
-	switch(con->crtc->pll_id) {
+	switch (con->crtc->pll_id) {
 		case LCPLL1: {
 			shift = 0x01;
 			mask = 0x0E;
@@ -44,7 +44,7 @@ LilError disable(LilGpu *gpu, LilConnector *con) {
 
 	uint32_t link_rate = (REG(DPLL_CTRL1) & mask) >> shift;
 
-	if(con->type == EDP && (link_rate == 4 || link_rate == 5)) {
+	if (con->type == EDP && (link_rate == 4 || link_rate == 5)) {
 		lil_panic("eDP PLL disable logic unimplemented");
 	}
 
@@ -55,9 +55,9 @@ void dpll_clock_set(LilGpu *gpu, LilCrtc *crtc) {
 	uint32_t clock_select = 0;
 	uint32_t clock_ungate = 0;
 
-	switch(crtc->connector->ddi_id) {
+	switch (crtc->connector->ddi_id) {
 		case DDI_A: {
-			switch(crtc->pll_id) {
+			switch (crtc->pll_id) {
 				case LCPLL1:
 					clock_select = 0;
 					break;
@@ -79,7 +79,7 @@ void dpll_clock_set(LilGpu *gpu, LilCrtc *crtc) {
 			break;
 		}
 		case DDI_B: {
-			switch(crtc->pll_id) {
+			switch (crtc->pll_id) {
 				case LCPLL1:
 					clock_select = 0;
 					break;
@@ -101,7 +101,7 @@ void dpll_clock_set(LilGpu *gpu, LilCrtc *crtc) {
 			break;
 		}
 		case DDI_C: {
-			switch(crtc->pll_id) {
+			switch (crtc->pll_id) {
 				case LCPLL1:
 					clock_select = 0;
 					break;
@@ -123,7 +123,7 @@ void dpll_clock_set(LilGpu *gpu, LilCrtc *crtc) {
 			break;
 		}
 		case DDI_D: {
-			switch(crtc->pll_id) {
+			switch (crtc->pll_id) {
 				case LCPLL1:
 					clock_select = 0;
 					break;
@@ -145,7 +145,7 @@ void dpll_clock_set(LilGpu *gpu, LilCrtc *crtc) {
 			break;
 		}
 		case DDI_E: {
-			switch(crtc->pll_id) {
+			switch (crtc->pll_id) {
 				case LCPLL1:
 					clock_select = 0;
 					break;
@@ -176,7 +176,7 @@ namespace {
 bool dpll_is_locked(LilGpu *gpu, enum LilPllId pll_id) {
 	uint32_t mask = 0;
 
-	switch(pll_id) {
+	switch (pll_id) {
 		case LCPLL1:
 			mask = 1;
 			break;
@@ -201,7 +201,7 @@ bool dpll_is_locked(LilGpu *gpu, enum LilPllId pll_id) {
 void dpll_ctrl_enable(LilGpu *gpu, LilCrtc *crtc, uint32_t link_rate) {
 	uint32_t dpll_link_rate = 0;
 
-	switch(link_rate) {
+	switch (link_rate) {
 		case 162000u:
 			dpll_link_rate = 2;
 			break;
@@ -224,7 +224,7 @@ void dpll_ctrl_enable(LilGpu *gpu, LilCrtc *crtc, uint32_t link_rate) {
 
 	LilEncoder *enc = crtc->connector->encoder;
 
-	switch(crtc->pll_id) {
+	switch (crtc->pll_id) {
 		case LCPLL1: {
 			lil_assert(crtc->connector->type == EDP || crtc->connector->type == DISPLAYPORT);
 			lil_log(VERBOSE, "configuring LCPLL1\n");
@@ -236,7 +236,7 @@ void dpll_ctrl_enable(LilGpu *gpu, LilCrtc *crtc, uint32_t link_rate) {
 		case LCPLL2: {
 			uint32_t dpll1_flags = 0x40;
 			lil_log(VERBOSE, "configuring LCPLL2\n");
-			if(crtc->connector->type == HDMI) {
+			if (crtc->connector->type == HDMI) {
 				lil_log(VERBOSE, "\tfor HDMI\n");
 				set_dpll_ctrl = dpll1_flags | 0x800;
 				// mask out DPLL1 Override, SSC and HDMI mode
@@ -244,7 +244,7 @@ void dpll_ctrl_enable(LilGpu *gpu, LilCrtc *crtc, uint32_t link_rate) {
 				break;
 			}
 
-			if(crtc->connector->type == EDP && enc->edp.edp_downspread) {
+			if (crtc->connector->type == EDP && enc->edp.edp_downspread) {
 				dpll1_flags = 0x440;
 			}
 
@@ -254,23 +254,23 @@ void dpll_ctrl_enable(LilGpu *gpu, LilCrtc *crtc, uint32_t link_rate) {
 		}
 		case WRPLL1: {
 			uint32_t dpll1_flags = 0x1000;
-			if(crtc->connector->type != HDMI && crtc->connector->type != EDP) {
+			if (crtc->connector->type != HDMI && crtc->connector->type != EDP) {
 				lil_panic("non-eDP/HDMI is unimplemented");
-			} else if(enc->edp.edp_downspread)
+			} else if (enc->edp.edp_downspread)
 				dpll1_flags = 0x11000;
 			set_dpll_ctrl = (dpll_link_rate << 13) | dpll1_flags;
-        	dpll_ctrl_val = REG(DPLL_CTRL1) & 0xFFFC0FFF;
+			dpll_ctrl_val = REG(DPLL_CTRL1) & 0xFFFC0FFF;
 			break;
 		}
 		case WRPLL2: {
 			uint32_t dpll1_flags = 0x40000;
-			if(crtc->connector->type != EDP) {
+			if (crtc->connector->type != EDP) {
 				lil_panic("non-eDP is unimplemented");
-			} else if(enc->edp.edp_downspread) {
+			} else if (enc->edp.edp_downspread) {
 				dpll1_flags = 0x440000;
 			}
 
-			if(crtc->connector->type != HDMI) {
+			if (crtc->connector->type != HDMI) {
 				set_dpll_ctrl = (dpll_link_rate << 19) | dpll1_flags;
 				dpll_ctrl_val = REG(DPLL_CTRL1) & 0xFF03FFFF;
 			} else {
@@ -286,18 +286,18 @@ void dpll_ctrl_enable(LilGpu *gpu, LilCrtc *crtc, uint32_t link_rate) {
 	lil_log(VERBOSE, "setting DPLL_CTRL1 = %#010x\n", set_dpll_ctrl | dpll_ctrl_val);
 	REG(DPLL_CTRL1) = set_dpll_ctrl | dpll_ctrl_val;
 
-	if(crtc->connector->type == HDMI) {
+	if (crtc->connector->type == HDMI) {
 		kbl::hdmi::pll_enable_sequence(gpu, crtc);
 	}
 
-	if(crtc->connector->type == EDP) {
+	if (crtc->connector->type == EDP) {
 		uint32_t data0 = 0;
 		uint32_t data1 = 0;
 		bool pcode_write = true;
 
-		if(link_rate == 216000 || link_rate == 432000) {
-			if(enc->edp.edp_downspread) {
-				switch(crtc->pll_id) {
+		if (link_rate == 216000 || link_rate == 432000) {
+			if (enc->edp.edp_downspread) {
+				switch (crtc->pll_id) {
 					case LCPLL1:
 						data0 = 0;
 						break;
@@ -321,7 +321,7 @@ void dpll_ctrl_enable(LilGpu *gpu, LilCrtc *crtc, uint32_t link_rate) {
 			data0 = 5;
 		}
 
-		if(pcode_write) {
+		if (pcode_write) {
 			uint32_t timeout = 150;
 			kbl::pcode::rw(gpu, &data0, &data1, pcode::Mailbox(0x23), &timeout);
 		}
@@ -329,7 +329,7 @@ void dpll_ctrl_enable(LilGpu *gpu, LilCrtc *crtc, uint32_t link_rate) {
 
 	uint32_t pll_ctl = 0;
 
-	switch(crtc->pll_id) {
+	switch (crtc->pll_id) {
 		case LCPLL1:
 			pll_ctl = LCPLL1_CTL;
 			break;
@@ -349,10 +349,10 @@ void dpll_ctrl_enable(LilGpu *gpu, LilCrtc *crtc, uint32_t link_rate) {
 	REG(pll_ctl) |= (1 << 31);
 	lil_usleep(3000);
 
-	for(size_t pll_enable_timeout = 3000; pll_enable_timeout; pll_enable_timeout -= 100) {
+	for (size_t pll_enable_timeout = 3000; pll_enable_timeout; pll_enable_timeout -= 100) {
 		lil_usleep(100);
 
-		if(dpll_is_locked(gpu, crtc->pll_id)) {
+		if (dpll_is_locked(gpu, crtc->pll_id)) {
 			break;
 		}
 	}

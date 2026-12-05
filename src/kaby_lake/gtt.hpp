@@ -4,7 +4,7 @@
 
 namespace kbl::gtt {
 
-void vmem_clear(LilGpu* gpu);
-void vmem_map(LilGpu* gpu, uint64_t host, GpuAddr gpu_addr);
+void vmem_clear(LilGpu *gpu);
+void vmem_map(LilGpu *gpu, uint64_t host, GpuAddr gpu_addr);
 
-}
+} // namespace kbl::gtt

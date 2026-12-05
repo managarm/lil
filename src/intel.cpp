@@ -1,11 +1,11 @@
-#include <lil/intel.h>
 #include <lil/imports.h>
+#include <lil/intel.h>
 
+#include "src/base.hpp"
 #include "src/ivy_bridge/ivb.hpp"
 #include "src/kaby_lake/kbl.hpp"
 #include "src/pch.hpp"
 #include "src/pci.hpp"
-#include "src/base.hpp"
 #include "src/vbt/vbt.hpp"
 
 bool lil_init_gpu(LilGpu **ret, void *device, uint16_t pch_id) {
@@ -15,8 +15,8 @@ bool lil_init_gpu(LilGpu **ret, void *device, uint16_t pch_id) {
 	if (config_0 == 0xffffffff)
 		return false;
 
-	uint16_t device_id = (uint16_t) (config_0 >> 16);
-	uint16_t vendor_id = (uint16_t) config_0;
+	uint16_t device_id = (uint16_t)(config_0 >> 16);
+	uint16_t vendor_id = (uint16_t)config_0;
 	if (vendor_id != 0x8086)
 		return false;
 
@@ -54,4 +54,3 @@ bool lil_init_gpu(LilGpu **ret, void *device, uint16_t pch_id) {
 			return false;
 	}
 }
-

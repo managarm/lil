@@ -6,13 +6,14 @@
 namespace kbl::pipe {
 
 void src_size_set(LilGpu *gpu, LilCrtc *crtc) {
-	REG(PIPE_SRCSZ(crtc->pipe_id)) = (crtc->current_mode.vactive - 1) | ((crtc->current_mode.hactive - 1) << 16);
+	REG(PIPE_SRCSZ(crtc->pipe_id)) =
+	    (crtc->current_mode.vactive - 1) | ((crtc->current_mode.hactive - 1) << 16);
 }
 
 void dithering_enable(LilGpu *gpu, LilCrtc *crtc, uint8_t bpp) {
 	uint32_t dithering_bpc = 0;
 
-	switch(bpp) {
+	switch (bpp) {
 		case 18:
 			dithering_bpc = PIPE_MISC_DITHERING_6_BPC;
 			break;
@@ -30,10 +31,12 @@ void dithering_enable(LilGpu *gpu, LilCrtc *crtc, uint8_t bpp) {
 			lil_panic("invalid bpp");
 	}
 
-	REG(PIPE_MISC(crtc->pipe_id)) = dithering_bpc | (REG(PIPE_MISC(crtc->pipe_id)) & ~PIPE_MISC_DITHERING_BPC_MASK);
-	REG(PIPE_MISC(crtc->pipe_id)) = (REG(PIPE_MISC(crtc->pipe_id)) & ~PIPE_MISC_DITHERING_TYPE_MASK) | PIPE_MISC_DITHERING_TYPE_SPATIAL;
+	REG(PIPE_MISC(crtc->pipe_id)) =
+	    dithering_bpc | (REG(PIPE_MISC(crtc->pipe_id)) & ~PIPE_MISC_DITHERING_BPC_MASK);
+	REG(PIPE_MISC(crtc->pipe_id)) = (REG(PIPE_MISC(crtc->pipe_id)) & ~PIPE_MISC_DITHERING_TYPE_MASK)
+	                                | PIPE_MISC_DITHERING_TYPE_SPATIAL;
 
-	if(bpp != 24)
+	if (bpp != 24)
 		REG(PIPE_MISC(crtc->pipe_id)) |= PIPE_MISC_DITHERING_ENABLE;
 }
 

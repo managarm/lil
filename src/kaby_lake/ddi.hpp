@@ -12,4 +12,4 @@ void power_disable(LilGpu *gpu, LilConnector *con);
 void balance_leg_set(LilGpu *gpu, enum LilDdiId ddi_id, uint8_t balance_leg);
 void clock_disable(LilGpu *gpu, LilCrtc *crtc);
 
-}
+} // namespace kbl::ddi

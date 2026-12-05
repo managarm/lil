@@ -1,7 +1,7 @@
 #pragma once
 
-#include <stdint.h>
 #include <span>
+#include <stdint.h>
 
 struct lil_ddi_buf_trans_entry {
 	uint32_t trans1;

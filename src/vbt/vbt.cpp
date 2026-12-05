@@ -1,14 +1,14 @@
-#include <lil/intel.h>
 #include <lil/imports.h>
-#include <lil/vbt.h>
+#include <lil/intel.h>
 #include <lil/vbt-types.h>
+#include <lil/vbt.h>
 
 #include "src/base.hpp"
 #include "src/debug.hpp"
+#include "src/kaby_lake/dp.hpp"
 #include "src/kaby_lake/encoder.hpp"
 #include "src/kaby_lake/hdmi.hpp"
 #include "src/kaby_lake/plane.hpp"
-#include "src/kaby_lake/dp.hpp"
 #include "src/pci.hpp"
 #include "src/vbt/opregion.hpp"
 #include "src/vbt/vbt.hpp"
@@ -21,28 +21,34 @@ const struct vbt_header *lil_vbt_locate(LilGpu *lil_gpu) {
 	auto gpu = static_cast<Gpu *>(lil_gpu);
 
 	auto asls_phys = gpu->pci_read<uint32_t>(PCI_ASLS);
-	if(!asls_phys) {
+	if (!asls_phys) {
 		lil_panic("ACPI OpRegion not supported");
 	}
 
 	auto opregion = reinterpret_cast<struct opregion_header *>(lil_map(asls_phys, 0x2000));
-	if(memcmp(opregion, OPREGION_SIGNATURE, 16)) {
+	if (memcmp(opregion, OPREGION_SIGNATURE, 16)) {
 		lil_panic("ACPI OpRegion signature mismatch");
 	}
 
-	lil_log(VERBOSE, "ACPI OpRegion %u.%u.%u\n", opregion->over.major, opregion->over.minor, opregion->over.revision);
+	lil_log(
+	    VERBOSE,
+	    "ACPI OpRegion %u.%u.%u\n",
+	    opregion->over.major,
+	    opregion->over.minor,
+	    opregion->over.revision
+	);
 	opregion_asle *asle = nullptr;
 
-	if(opregion->mbox & MBOX_ASLE)
+	if (opregion->mbox & MBOX_ASLE)
 		asle = reinterpret_cast<opregion_asle *>(uintptr_t(opregion) + OPREGION_ASLE_OFFSET);
 
-	if(opregion->over.major >= 2 && asle && asle->rvda && asle->rvds) {
+	if (opregion->over.major >= 2 && asle && asle->rvda && asle->rvds) {
 		uint64_t rvda = asle->rvda;
 		lil_log(VERBOSE, "Raw RVDA in asle->rvda: 0x%lx\n", asle->rvda);
 
 		// In OpRegion v2.1+, rvda was changed to a relative offset
-		if(opregion->over.major > 2 || (opregion->over.major == 2 && opregion->over.minor >= 1)) {
-			if(rvda < OPREGION_SIZE) {
+		if (opregion->over.major > 2 || (opregion->over.major == 2 && opregion->over.minor >= 1)) {
+			if (rvda < OPREGION_SIZE) {
 				lil_log(WARNING, "VBT base shouldn't be within OpRegion, but it is!\n");
 			}
 
@@ -55,7 +61,7 @@ const struct vbt_header *lil_vbt_locate(LilGpu *lil_gpu) {
 		void *vbt = lil_map(rvda, asle->rvds);
 
 		const struct vbt_header *vbt_header = vbt_get_header(vbt, asle->rvds);
-		if(!vbt_header) {
+		if (!vbt_header) {
 			lil_log(WARNING, "VBT header from ACPI OpRegion ASLE is invalid!\n");
 			lil_unmap(vbt, asle->rvds);
 		} else {
@@ -63,17 +69,18 @@ const struct vbt_header *lil_vbt_locate(LilGpu *lil_gpu) {
 		}
 	}
 
-	if(!(opregion->mbox & MBOX_VBT)) {
+	if (!(opregion->mbox & MBOX_VBT)) {
 		lil_log(ERROR, "ACPI OpRegion does not support VBT mailbox when it should!\n");
 		lil_panic("Invalid ACPI OpRegion");
 	}
 
-	size_t vbt_size = ((opregion->mbox & MBOX_ASLE_EXT) ? OPREGION_ASLE_EXT_OFFSET : OPREGION_SIZE) - OPREGION_VBT_OFFSET;
+	size_t vbt_size = ((opregion->mbox & MBOX_ASLE_EXT) ? OPREGION_ASLE_EXT_OFFSET : OPREGION_SIZE)
+	                  - OPREGION_VBT_OFFSET;
 	void *vbt = lil_map(asls_phys + OPREGION_VBT_OFFSET, vbt_size);
 
 	const struct vbt_header *vbt_header = vbt_get_header(vbt, vbt_size);
 
-	if(!vbt_header) {
+	if (!vbt_header) {
 		lil_log(ERROR, "Reading VBT from ACPI OpRegion mailbox 4 failed!\n");
 		lil_panic("No supported method to obtain VBT left");
 	}
@@ -85,25 +92,25 @@ void vbt_init(LilGpu *lil_gpu) {
 	auto gpu = static_cast<Gpu *>(lil_gpu);
 
 	gpu->vbt_header = lil_vbt_locate(lil_gpu);
-	lil_log(VERBOSE, "lil: gpu->vbt_header addr 0x%lx\n", (uintptr_t) gpu->vbt_header);
+	lil_log(VERBOSE, "lil: gpu->vbt_header addr 0x%lx\n", (uintptr_t)gpu->vbt_header);
 
 	const struct bdb_header *bdb_hdr = vbt_get_bdb_header(gpu->vbt_header);
-	if(!bdb_hdr)
+	if (!bdb_hdr)
 		lil_panic("BDB header not found");
 
 	auto driver_features_block = vbt_get_bdb_block<bdb_driver_features>(gpu->vbt_header);
-	if(!driver_features_block)
+	if (!driver_features_block)
 		lil_panic("BDB driver features not found");
 
 	auto general_defs = vbt_get_bdb_block<bdb_general_definitions>(gpu->vbt_header);
-	if(!general_defs)
+	if (!general_defs)
 		lil_panic("BDB general definitions not found");
 }
 
 namespace {
 
 uint32_t vbt_handle_to_port(uint32_t handle) {
-	switch(handle) {
+	switch (handle) {
 		case 4:
 			return 0;
 		case 0x10:
@@ -120,18 +127,31 @@ uint32_t vbt_handle_to_port(uint32_t handle) {
 }
 
 enum LilAuxChannel vbt_parse_aux_channel(uint8_t aux_ch) {
-	switch(aux_ch) {
-		case 0x40: return AUX_CH_A;
-		case 0x10: return AUX_CH_B;
-		case 0x20: return AUX_CH_C;
-		case 0x30: return AUX_CH_D;
-		case 0x50: return AUX_CH_E;
-		case 0x60: return AUX_CH_F;
-		case 0x70: return AUX_CH_G;
-		case 0x80: return AUX_CH_H;
-		case 0x90: return AUX_CH_I;
+	switch (aux_ch) {
+		case 0x40:
+			return AUX_CH_A;
+		case 0x10:
+			return AUX_CH_B;
+		case 0x20:
+			return AUX_CH_C;
+		case 0x30:
+			return AUX_CH_D;
+		case 0x50:
+			return AUX_CH_E;
+		case 0x60:
+			return AUX_CH_F;
+		case 0x70:
+			return AUX_CH_G;
+		case 0x80:
+			return AUX_CH_H;
+		case 0x90:
+			return AUX_CH_I;
 		default: {
-			lil_log(WARNING, "Unhandled VBT child AUX channel %#x; falling back to AUX channel A\n", aux_ch);
+			lil_log(
+			    WARNING,
+			    "Unhandled VBT child AUX channel %#x; falling back to AUX channel A\n",
+			    aux_ch
+			);
 			return AUX_CH_A;
 		}
 	}
@@ -143,14 +163,18 @@ void vbt_setup_children(LilGpu *lil_gpu) {
 	auto gpu = static_cast<Gpu *>(lil_gpu);
 	size_t con_id = 0;
 
-	const struct bdb_driver_features *driver_features = vbt_get_bdb_block<bdb_driver_features>(gpu->vbt_header);
-	const struct bdb_general_definitions *general_defs = vbt_get_bdb_block<bdb_general_definitions>(gpu->vbt_header);
+	const struct bdb_driver_features *driver_features =
+	    vbt_get_bdb_block<bdb_driver_features>(gpu->vbt_header);
+	const struct bdb_general_definitions *general_defs =
+	    vbt_get_bdb_block<bdb_general_definitions>(gpu->vbt_header);
 
-	if(driver_features->lvds_config != LVDS_CONFIG_NONE && !skipEmbeddedDisplayPort) {
+	if (driver_features->lvds_config != LVDS_CONFIG_NONE && !skipEmbeddedDisplayPort) {
 		auto dev = reinterpret_cast<const child_device *>(&general_defs->child_dev);
 		LilConnector *con = &gpu->connectors[0];
 
-		lil_assert((dev->device_type & (DEVICE_TYPE_DISPLAYPORT_OUTPUT | DEVICE_TYPE_INTERNAL_CONNECTOR)));
+		lil_assert(
+		    (dev->device_type & (DEVICE_TYPE_DISPLAYPORT_OUTPUT | DEVICE_TYPE_INTERNAL_CONNECTOR))
+		);
 
 		con->id = 0;
 		con->type = EDP;
@@ -173,7 +197,7 @@ void vbt_setup_children(LilGpu *lil_gpu) {
 
 		con->crtc->num_planes = 1;
 		con->crtc->planes = reinterpret_cast<LilPlane *>(lil_malloc(sizeof(LilPlane)));
-		for(size_t i = 0; i < con->crtc->num_planes; i++) {
+		for (size_t i = 0; i < con->crtc->num_planes; i++) {
 			con->crtc->planes[i].enabled = 0;
 			con->crtc->planes[i].pipe_id = con->crtc->pipe_id;
 			con->crtc->planes[i].update_surface = kbl::plane::update_primary_surface;
@@ -185,13 +209,16 @@ void vbt_setup_children(LilGpu *lil_gpu) {
 		con_id++;
 	}
 
-	size_t children = (general_defs->size - sizeof(*general_defs) + sizeof(struct bdb_block_header)) / general_defs->child_dev_size;
+	size_t children = (general_defs->size - sizeof(*general_defs) + sizeof(struct bdb_block_header))
+	                  / general_defs->child_dev_size;
 
-	for(size_t child = con_id; child < children; child++) {
-		auto dev = reinterpret_cast<struct child_device *>(uintptr_t(&general_defs->child_dev) + (child * general_defs->child_dev_size));
+	for (size_t child = con_id; child < children; child++) {
+		auto dev = reinterpret_cast<struct child_device *>(
+		    uintptr_t(&general_defs->child_dev) + (child * general_defs->child_dev_size)
+		);
 		uint32_t device_type = dev->device_type;
 
-		switch(device_type) {
+		switch (device_type) {
 			case 0: {
 				continue;
 			}
@@ -220,7 +247,7 @@ void vbt_setup_children(LilGpu *lil_gpu) {
 
 				con->crtc->num_planes = 1;
 				con->crtc->planes = reinterpret_cast<LilPlane *>(lil_malloc(sizeof(LilPlane)));
-				for(size_t i = 0; i < con->crtc->num_planes; i++) {
+				for (size_t i = 0; i < con->crtc->num_planes; i++) {
 					con->crtc->planes[i].enabled = true;
 					con->crtc->planes[i].pipe_id = con->crtc->pipe_id;
 					con->crtc->planes[i].update_surface = kbl::plane::update_primary_surface;
@@ -256,7 +283,7 @@ void vbt_setup_children(LilGpu *lil_gpu) {
 
 				con->crtc->num_planes = 1;
 				con->crtc->planes = reinterpret_cast<LilPlane *>(lil_malloc(sizeof(LilPlane)));
-				for(size_t i = 0; i < con->crtc->num_planes; i++) {
+				for (size_t i = 0; i < con->crtc->num_planes; i++) {
 					con->crtc->planes[i].enabled = true;
 					con->crtc->planes[i].pipe_id = con->crtc->pipe_id;
 					con->crtc->planes[i].update_surface = kbl::plane::update_primary_surface;
@@ -293,7 +320,7 @@ void vbt_setup_children(LilGpu *lil_gpu) {
 
 				con->crtc->num_planes = 1;
 				con->crtc->planes = reinterpret_cast<LilPlane *>(lil_malloc(sizeof(LilPlane)));
-				for(size_t i = 0; i < con->crtc->num_planes; i++) {
+				for (size_t i = 0; i < con->crtc->num_planes; i++) {
 					con->crtc->planes[i].enabled = true;
 					con->crtc->planes[i].pipe_id = con->crtc->pipe_id;
 					con->crtc->planes[i].update_surface = kbl::plane::update_primary_surface;
