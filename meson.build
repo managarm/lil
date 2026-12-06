@@ -20,7 +20,13 @@ if not (header_only or build_utils) and (
 endif
 
 add_project_arguments(
-	['-Wno-unused-function', '-Wno-unused-variable', '-Wno-unused-parameter', '-Wimplicit-fallthrough'],
+	[
+		'-Wno-unused-function',
+		'-Wno-unused-variable',
+		'-Wno-unused-parameter',
+		'-Wimplicit-fallthrough',
+		'-Wno-unknown-pragmas',
+	],
 	language: ['c', 'cpp'],
 )
 add_project_arguments(['-Werror=incompatible-pointer-types'], language: ['c'])

@@ -269,7 +269,6 @@
 #define PRI_STRIDE(i) (0x70188 + (0x1000 * i))
 #define PLANE_POS(i) (0x7018C + (0x1000 * i))
 #define PLANE_SIZE(i) (0x70190 + (0x1000 * i))
-#define PRI_SURFACE(i) (0x7019C + (0x1000 * i))
 #define PLANE_WM(pipe_id, index) (0x70240 + (0x1000 * (pipe_id)) + (4 * (index)))
 #define PLANE_WM_1(i) (0x70240 + (0x1000 * i))
 #define PLANE_BUG_CFG_1(i) (0x7027C + (0x1000 * i))

@@ -1,33 +1,29 @@
 #include "src/ivy_bridge/plane.hpp"
 
-#define PRI_LINOFF_BASE 0x70184
-#define PRI_STRIDE_BASE 0x70188
-#define PRI_SURF_BASE 0x7019C
-#define PRI_TILEOFF_BASE 0x701A4
+#include "regs/cpu_display.hpp"
+#include "regs/mmio.hpp"
 
 namespace ivb::plane {
 
 bool
 update_primary_surface(LilGpu *gpu, LilPlane *plane, GpuAddr surface_address, GpuAddr line_stride) {
-	if (line_stride > (32 * 1024)
-	    || (line_stride & 0x3F) != 0) // Stride must be smaller than 32K and 64 byte aligned
+	using namespace regs::cpu;
+
+	// The stride must be at most 32 KiB and 64 byte aligned.
+	if (line_stride > 32 * 1024 || line_stride % 64 != 0)
 		return false;
 
-	volatile uint32_t *pri_surf =
-	    (uint32_t *)(gpu->mmio_start + PRI_SURF_BASE + 0x1000 * plane->pipe_id);
-	volatile uint32_t *pri_stride =
-	    (uint32_t *)(gpu->mmio_start + PRI_STRIDE_BASE + 0x1000 * plane->pipe_id);
-	volatile uint32_t *pri_linoff =
-	    (uint32_t *)(gpu->mmio_start + PRI_LINOFF_BASE + 0x1000 * plane->pipe_id);
-	volatile uint32_t *pri_tileoff =
-	    (uint32_t *)(gpu->mmio_start + PRI_TILEOFF_BASE + 0x1000 * plane->pipe_id);
+	regs::Mmio<regs::Generation::IvyBridge> mmio{gpu->mmio_start};
+	auto pipe = static_cast<regs::Pipe>(plane->pipe_id);
 
 	gpu->connectors[plane->pipe_id].crtc->planes[0].surface_address = surface_address;
 
-	*pri_linoff = surface_address & 0xfff;
-	*pri_tileoff = 0;
-	*pri_stride = line_stride;
-	*pri_surf = surface_address & ~0xfff;
+	// PRI_SURF takes a 4 KiB aligned address; the rest of it is the linear offset.
+	mmio.write<PRI_LINOFF>(pipe, PRI_LINOFF::Offset{surface_address & 0xFFF});
+	mmio.write<PRI_TILEOFF>(pipe, PRI_TILEOFF::StartY{0}, PRI_TILEOFF::StartX{0});
+	mmio.write<PRI_STRIDE>(pipe, PRI_STRIDE::Stride{static_cast<uint16_t>(line_stride)});
+	// Written last, as it arms the double buffered registers above.
+	mmio.write<PRI_SURF>(pipe, PRI_SURF::BaseAddress{surface_address & ~0xFFFu});
 
 	return true;
 }
