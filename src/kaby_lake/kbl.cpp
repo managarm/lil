@@ -3,12 +3,11 @@
 
 #include <array>
 
-#include "src/base.hpp"
 #include "src/debug.hpp"
+#include "src/gpu.hpp"
 #include "src/kaby_lake/cdclk.hpp"
 #include "src/kaby_lake/dp.hpp"
 #include "src/kaby_lake/edp.hpp"
-#include "src/kaby_lake/gtt.hpp"
 #include "src/kaby_lake/hdmi.hpp"
 #include "src/kaby_lake/kbl.hpp"
 #include "src/kaby_lake/pci.hpp"
@@ -90,12 +89,9 @@ void kbl_crtc_init(LilGpu *lil_gpu, LilCrtc *crtc) {
 
 namespace kbl {
 
-void init_gpu(LilGpu *lil_gpu) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
-
-	gpu->vmem_clear = kbl::gtt::vmem_clear;
-	gpu->vmem_map = kbl::gtt::vmem_map;
-
+template <Generation G>
+    requires GenIn<G, regs::KBL>
+void init_gpu(GpuImpl<G> *gpu) {
 	gpu->max_connectors = 4;
 	gpu->connectors =
 	    reinterpret_cast<LilConnector *>(lil_malloc(sizeof(LilConnector) * gpu->max_connectors));
@@ -232,5 +228,7 @@ void init_gpu(LilGpu *lil_gpu) {
 		kbl_crtc_init(gpu, gpu->connectors[i].crtc);
 	}
 }
+
+template void init_gpu(GpuImpl<Generation::KabyLake> *);
 
 } // namespace kbl

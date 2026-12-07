@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <utility>
 
+#include "regs/base.hpp"
 #include "src/pch.hpp"
 
 struct Base {
@@ -83,6 +84,13 @@ enum LilGpuVariant {
 	ULX,
 };
 
+using regs::Generation;
+
+// Constrains code to the generations in S: template <Generation G> requires GenIn<G, regs::KBL>
+template <Generation G, regs::Gens S>
+concept GenIn = S.has(G);
+
+// State common to every generation; GpuImpl<G> (src/gpu.hpp) is the type that is allocated.
 struct Gpu : LilGpu, public Base {
 	Gpu(void *dev, uint16_t pch_dev) : pch_dev{pch_dev} { this->dev = dev; }
 
@@ -108,6 +116,8 @@ struct Gpu : LilGpu, public Base {
 		}
 	}
 
+	virtual Generation generation() const = 0;
+
 	uint16_t pch_dev;
 	const struct vbt_header *vbt_header;
 
@@ -126,3 +136,11 @@ struct Gpu : LilGpu, public Base {
 	uint32_t boot_cdclk_freq;
 	uint32_t cdclk_freq;
 };
+
+template <Generation G>
+struct GpuImpl;
+
+// Holds the members of GpuImpl<G> that differ between generations. It is specialised for each set
+// of generations that share an implementation.
+template <Generation G>
+struct GpuOps;

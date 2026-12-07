@@ -3,10 +3,8 @@
 #include <lil/imports.h>
 #include <lil/intel.h>
 
-#include "src/base.hpp"
+#include "src/gpu.hpp"
 #include "src/ivy_bridge/crtc.hpp"
-#include "src/ivy_bridge/gtt.hpp"
-#include "src/ivy_bridge/interrupt.hpp"
 #include "src/ivy_bridge/ivb.hpp"
 #include "src/ivy_bridge/plane.hpp"
 
@@ -47,7 +45,9 @@ uint32_t *get_formats(struct LilGpu *gpu, size_t *num) {
 
 namespace ivb {
 
-void init_gpu(Gpu *ret) {
+template <Generation G>
+    requires GenIn<G, regs::IVB>
+void init_gpu(GpuImpl<G> *ret) {
 	ret->gpio_start = 0xC0000;
 	uintptr_t base = 0;
 	uintptr_t len = 0;
@@ -56,9 +56,7 @@ void init_gpu(Gpu *ret) {
 
 	// the GTT follows the 2 MiB of registers in BAR 0
 	ret->gtt_address = ret->mmio_start + 0x200000;
-	ret->gtt_size = get_gtt_size(static_cast<Gpu *>(ret));
-	ret->vmem_clear = gtt::vmem_clear;
-	ret->vmem_map = gtt::vmem_map;
+	ret->gtt_size = get_gtt_size(ret);
 
 	base = 0;
 	len = 0;
@@ -92,8 +90,8 @@ void init_gpu(Gpu *ret) {
 	ret->connectors[0].crtc->pipe_id = 0;
 	ret->connectors[0].crtc->commit_modeset = crtc::commit_modeset;
 	ret->connectors[0].crtc->shutdown = crtc::shutdown;
-	ret->enable_display_interrupt = interrupt::enable;
-	ret->process_interrupt = interrupt::process;
 }
+
+template void init_gpu(GpuImpl<Generation::IvyBridge> *);
 
 } // namespace ivb
