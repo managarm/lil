@@ -6,7 +6,6 @@
 #include "src/base.hpp"
 #include "src/crtc.hpp"
 #include "src/debug.hpp"
-#include "src/kaby_lake/dp.hpp"
 #include "src/kaby_lake/encoder.hpp"
 #include "src/kaby_lake/hdmi.hpp"
 #include "src/kaby_lake/kbl.hpp"
@@ -191,9 +190,6 @@ void setup_children(LilGpu *lil_gpu) {
 		lil_assert(con->ddi_id == 0 || con->ddi_id == 3);
 		con->aux_ch = parse_aux_channel(dev->aux_channel);
 
-		con->get_connector_info = kbl::dp::get_connector_info;
-		con->is_connected = kbl::dp::is_connected;
-
 		con->encoder = reinterpret_cast<LilEncoder *>(lil_malloc(sizeof(LilEncoder)));
 
 		con->crtc =
@@ -225,9 +221,6 @@ void setup_children(LilGpu *lil_gpu) {
 				con->ddi_id = dvo_to_ddi(dev->dvo_port);
 				con->aux_ch = parse_aux_channel(dev->aux_channel);
 
-				con->get_connector_info = kbl::dp::get_connector_info;
-				con->is_connected = kbl::dp::is_connected;
-
 				con->encoder = reinterpret_cast<LilEncoder *>(lil_malloc(sizeof(LilEncoder)));
 
 				// TODO(CLEAN):	not optimal
@@ -248,9 +241,6 @@ void setup_children(LilGpu *lil_gpu) {
 				con->ddi_id = dvo_to_ddi(dev->dvo_port);
 				con->aux_ch = parse_aux_channel(dev->aux_channel);
 
-				con->get_connector_info = kbl::hdmi::get_connector_info;
-				con->is_connected = kbl::hdmi::is_connected;
-
 				con->encoder = reinterpret_cast<LilEncoder *>(lil_malloc(sizeof(LilEncoder)));
 
 				con->crtc = create_crtc(con, 1, TRANSCODER_B, true);
@@ -269,9 +259,6 @@ void setup_children(LilGpu *lil_gpu) {
 				con->type = HDMI;
 				con->ddi_id = dvo_to_ddi(dev->dvo_port);
 				con->aux_ch = parse_aux_channel(dev->aux_channel);
-
-				con->get_connector_info = kbl::hdmi::get_connector_info;
-				con->is_connected = kbl::hdmi::is_connected;
 
 				con->encoder = reinterpret_cast<LilEncoder *>(lil_malloc(sizeof(LilEncoder)));
 

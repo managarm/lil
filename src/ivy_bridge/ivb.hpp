@@ -33,6 +33,17 @@ struct CrtcOps<G> : LilCrtc {
 	void disable(GpuImpl<G> *gpu);
 };
 
+template <Generation G>
+    requires GenIn<G, regs::IVB>
+struct ConnectorOps<G> : LilConnector {
+	bool connected(GpuImpl<G> *gpu);
+	LilConnectorInfo info(GpuImpl<G> *gpu);
+
+	// The raw port control register.
+	uint32_t port_state(GpuImpl<G> *gpu);
+	void set_port_state(GpuImpl<G> *gpu, uint32_t state);
+};
+
 namespace ivb {
 
 template <Generation G>

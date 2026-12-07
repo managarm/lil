@@ -39,6 +39,13 @@ struct CrtcOps<G> : LilCrtc {
 	void disable(GpuImpl<G> *gpu);
 };
 
+template <Generation G>
+    requires GenIn<G, regs::KBL>
+struct ConnectorOps<G> : LilConnector {
+	bool connected(GpuImpl<G> *gpu);
+	LilConnectorInfo info(GpuImpl<G> *gpu);
+};
+
 namespace kbl {
 
 template <Generation G>

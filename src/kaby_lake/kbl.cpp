@@ -3,6 +3,7 @@
 
 #include <array>
 
+#include "src/connector.hpp"
 #include "src/debug.hpp"
 #include "src/gpu.hpp"
 #include "src/kaby_lake/cdclk.hpp"
@@ -93,8 +94,7 @@ template <Generation G>
     requires GenIn<G, regs::KBL>
 void init_gpu(GpuImpl<G> *gpu) {
 	gpu->max_connectors = 4;
-	gpu->connectors =
-	    reinterpret_cast<LilConnector *>(lil_malloc(sizeof(LilConnector) * gpu->max_connectors));
+	gpu->connectors = Connector<G>::allocate(gpu->max_connectors);
 
 	kbl::pci::detect(gpu);
 

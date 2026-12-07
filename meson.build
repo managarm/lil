@@ -40,6 +40,7 @@ public_headers = files(
 )
 
 sources = files(
+	'src/ivy_bridge/connector.cpp',
 	'src/ivy_bridge/crtc.cpp',
 	'src/ivy_bridge/gtt.cpp',
 	'src/ivy_bridge/interrupt.cpp',
@@ -47,6 +48,7 @@ sources = files(
 	'src/ivy_bridge/plane.cpp',
 	'src/kaby_lake/brightness.cpp',
 	'src/kaby_lake/cdclk.cpp',
+	'src/kaby_lake/connector.cpp',
 	'src/kaby_lake/crtc.cpp',
 	'src/kaby_lake/ddi-translations.cpp',
 	'src/kaby_lake/ddi.cpp',

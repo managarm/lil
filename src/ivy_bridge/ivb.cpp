@@ -1,11 +1,11 @@
 #include <lil/imports.h>
 #include <lil/intel.h>
 
+#include "src/connector.hpp"
 #include "src/crtc.hpp"
 #include "src/gpu.hpp"
 #include "src/ivy_bridge/ivb.hpp"
 
-#include "src/lvds.hpp"
 #include "src/pci.hpp"
 
 #define PCI_MGGC0 0x50
@@ -54,15 +54,10 @@ void init_gpu(GpuImpl<G> *ret) {
 	// TODO currently we only support LVDS
 
 	ret->num_connectors = 1;
-	ret->connectors =
-	    reinterpret_cast<LilConnector *>(lil_malloc(sizeof(LilConnector) * ret->num_connectors));
+	ret->connectors = Connector<G>::allocate(ret->num_connectors);
 
 	ret->connectors[0].id = 0;
 	ret->connectors[0].type = LVDS;
-	ret->connectors[0].get_connector_info = lvds::get_connector_info;
-	ret->connectors[0].is_connected = lvds::is_connected;
-	ret->connectors[0].get_state = lvds::get_state;
-	ret->connectors[0].set_state = lvds::set_state;
 	ret->connectors[0].limits = ivb_limits_single_lvds;
 	ret->connectors[0].on_pch = true;
 	ret->connectors[0].crtc = Crtc<G>::create(&ret->connectors[0], 0, TRANSCODER_A, false);

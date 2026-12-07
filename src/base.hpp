@@ -152,3 +152,7 @@ struct PlaneOps;
 // Likewise for Crtc<G>.
 template <Generation G>
 struct CrtcOps;
+
+// Likewise for Connector<G>.
+template <Generation G>
+struct ConnectorOps;
