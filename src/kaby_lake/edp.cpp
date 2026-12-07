@@ -163,7 +163,7 @@ bool pre_enable(LilGpu *lil_gpu, LilConnector *con) {
 		lil_panic("unsupported");
 	}
 
-	if (enc->edp.edp_max_link_rate == 20 && gpu->gen == GEN_SKL) {
+	if (enc->edp.edp_max_link_rate == 20) {
 		lil_panic("TODO");
 
 		/* if PCI rev < 2, then set gpu->edp_max_link_rate = 10 */

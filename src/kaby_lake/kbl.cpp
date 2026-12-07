@@ -98,35 +98,7 @@ void init_gpu(GpuImpl<G> *gpu) {
 
 	kbl::pci::detect(gpu);
 
-	// TODO: we should probably use an array or something for this
-	switch (gpu->gen) {
-		case GEN_SKL: {
-			lil_log(VERBOSE, "\tGPU gen: Skylake\n");
-			break;
-		}
-		default: {
-			lil_panic("unknown GPU generation in this codepath");
-		}
-	}
-
-	switch (gpu->subgen) {
-		case SUBGEN_GEMINI_LAKE: {
-			lil_log(VERBOSE, "\tGPU subgen: Gemini Lake\n");
-			break;
-		}
-		case SUBGEN_KABY_LAKE: {
-			lil_log(VERBOSE, "\tGPU subgen: Kaby Lake\n");
-			break;
-		}
-		case SUBGEN_COFFEE_LAKE: {
-			lil_log(VERBOSE, "\tGPU subgen: Coffee Lake\n");
-			break;
-		}
-		case SUBGEN_NONE:
-		default: {
-			break;
-		}
-	}
+	lil_log(VERBOSE, "\tGPU generation: %s\n", generation_name(gpu->generation()));
 
 	switch (gpu->variant) {
 		case H: {
@@ -160,7 +132,7 @@ void init_gpu(GpuImpl<G> *gpu) {
 
 	REG(DPLL_CTRL2) |= (1 << 16);
 
-	if (gpu->subgen == SUBGEN_KABY_LAKE || gpu->subgen == SUBGEN_COFFEE_LAKE) {
+	if (gpu->is(regs::KBL | regs::CFL)) {
 		/* Display WA #1142:kbl,cfl,cml */
 		REG(CHICKEN_MISC2) = (REG(CHICKEN_MISC2) & ~CHICKEN_MISC2_KBL_ARB_FILL_SPARE_13)
 		                     | CHICKEN_MISC2_KBL_ARB_FILL_SPARE_14;

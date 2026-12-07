@@ -88,7 +88,7 @@ bool pre_enable(LilGpu *lil_gpu, LilConnector *con) {
 		lil_log(INFO, "DDI %c not enabled, enabling\n", '0' + con->ddi_id);
 
 		// Gemini Lake and Broxton do not have SFUSE_STRAP.
-		if (gpu->subgen != SUBGEN_GEMINI_LAKE) {
+		if (!gpu->is(regs::GLK)) {
 			uint32_t sfuse_strap_mask = 0;
 
 			switch (con->ddi_id) {
@@ -248,7 +248,7 @@ void commit_modeset(GpuImpl<G> *gpu, Crtc<G> *crtc) {
 	kbl::pipe::dithering_enable(gpu, crtc, crtc->current_mode.bpp);
 
 	/* Display WA #1143: skl,kbl,cfl */
-	if (gpu->gen == GEN_SKL) {
+	if (gpu->is(regs::SKL | regs::KBL | regs::CFL)) {
 		uint32_t reg = kbl_chicken_trans_reg_for_port(crtc);
 		uint32_t val = REG(reg);
 

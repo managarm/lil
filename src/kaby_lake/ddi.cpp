@@ -31,8 +31,7 @@ ddi_translation_table(LilGpu *lil_gpu, LilConnector *con, bool hdmi) {
 	auto gpu = static_cast<Gpu *>(lil_gpu);
 
 	if (hdmi) {
-		if (gpu->gen == GEN_SKL
-		    && (gpu->subgen == SUBGEN_NONE || gpu->subgen == SUBGEN_KABY_LAKE)) {
+		if (gpu->is(regs::SKL | regs::KBL)) {
 			if (gpu->variant == ULX)
 				return &skl_y_trans_hdmi;
 			else
@@ -42,7 +41,7 @@ ddi_translation_table(LilGpu *lil_gpu, LilConnector *con, bool hdmi) {
 		lil_panic("unhandled GPU gen for HDMI translation tables");
 	}
 
-	if (gpu->gen == GEN_SKL && gpu->subgen == SUBGEN_NONE) {
+	if (gpu->is(regs::SKL)) {
 		if (gpu->variant == ULT) {
 			return &skl_u_trans_edp;
 		} else if (gpu->variant == ULX) {
@@ -50,7 +49,7 @@ ddi_translation_table(LilGpu *lil_gpu, LilConnector *con, bool hdmi) {
 		} else {
 			return &skl_trans_edp;
 		}
-	} else if (gpu->gen == GEN_SKL && gpu->subgen == SUBGEN_KABY_LAKE) {
+	} else if (gpu->is(regs::KBL)) {
 		if (gpu->variant == ULT) {
 			return &kbl_u_trans_dp;
 		} else if (gpu->variant == ULX) {

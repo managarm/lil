@@ -39,7 +39,7 @@ void ddi_disable(LilGpu *lil_gpu, LilTranscoder transcoder) {
 	REG(base(transcoder) + TRANS_DDI_FUNC_CTL) &=
 	    ~(TRANS_DDI_FUNC_CTL_ENABLE | TRANS_DDI_FUNC_CTL_SELECT_DDI_MASK);
 
-	if (gpu->subgen == SUBGEN_GEMINI_LAKE) {
+	if (gpu->is(regs::GLK)) {
 		// Quirk: delay for 100ms
 		lil_sleep(100);
 	}

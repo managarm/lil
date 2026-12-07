@@ -131,7 +131,7 @@ bool pre_enable(LilGpu *lil_gpu, LilConnector *con) {
 		kbl::hpd::enable(gpu, con->crtc);
 
 		// Gemini Lake and Broxton do not have SFUSE_STRAP.
-		if (gpu->subgen != SUBGEN_GEMINI_LAKE) {
+		if (!gpu->is(regs::GLK)) {
 			uint32_t sfuse_strap_mask = 0;
 			switch (con->ddi_id) {
 				case DDI_B: {
@@ -429,7 +429,7 @@ void commit_modeset(GpuImpl<G> *gpu, Crtc<G> *crtc) {
 		if (enc->edp.edp_iboost) {
 			balance_leg = enc->edp.edp_balance_leg_val;
 		} else if (enc->edp.edp_vswing_preemph == 1) {
-			if (gpu->variant == ULX && gpu->subgen == SUBGEN_KABY_LAKE) {
+			if (gpu->variant == ULX && gpu->is(regs::KBL)) {
 				balance_leg = 3;
 			} else {
 				balance_leg = 1;

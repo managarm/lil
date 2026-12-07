@@ -57,7 +57,7 @@ namespace kbl::crtc {
 void pll_find(LilGpu *lil_gpu, LilCrtc *crtc) {
 	auto gpu = static_cast<Gpu *>(lil_gpu);
 
-	if (gpu->subgen == SUBGEN_GEMINI_LAKE && crtc->connector->type != EDP) {
+	if (gpu->is(regs::GLK) && crtc->connector->type != EDP) {
 		// Gemini Lake has a fixed mapping from pipe to PLL
 		switch (crtc->transcoder) {
 			case TRANSCODER_A: {

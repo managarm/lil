@@ -14,7 +14,6 @@ template <Generation G>
 GpuImpl<G> *create(void *device, uint16_t pch_id) {
 	auto gpu = new GpuImpl<G>{device, pch_id};
 	pch::get_gen(gpu);
-	gpu->subgen = SUBGEN_NONE;
 	return gpu;
 }
 
@@ -38,7 +37,6 @@ bool lil_init_gpu(LilGpu **ret, void *device, uint16_t pch_id) {
 		case 0x0116:
 		case 0x0166: {
 			auto gpu = create<Generation::IvyBridge>(device, pch_id);
-			gpu->gen = GEN_IVB;
 			ivb::init_gpu(gpu);
 			*ret = gpu;
 			return true;
