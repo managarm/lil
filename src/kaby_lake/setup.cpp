@@ -61,9 +61,7 @@ static struct port_info {
 
 namespace kbl::setup {
 
-void setup(LilGpu *lil_gpu) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
-
+void setup(Gpu *gpu) {
 	/* enable Bus Mastering and Memory + I/O space access */
 	uint16_t command = gpu->pci_read<uint16_t>(PCI_HDR_COMMAND);
 	gpu->pci_write<uint16_t>(
@@ -116,9 +114,7 @@ void setup(LilGpu *lil_gpu) {
 	gpu->vram = bar2_base;
 }
 
-void initialize_display(LilGpu *lil_gpu) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
-
+void initialize_display(Gpu *gpu) {
 	REG(GDT_CHICKEN_BITS) &= ~0x80;
 	REG(NDE_RSTWRN_OPT) |= 0x10;
 
@@ -165,7 +161,7 @@ void initialize_display(LilGpu *lil_gpu) {
 	}
 }
 
-void psr_disable(LilGpu *gpu) {
+void psr_disable(Gpu *gpu) {
 	lil_log(VERBOSE, "disabling PSR for all transcoders\n");
 
 	for (size_t i = 0; i < 4; i++) {
@@ -179,7 +175,7 @@ void psr_disable(LilGpu *gpu) {
 	}
 }
 
-void hotplug_enable(LilGpu *gpu) {
+void hotplug_enable(Gpu *gpu) {
 	lil_log(VERBOSE, "enabling HPD for all ports\n");
 
 	for (size_t i = 0; i < PORT_COUNT; i++) {

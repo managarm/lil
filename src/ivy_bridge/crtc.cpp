@@ -245,7 +245,7 @@ static uint32_t pch_lvds_dpll_value(PllParams params) {
 
 // PCH_DREF_CONTROL: SSC source, non-spread source and 120 MHz SSC1 output enabled,
 // as the PCH DPLL uses the SSC input for LVDS.
-static void program_dref(struct LilGpu *gpu) {
+static void program_dref(Gpu *gpu) {
 	volatile uint32_t *dref = (uint32_t *)(gpu->mmio_start + 0xC6200);
 	uint32_t val = (2u << 11) | (2u << 9) | (1u << 1);
 	if (*dref != val) {

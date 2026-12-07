@@ -1,12 +1,13 @@
 #include <lil/imports.h>
 #include <lil/intel.h>
 
+#include "src/base.hpp"
 #include "src/kaby_lake/hpd.hpp"
 #include "src/regs.hpp"
 
 namespace {
 
-void program_pulse_count(LilGpu *gpu, LilConnector *connector) {
+void program_pulse_count(Gpu *gpu, LilConnector *connector) {
 	uint32_t pulse_count;
 	switch (connector->type) {
 		case DISPLAYPORT: {
@@ -49,7 +50,7 @@ void program_pulse_count(LilGpu *gpu, LilConnector *connector) {
 
 namespace kbl::hpd {
 
-void enable(LilGpu *gpu, LilCrtc *crtc) {
+void enable(Gpu *gpu, LilCrtc *crtc) {
 	switch (crtc->connector->ddi_id) {
 		case DDI_A:
 			// AFAIK, hotplug for DDIA is always enabled

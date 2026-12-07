@@ -90,10 +90,8 @@ const struct vbt_header *lil_vbt_locate(LilGpu *lil_gpu) {
 
 namespace vbt {
 
-void init(LilGpu *lil_gpu) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
-
-	gpu->vbt_header = lil_vbt_locate(lil_gpu);
+void init(Gpu *gpu) {
+	gpu->vbt_header = lil_vbt_locate(gpu);
 	lil_log(VERBOSE, "lil: gpu->vbt_header addr 0x%lx\n", (uintptr_t)gpu->vbt_header);
 
 	const struct bdb_header *bdb_hdr = get_bdb_header(gpu->vbt_header);
@@ -166,8 +164,7 @@ create_crtc(LilConnector *con, uint32_t pipe_id, LilTranscoder transcoder, bool 
 
 } // namespace
 
-void setup_children(LilGpu *lil_gpu) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
+void setup_children(Gpu *gpu) {
 	size_t con_id = 0;
 
 	const struct bdb_driver_features *driver_features =

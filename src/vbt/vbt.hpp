@@ -11,6 +11,8 @@
 
 #include "src/vbt/vbt-types.hpp"
 
+struct Gpu;
+
 namespace vbt {
 
 const struct bdb_header *get_bdb_header(const struct vbt_header *hdr);
@@ -63,8 +65,8 @@ get_bdb_block_generic(const struct vbt_header *hdr, enum bdb_block_id id) {
 	return nullptr;
 }
 
-void init(LilGpu *gpu);
-void setup_children(LilGpu *gpu);
+void init(Gpu *gpu);
+void setup_children(Gpu *gpu);
 
 LilDdiId dvo_to_ddi(uint8_t dvo_id);
 const char *dvo_get_name(uint8_t dvo);

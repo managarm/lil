@@ -2,6 +2,8 @@
 
 #include <lil/intel.h>
 
+struct Gpu;
+
 enum LilPchGen {
 	INVALID_PCH_GEN,
 	NO_PCH,
@@ -15,6 +17,6 @@ enum LilPchGen {
 
 namespace pch {
 
-void get_gen(LilGpu *gpu);
+void get_gen(Gpu *gpu);
 
 } // namespace pch

@@ -20,9 +20,7 @@
 
 namespace {
 
-void wm_latency_setup(LilGpu *lil_gpu) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
-
+void wm_latency_setup(Gpu *gpu) {
 	uint32_t data0 = 0;
 	uint32_t data1 = 0;
 	uint32_t timeout = 100;
@@ -41,9 +39,7 @@ void wm_latency_setup(LilGpu *lil_gpu) {
 	}
 }
 
-void kbl_crtc_init(LilGpu *lil_gpu, LilCrtc *crtc) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
-
+void kbl_crtc_init(Gpu *gpu, LilCrtc *crtc) {
 	enum LilPllId pll_id = INVALID_PLL;
 
 	if (crtc->connector->type != EDP) {

@@ -1,6 +1,7 @@
 #include <lil/imports.h>
 #include <lil/intel.h>
 
+#include "src/base.hpp"
 #include "src/dpcd.hpp"
 #include "src/kaby_lake/dp-aux.hpp"
 #include "src/regs.hpp"
@@ -18,7 +19,7 @@ uint32_t vswing_emp_sel_table[32] = {
     0x7000000, 0x8000000, 0xFF,      0xFF,      0xFF,      0xFF,      0xFF,      0xFF,
 };
 
-void vswing_emp_select(LilGpu *gpu, LilCrtc *crtc, uint8_t vswing, uint8_t preemph) {
+void vswing_emp_select(Gpu *gpu, LilCrtc *crtc, uint8_t vswing, uint8_t preemph) {
 	LilConnector *con = crtc->connector;
 	LilEncoder *enc = con->encoder;
 
@@ -43,7 +44,7 @@ void vswing_emp_select(LilGpu *gpu, LilCrtc *crtc, uint8_t vswing, uint8_t preem
 }
 
 void training_lanes_set(
-    LilGpu *gpu,
+    Gpu *gpu,
     LilCrtc *crtc,
     uint32_t lanes,
     uint8_t vswing,
@@ -119,7 +120,7 @@ void parse_adjust_request(
 }
 
 bool training_pattern_1_set(
-    LilGpu *gpu,
+    Gpu *gpu,
     LilCrtc *crtc,
     uint32_t lanes,
     uint32_t aux_training_interval,
@@ -220,7 +221,7 @@ bool training_pattern_1_set(
 }
 
 bool training_pattern_2_set(
-    LilGpu *gpu,
+    Gpu *gpu,
     LilCrtc *crtc,
     uint32_t lanes,
     uint32_t aux_training_interval,
@@ -319,7 +320,7 @@ bool training_pattern_2_set(
 }
 
 bool training_pattern_3_set(
-    LilGpu *gpu,
+    Gpu *gpu,
     LilCrtc *crtc,
     uint32_t lanes,
     uint32_t aux_training_interval,
@@ -421,7 +422,7 @@ bool training_pattern_3_set(
 
 namespace kbl::link_training {
 
-bool edp(LilGpu *gpu, LilCrtc *crtc, uint32_t max_link_rate, uint8_t lane_count) {
+bool edp(Gpu *gpu, LilCrtc *crtc, uint32_t max_link_rate, uint8_t lane_count) {
 	lil_log(
 	    VERBOSE,
 	    "eDP link training (max link rate %u, %u lanes)\n",

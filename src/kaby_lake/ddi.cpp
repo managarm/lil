@@ -8,11 +8,11 @@
 
 namespace kbl::ddi {
 
-bool buf_enabled(LilGpu *gpu, LilCrtc *crtc) {
+bool buf_enabled(Gpu *gpu, LilCrtc *crtc) {
 	return REG(DDI_BUF_CTL(crtc->connector->ddi_id) & DDI_BUF_CTL_ENABLE);
 }
 
-bool hotplug_detected(LilGpu *gpu, enum LilDdiId ddi_id) {
+bool hotplug_detected(Gpu *gpu, enum LilDdiId ddi_id) {
 	uint32_t mask = 0;
 
 	if (ddi_id == DDI_A) {
@@ -27,9 +27,7 @@ bool hotplug_detected(LilGpu *gpu, enum LilDdiId ddi_id) {
 }
 
 static const struct lil_ddi_buf_trans *
-ddi_translation_table(LilGpu *lil_gpu, LilConnector *con, bool hdmi) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
-
+ddi_translation_table(Gpu *gpu, LilConnector *con, bool hdmi) {
 	if (hdmi) {
 		if (gpu->is(regs::SKL | regs::KBL)) {
 			if (gpu->variant == ULX)
@@ -75,7 +73,7 @@ static bool has_iboost(LilConnector *con) {
 
 #define DDI_BUF_TRANS_HDMI_ENTRY 9
 
-void buffer_setup_translations(LilGpu *gpu, LilConnector *con, uint32_t reg) {
+void buffer_setup_translations(Gpu *gpu, LilConnector *con, uint32_t reg) {
 	const struct lil_ddi_buf_trans *table = ddi_translation_table(gpu, con, false);
 
 	if (!table)
@@ -100,7 +98,7 @@ void buffer_setup_translations(LilGpu *gpu, LilConnector *con, uint32_t reg) {
 	}
 }
 
-void power_enable(LilGpu *gpu, LilCrtc *crtc) {
+void power_enable(Gpu *gpu, LilCrtc *crtc) {
 	uint32_t val = 0;
 	uint32_t wait_mask = 0;
 
@@ -134,7 +132,7 @@ void power_enable(LilGpu *gpu, LilCrtc *crtc) {
 		lil_panic("timeout on DDI powerup?");
 }
 
-void power_disable(LilGpu *gpu, LilConnector *con) {
+void power_disable(Gpu *gpu, LilConnector *con) {
 	switch (con->ddi_id) {
 		case DDI_B:
 			REG(HSW_PWR_WELL_CTL1) &= 0xFFFFFFDF;
@@ -153,13 +151,13 @@ void power_disable(LilGpu *gpu, LilConnector *con) {
 	}
 }
 
-void balance_leg_set(LilGpu *gpu, enum LilDdiId ddi_id, uint8_t balance_leg) {
+void balance_leg_set(Gpu *gpu, enum LilDdiId ddi_id, uint8_t balance_leg) {
 	REG(DISPIO_CR_TX_BMU_CR0) =
 	    DISPIO_CR_TX_BMU_CR0_DDI_BALANCE_LEG(ddi_id, balance_leg)
 	    | (REG(DISPIO_CR_TX_BMU_CR0) & ~DISPIO_CR_TX_BMU_CR0_DDI_BALANCE_LEG_MASK(ddi_id));
 }
 
-void clock_disable(LilGpu *gpu, LilCrtc *crtc) {
+void clock_disable(Gpu *gpu, LilCrtc *crtc) {
 	REG(DPLL_CTRL2) |= (1 << (15 + crtc->connector->ddi_id));
 }
 

@@ -8,7 +8,7 @@
 #include "src/kaby_lake/kbl.hpp"
 #include "src/regs.hpp"
 
-static bool pll_available(LilGpu *gpu, uint32_t reg) {
+static bool pll_available(Gpu *gpu, uint32_t reg) {
 	uint32_t hdport_state = REG(HDPORT_STATE);
 	bool hdport_in_use = false;
 
@@ -54,9 +54,7 @@ static bool pll_available(LilGpu *gpu, uint32_t reg) {
 
 namespace kbl::crtc {
 
-void pll_find(LilGpu *lil_gpu, LilCrtc *crtc) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
-
+void pll_find(Gpu *gpu, LilCrtc *crtc) {
 	if (gpu->is(regs::GLK) && crtc->connector->type != EDP) {
 		// Gemini Lake has a fixed mapping from pipe to PLL
 		switch (crtc->transcoder) {

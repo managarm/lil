@@ -10,9 +10,7 @@
 
 namespace kbl::encoder {
 
-void edp_init(LilGpu *lil_gpu, LilEncoder *enc) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
-
+void edp_init(Gpu *gpu, LilEncoder *enc) {
 	auto lvds_options = vbt::get_bdb_block<bdb_lvds_options>(gpu->vbt_header);
 	auto edp = vbt::get_bdb_block<bdb_edp>(gpu->vbt_header);
 	if (!edp)
@@ -116,9 +114,7 @@ void edp_init(LilGpu *lil_gpu, LilEncoder *enc) {
 	enc->edp.dynamic_cdclk_supported = general_features->display_clock_mode;
 }
 
-void dp_init(LilGpu *lil_gpu, LilEncoder *enc, struct child_device *dev) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
-
+void dp_init(Gpu *gpu, LilEncoder *enc, struct child_device *dev) {
 	auto general_features = vbt::get_bdb_block<bdb_general_features>(gpu->vbt_header);
 	if (!general_features)
 		lil_panic("BDB general features not found");
@@ -133,9 +129,7 @@ void dp_init(LilGpu *lil_gpu, LilEncoder *enc, struct child_device *dev) {
 	enc->dp.dp_lane_count = 0;
 }
 
-void hdmi_init(LilGpu *lil_gpu, LilEncoder *enc, struct child_device *dev) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
-
+void hdmi_init(Gpu *gpu, LilEncoder *enc, struct child_device *dev) {
 	auto general_defs = vbt::get_bdb_block<bdb_general_definitions>(gpu->vbt_header);
 
 	uint8_t iboost_level = 0;

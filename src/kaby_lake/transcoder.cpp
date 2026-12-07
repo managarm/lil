@@ -24,18 +24,16 @@ uint32_t base(LilTranscoder id) {
 	}
 }
 
-void enable(LilGpu *gpu, LilCrtc *crtc) {
+void enable(Gpu *gpu, LilCrtc *crtc) {
 	REG(base(crtc->transcoder) + TRANS_CONF) |= TRANS_CONF_ENABLE;
 }
 
-void disable(LilGpu *gpu, LilTranscoder transcoder) {
+void disable(Gpu *gpu, LilTranscoder transcoder) {
 	REG(base(transcoder) + TRANS_CONF) &= ~TRANS_CONF_ENABLE;
 	wait_for_bit_unset(REG_PTR(base(transcoder) + TRANS_CONF), TRANS_CONF_STATE, 21000, 1000);
 }
 
-void ddi_disable(LilGpu *lil_gpu, LilTranscoder transcoder) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
-
+void ddi_disable(Gpu *gpu, LilTranscoder transcoder) {
 	REG(base(transcoder) + TRANS_DDI_FUNC_CTL) &=
 	    ~(TRANS_DDI_FUNC_CTL_ENABLE | TRANS_DDI_FUNC_CTL_SELECT_DDI_MASK);
 
@@ -45,17 +43,17 @@ void ddi_disable(LilGpu *lil_gpu, LilTranscoder transcoder) {
 	}
 }
 
-void clock_disable(LilGpu *gpu, LilCrtc *crtc) {
+void clock_disable(Gpu *gpu, LilCrtc *crtc) {
 	if (crtc->transcoder != TRANSCODER_EDP && crtc->connector->type != EDP) {
 		REG(TRANS_CLK_SEL(crtc->transcoder)) &= ~TRANS_CLK_SEL_CLOCK_MASK;
 	}
 }
 
-void clock_disable_by_id(LilGpu *gpu, LilTranscoder transcoder) {
+void clock_disable_by_id(Gpu *gpu, LilTranscoder transcoder) {
 	REG(TRANS_CLK_SEL(transcoder)) &= ~TRANS_CLK_SEL_CLOCK_MASK;
 }
 
-void configure_clock(LilGpu *gpu, LilCrtc *crtc) {
+void configure_clock(Gpu *gpu, LilCrtc *crtc) {
 	lil_assert((REG(base(crtc->transcoder) + TRANS_CONF) & TRANS_CONF_ENABLE) == 0);
 
 	uint32_t val = 0;
@@ -86,7 +84,7 @@ void configure_clock(LilGpu *gpu, LilCrtc *crtc) {
 	    (REG(TRANS_CLK_SEL(crtc->transcoder)) & TRANS_CLK_SEL_CLOCK_MASK) | val;
 }
 
-void timings_configure(LilGpu *gpu, LilCrtc *crtc) {
+void timings_configure(Gpu *gpu, LilCrtc *crtc) {
 	LilModeInfo *mode = &crtc->current_mode;
 
 	REG(base(crtc->transcoder) + TRANS_HTOTAL) = ((mode->htotal - 1) << 16) | (mode->hactive - 1);
@@ -112,7 +110,7 @@ void timings_configure(LilGpu *gpu, LilCrtc *crtc) {
 	/* TODO: handle interlaced modes here? */
 }
 
-void bpp_set(LilGpu *gpu, LilCrtc *crtc, uint8_t bpp) {
+void bpp_set(Gpu *gpu, LilCrtc *crtc, uint8_t bpp) {
 	uint32_t val = 0;
 
 	switch (bpp) {
@@ -137,7 +135,7 @@ void bpp_set(LilGpu *gpu, LilCrtc *crtc, uint8_t bpp) {
 	    | val;
 }
 
-void set_dp_msa_misc(LilGpu *gpu, LilCrtc *crtc, uint8_t bpp) {
+void set_dp_msa_misc(Gpu *gpu, LilCrtc *crtc, uint8_t bpp) {
 	if (crtc->connector->type != EDP && crtc->connector->type != DISPLAYPORT)
 		return;
 
@@ -163,7 +161,7 @@ void set_dp_msa_misc(LilGpu *gpu, LilCrtc *crtc, uint8_t bpp) {
 	REG(base(crtc->transcoder) + TRANS_MSA_MISC) = val | DP_MSA_MISC_SYNC_CLOCK;
 }
 
-void ddi_polarity_setup(LilGpu *gpu, LilCrtc *crtc) {
+void ddi_polarity_setup(Gpu *gpu, LilCrtc *crtc) {
 	if (crtc->current_mode.hsyncPolarity && crtc->current_mode.vsyncPolarity) {
 		uint32_t val = REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL);
 
@@ -184,7 +182,7 @@ void ddi_polarity_setup(LilGpu *gpu, LilCrtc *crtc) {
 	}
 }
 
-void ddi_setup(LilGpu *gpu, LilCrtc *crtc, uint32_t lanes) {
+void ddi_setup(Gpu *gpu, LilCrtc *crtc, uint32_t lanes) {
 	uint32_t val = 0;
 
 	switch (crtc->connector->ddi_id) {
@@ -286,7 +284,7 @@ void compute_m_n(uint32_t *ret_m, uint32_t *ret_n, uint32_t m, uint32_t n, uint3
 } // namespace
 
 void configure_m_n(
-    LilGpu *gpu,
+    Gpu *gpu,
     LilCrtc *crtc,
     uint32_t pixel_clock,
     uint32_t link_rate,

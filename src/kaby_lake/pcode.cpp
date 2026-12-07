@@ -1,11 +1,12 @@
 #include <lil/imports.h>
 
+#include "src/base.hpp"
 #include "src/kaby_lake/pcode.hpp"
 #include "src/regs.hpp"
 
 namespace kbl::pcode {
 
-bool rw(LilGpu *gpu, uint32_t *data0, uint32_t *data1, Mailbox mbox, uint32_t *timeout) {
+bool rw(Gpu *gpu, uint32_t *data0, uint32_t *data1, Mailbox mbox, uint32_t *timeout) {
 	if (*timeout != (10 * (*timeout / 10)))
 		*timeout = *timeout - (*timeout % 10) + 10;
 

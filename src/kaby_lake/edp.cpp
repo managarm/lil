@@ -10,7 +10,7 @@
 
 namespace kbl::edp {
 
-bool aux_readable(LilGpu *gpu, LilConnector *con) {
+bool aux_readable(Gpu *gpu, LilConnector *con) {
 	LilEncoder *enc = con->encoder;
 
 	if (REG(PP_CONTROL) & 8) {
@@ -48,10 +48,8 @@ bool aux_readable(LilGpu *gpu, LilConnector *con) {
 	return true;
 }
 
-bool pre_enable(LilGpu *lil_gpu, LilConnector *con) {
+bool pre_enable(Gpu *gpu, LilConnector *con) {
 	LilEncoder *enc = con->encoder;
-	auto gpu = static_cast<Gpu *>(lil_gpu);
-
 	if ((gpu->variant == ULT || gpu->variant == ULX) && con->ddi_id == DDI_D) {
 		lil_panic("unsupported eDP configuration");
 	}
@@ -188,7 +186,7 @@ bool pre_enable(LilGpu *lil_gpu, LilConnector *con) {
 }
 
 void validate_clocks_for_bpp(
-    LilGpu *gpu, LilCrtc *crtc, uint32_t lanes, uint32_t link_rate, uint32_t *bpp
+    Gpu *gpu, LilCrtc *crtc, uint32_t lanes, uint32_t link_rate, uint32_t *bpp
 ) {
 	uint32_t orig = *bpp;
 	switch (*bpp) {

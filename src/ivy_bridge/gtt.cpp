@@ -6,7 +6,7 @@
 #define GTT_IVB_CACHE_UNCACHED 0b010
 
 // Flushes GTT updates so the display engine sees the new PTEs.
-static void flush_gtt(LilGpu *gpu) {
+static void flush_gtt(Gpu *gpu) {
 	volatile uint32_t *gfx_flsh_cntl = (uint32_t *)(gpu->mmio_start + 0x101008);
 	*gfx_flsh_cntl = 1;
 	(void)*gfx_flsh_cntl;

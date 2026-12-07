@@ -20,7 +20,7 @@
 
 namespace {
 
-bool ddi_in_use_by_hdport(LilGpu *gpu, enum LilDdiId ddi_id) {
+bool ddi_in_use_by_hdport(Gpu *gpu, enum LilDdiId ddi_id) {
 	uint32_t val = REG(HDPORT_STATE);
 
 	if ((val & HDPORT_STATE_ENABLED) == 0) {
@@ -47,7 +47,7 @@ bool ddi_in_use_by_hdport(LilGpu *gpu, enum LilDdiId ddi_id) {
 	return (val & mask);
 }
 
-bool hdmi_id_present_on_ddc(LilGpu *gpu, LilCrtc *crtc) {
+bool hdmi_id_present_on_ddc(Gpu *gpu, LilCrtc *crtc) {
 	if (!crtc->connector->encoder->dp.aux_ch)
 		return false;
 
@@ -62,7 +62,7 @@ bool hdmi_id_present_on_ddc(LilGpu *gpu, LilCrtc *crtc) {
 	return (val & 0xF8) == 0xA8;
 }
 
-bool unknown_init(LilGpu *gpu, LilCrtc *crtc) {
+bool unknown_init(Gpu *gpu, LilCrtc *crtc) {
 	LilEncoder *enc = crtc->connector->encoder;
 
 	uint8_t data = 0;
@@ -82,7 +82,7 @@ bool unknown_init(LilGpu *gpu, LilCrtc *crtc) {
 	return false;
 }
 
-uint8_t dp_link_rate_for_crtc(LilGpu *gpu, struct LilCrtc *crtc) {
+uint8_t dp_link_rate_for_crtc(Gpu *gpu, struct LilCrtc *crtc) {
 	uint8_t last_valid_index = 0;
 	uint32_t link_rate = 0;
 	uint32_t max_link_rate = 0;
@@ -107,14 +107,13 @@ uint8_t dp_link_rate_for_crtc(LilGpu *gpu, struct LilCrtc *crtc) {
 	return last_valid_index;
 }
 
-void enable_vblank(LilGpu *gpu, LilCrtc *crtc) { REG(IMR(crtc->pipe_id)) &= ~1; }
+void enable_vblank(Gpu *gpu, LilCrtc *crtc) { REG(IMR(crtc->pipe_id)) &= ~1; }
 
 } // namespace
 
 namespace kbl::dp {
 
-bool pre_enable(LilGpu *lil_gpu, LilConnector *con) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
+bool pre_enable(Gpu *gpu, LilConnector *con) {
 	LilEncoder *enc = con->encoder;
 
 	if ((gpu->variant == ULT || gpu->variant == ULX)
@@ -198,7 +197,7 @@ bool pre_enable(LilGpu *lil_gpu, LilConnector *con) {
 	return true;
 }
 
-bool is_connected(struct LilGpu *gpu, struct LilConnector *connector) {
+bool is_connected(Gpu *gpu, struct LilConnector *connector) {
 	// TODO(): not reliable, only valid on chip startup, also wrong on some generations for some
 	// reason
 	if (connector->ddi_id == DDI_A) {
@@ -235,8 +234,7 @@ bool is_connected(struct LilGpu *gpu, struct LilConnector *connector) {
 	return REG(SDEISR) & sde_isr_mask;
 }
 
-LilConnectorInfo get_connector_info(LilGpu *lil_gpu, struct LilConnector *connector) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
+LilConnectorInfo get_connector_info(Gpu *gpu, struct LilConnector *connector) {
 	LilConnectorInfo ret = {};
 	LilModeInfo *info = (LilModeInfo *)lil_malloc(sizeof(LilModeInfo) * 4);
 

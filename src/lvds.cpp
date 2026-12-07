@@ -1,4 +1,5 @@
 #include "src/lvds.hpp"
+#include "src/base.hpp"
 #include "src/gmbus.hpp"
 
 #include <lil/imports.h>
@@ -7,13 +8,13 @@
 
 namespace lvds {
 
-bool is_connected(LilGpu *gpu, LilConnector *connector) {
+bool is_connected(Gpu *gpu, LilConnector *connector) {
 	(void)connector;
 	volatile uint32_t *lvds_ctl = (uint32_t *)(gpu->mmio_start + LVDS_CTL);
 	return *lvds_ctl & (1 << 1);
 }
 
-LilConnectorInfo get_connector_info(LilGpu *gpu, LilConnector *connector) {
+LilConnectorInfo get_connector_info(Gpu *gpu, LilConnector *connector) {
 	(void)connector;
 	LilConnectorInfo ret = {};
 	auto info = reinterpret_cast<LilModeInfo *>(lil_malloc(sizeof(LilModeInfo) * 4));
@@ -22,14 +23,14 @@ LilConnectorInfo get_connector_info(LilGpu *gpu, LilConnector *connector) {
 	return ret;
 }
 
-void set_state(LilGpu *gpu, LilConnector *connector, uint32_t state) {
+void set_state(Gpu *gpu, LilConnector *connector, uint32_t state) {
 	(void)connector;
 	volatile uint32_t *lvds_ctl = (uint32_t *)(gpu->mmio_start + LVDS_CTL);
 	*lvds_ctl = state;
 	(void)lvds_ctl;
 }
 
-uint32_t get_state(LilGpu *gpu, LilConnector *connector) {
+uint32_t get_state(Gpu *gpu, LilConnector *connector) {
 	(void)connector;
 	volatile uint32_t *lvds_ctl = (uint32_t *)(gpu->mmio_start + LVDS_CTL);
 	return *lvds_ctl;

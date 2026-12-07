@@ -22,7 +22,7 @@ namespace kbl::hdmi {
 
 namespace {
 
-bool ddi_in_use_by_hdport(LilGpu *gpu, enum LilDdiId ddi_id) {
+bool ddi_in_use_by_hdport(Gpu *gpu, enum LilDdiId ddi_id) {
 	uint32_t val = REG(HDPORT_STATE);
 
 	if ((val & HDPORT_STATE_ENABLED) == 0) {
@@ -49,7 +49,7 @@ bool ddi_in_use_by_hdport(LilGpu *gpu, enum LilDdiId ddi_id) {
 	return (val & mask);
 }
 
-bool is_lspcon_adaptor(LilGpu *gpu, LilCrtc *crtc) {
+bool is_lspcon_adaptor(Gpu *gpu, LilCrtc *crtc) {
 	if (!crtc->connector->encoder->dp.aux_ch)
 		return false;
 
@@ -75,9 +75,7 @@ uint8_t HDMI_DDI_TRANS_TABLE[] = {0x18, 0x00, 0x00, 0x00, 0xAC, 0x00, 0x00, 0x00
 
 } // namespace
 
-bool pre_enable(LilGpu *lil_gpu, LilConnector *con) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
-
+bool pre_enable(Gpu *gpu, LilConnector *con) {
 	if (con->ddi_id == DDI_E || ddi_in_use_by_hdport(gpu, con->ddi_id))
 		return false;
 
@@ -126,7 +124,7 @@ bool pre_enable(LilGpu *lil_gpu, LilConnector *con) {
 	return init;
 }
 
-bool is_connected(LilGpu *gpu, LilConnector *con) {
+bool is_connected(Gpu *gpu, LilConnector *con) {
 	DisplayData edid = {};
 	bool read = gmbus::read(gpu, con, 0x50, 0, 128, reinterpret_cast<uint8_t *>(&edid));
 
@@ -138,7 +136,7 @@ bool is_connected(LilGpu *gpu, LilConnector *con) {
 	return !memcmp(edid.magic, expected, 0);
 }
 
-LilConnectorInfo get_connector_info(LilGpu *gpu, LilConnector *con) {
+LilConnectorInfo get_connector_info(Gpu *gpu, LilConnector *con) {
 	LilConnectorInfo ret = {};
 	LilModeInfo *info = (LilModeInfo *)lil_malloc(sizeof(LilModeInfo) * 4);
 
@@ -187,7 +185,7 @@ void shutdown(GpuImpl<G> *gpu, Crtc<G> *crtc) {
 
 namespace {
 
-void enable_vblank(LilGpu *gpu, LilCrtc *crtc) { REG(IMR(crtc->pipe_id)) &= ~1; }
+void enable_vblank(Gpu *gpu, LilCrtc *crtc) { REG(IMR(crtc->pipe_id)) &= ~1; }
 
 uint32_t kbl_chicken_trans_reg_for_port(LilCrtc *crtc) {
 	switch (crtc->transcoder) {
@@ -440,7 +438,7 @@ void get_multiplier(struct p_div *mul, uint8_t num) {
 
 } // namespace
 
-void pll_enable_sequence(LilGpu *gpu, LilCrtc *crtc) {
+void pll_enable_sequence(Gpu *gpu, LilCrtc *crtc) {
 	uint64_t afe_clock = 5000 * crtc->current_mode.clock;
 	uint8_t dvo_freq_index = 3;
 	uint8_t out_div = 0;

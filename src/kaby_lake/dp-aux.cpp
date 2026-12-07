@@ -41,17 +41,17 @@ void dp_unpack_aux(uint32_t src, uint8_t *data, uint8_t size) {
 		data[i] = (src >> ((3 - i) * 8));
 }
 
-uint32_t dp_get_aux_clock_div(LilGpu *lil_gpu, int i) {
+uint32_t dp_get_aux_clock_div(Gpu *gpu, int i) {
 	return i ? 0 : 1; // Skylake and up will automatically derive the divider
 }
 
-uint32_t dp_get_aux_send_ctl(LilGpu *lil_gpu, uint8_t txsize) {
+uint32_t dp_get_aux_send_ctl(Gpu *gpu, uint8_t txsize) {
 	return DDI_AUX_CTL_BUSY | DDI_AUX_CTL_DONE | DDI_AUX_CTL_TIMEOUT | DDI_AUX_CTL_TIMEOUT_VAL_MAX
 	       | DDI_AUX_CTL_RX_ERR | DDI_AUX_SET_MSG_SIZE(txsize) | DDI_AUX_CTL_SKL_FW_SYNC_PULSE(32)
 	       | DDI_AUX_CTL_SKL_SYNC_PULSE(32);
 }
 
-uint32_t dp_aux_wait(struct LilGpu *gpu, LilConnector *con) {
+uint32_t dp_aux_wait(Gpu *gpu, LilConnector *con) {
 	int timeout = 10;
 
 	while (timeout > 0) {
@@ -66,7 +66,7 @@ uint32_t dp_aux_wait(struct LilGpu *gpu, LilConnector *con) {
 }
 
 std::expected<uint8_t, LilError> dp_aux_xfer(
-    struct LilGpu *gpu, LilConnector *con, uint8_t *tx, uint8_t tx_size, uint8_t *rx, uint8_t rxsize
+    Gpu *gpu, LilConnector *con, uint8_t *tx, uint8_t tx_size, uint8_t *rx, uint8_t rxsize
 ) {
 	volatile uint32_t *data = REG_PTR(DDI_AUX_DATA(con->aux_ch));
 
@@ -140,8 +140,7 @@ std::expected<uint8_t, LilError> dp_aux_xfer(
 	return received_bytes;
 }
 
-std::expected<AuxResponse, LilError>
-dp_aux_cmd(struct LilGpu *gpu, LilConnector *con, AuxRequest req) {
+std::expected<AuxResponse, LilError> dp_aux_cmd(Gpu *gpu, LilConnector *con, AuxRequest req) {
 	AuxResponse res = {};
 	uint8_t tx[20] = {0};
 	uint8_t rx[20] = {0};
@@ -191,7 +190,7 @@ namespace kbl::dp::aux {
 
 // TODO: Check res.reply for any NACKs or DEFERs, instead of assuming i2c success, same for
 // dp_aux_i2c_write
-LilError i2c_read(struct LilGpu *gpu, LilConnector *con, uint16_t addr, uint8_t len, uint8_t *buf) {
+LilError i2c_read(Gpu *gpu, LilConnector *con, uint16_t addr, uint8_t len, uint8_t *buf) {
 	AuxRequest req = {};
 	AuxResponse res = {};
 	req.request = DDI_AUX_I2C_READ | DDI_AUX_I2C_MOT;
@@ -225,8 +224,7 @@ LilError i2c_read(struct LilGpu *gpu, LilConnector *con, uint16_t addr, uint8_t 
 	return LilError::LIL_SUCCESS;
 }
 
-LilError
-i2c_write(struct LilGpu *gpu, LilConnector *con, uint16_t addr, uint8_t len, uint8_t *buf) {
+LilError i2c_write(Gpu *gpu, LilConnector *con, uint16_t addr, uint8_t len, uint8_t *buf) {
 	AuxRequest req = {};
 	req.request = DDI_AUX_I2C_WRITE | DDI_AUX_I2C_MOT;
 	req.address = addr;
@@ -255,7 +253,7 @@ i2c_write(struct LilGpu *gpu, LilConnector *con, uint16_t addr, uint8_t len, uin
 	return LilError::LIL_SUCCESS;
 }
 
-uint8_t native_read(struct LilGpu *gpu, LilConnector *con, uint16_t addr) {
+uint8_t native_read(Gpu *gpu, LilConnector *con, uint16_t addr) {
 	AuxRequest req = {};
 	req.request = DDI_AUX_NATIVE_READ;
 	req.address = addr;
@@ -265,7 +263,7 @@ uint8_t native_read(struct LilGpu *gpu, LilConnector *con, uint16_t addr) {
 	return res.data[0];
 }
 
-void native_readn(struct LilGpu *gpu, LilConnector *con, uint16_t addr, size_t n, void *buf) {
+void native_readn(Gpu *gpu, LilConnector *con, uint16_t addr, size_t n, void *buf) {
 	AuxRequest req = {};
 	req.request = DDI_AUX_NATIVE_READ;
 	req.address = addr;
@@ -275,7 +273,7 @@ void native_readn(struct LilGpu *gpu, LilConnector *con, uint16_t addr, size_t n
 	memcpy(buf, res.data, n);
 }
 
-void native_write(struct LilGpu *gpu, LilConnector *con, uint16_t addr, uint8_t v) {
+void native_write(Gpu *gpu, LilConnector *con, uint16_t addr, uint8_t v) {
 	AuxRequest req = {};
 	req.request = DDI_AUX_NATIVE_WRITE;
 	req.address = addr;
@@ -284,7 +282,7 @@ void native_write(struct LilGpu *gpu, LilConnector *con, uint16_t addr, uint8_t 
 	dp_aux_cmd(gpu, con, req);
 }
 
-void native_writen(struct LilGpu *gpu, LilConnector *con, uint16_t addr, size_t n, void *buf) {
+void native_writen(Gpu *gpu, LilConnector *con, uint16_t addr, size_t n, void *buf) {
 	AuxRequest req = {};
 	req.request = DDI_AUX_NATIVE_WRITE;
 	req.address = addr;
@@ -297,7 +295,7 @@ void native_writen(struct LilGpu *gpu, LilConnector *con, uint16_t addr, size_t 
 #define DDC_ADDR 0x50
 #define EDID_SIZE 128
 
-void read_edid(struct LilGpu *gpu, LilConnector *con, DisplayData *buf) {
+void read_edid(Gpu *gpu, LilConnector *con, DisplayData *buf) {
 	uint32_t block = 0;
 
 	uint8_t segment = block / 2;
@@ -311,7 +309,7 @@ void read_edid(struct LilGpu *gpu, LilConnector *con, DisplayData *buf) {
 
 #define DP_DUAL_MODE_ADDR 0x40
 
-bool dual_mode_read(LilGpu *gpu, LilConnector *con, uint8_t offset, void *buffer, size_t size) {
+bool dual_mode_read(Gpu *gpu, LilConnector *con, uint8_t offset, void *buffer, size_t size) {
 	if (gmbus::read(gpu, con, DP_DUAL_MODE_ADDR, offset, size, (uint8_t *)(buffer))
 	    != LilError::LIL_SUCCESS)
 		return false;
