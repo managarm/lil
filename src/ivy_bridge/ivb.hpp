@@ -26,6 +26,13 @@ struct PlaneOps<G> : LilPlane {
 	bool set_surface(GpuImpl<G> *gpu, GpuAddr address, GpuAddr line_stride);
 };
 
+template <Generation G>
+    requires GenIn<G, regs::IVB>
+struct CrtcOps<G> : LilCrtc {
+	void modeset(GpuImpl<G> *gpu);
+	void disable(GpuImpl<G> *gpu);
+};
+
 namespace ivb {
 
 template <Generation G>

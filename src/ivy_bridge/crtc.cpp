@@ -1,7 +1,8 @@
+#include <lil/imports.h>
 #include <stdbool.h>
 
-#include "src/ivy_bridge/crtc.hpp"
-#include <lil/imports.h>
+#include "src/gpu.hpp"
+#include "src/ivy_bridge/ivb.hpp"
 
 #define BLC_PWM_CTL 0x48250
 #define BLM_PWM_ENABLE (1u << 31)
@@ -281,9 +282,11 @@ static void wait_mask(volatile uint32_t *reg, bool set, uint32_t mask) {
 	}
 }
 
-namespace ivb::crtc {
+template <Generation G>
+    requires GenIn<G, regs::IVB>
+void CrtcOps<G>::disable(GpuImpl<G> *gpu) {
+	auto crtc = this;
 
-void shutdown(LilGpu *gpu, LilCrtc *crtc) {
 	// TODO: it might be necessary to disable interrupts for the gpu here.
 	// or at least underrun reporting since there is apparently an hw bug
 	// that raises them during modesetting.
@@ -402,7 +405,11 @@ void shutdown(LilGpu *gpu, LilCrtc *crtc) {
 }
 
 // TODO check what "panel requirements" are
-void commit_modeset(LilGpu *gpu, LilCrtc *crtc) {
+template <Generation G>
+    requires GenIn<G, regs::IVB>
+void CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
+	auto crtc = this;
+
 	lil_sleep(10);
 	PllParams params = {};
 	if (!find_params(&crtc->connector->limits, &crtc->current_mode, &params)) {
@@ -797,4 +804,4 @@ void commit_modeset(LilGpu *gpu, LilCrtc *crtc) {
 	set_mask(pp_control, 1, (1 << 2));
 }
 
-} // namespace ivb::crtc
+template struct CrtcOps<Generation::IvyBridge>;

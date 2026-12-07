@@ -148,3 +148,7 @@ struct GpuOps;
 // Likewise for Plane<G>.
 template <Generation G>
 struct PlaneOps;
+
+// Likewise for Crtc<G>.
+template <Generation G>
+struct CrtcOps;

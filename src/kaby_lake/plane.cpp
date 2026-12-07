@@ -170,29 +170,3 @@ void PlaneOps<G>::set_size(GpuImpl<G> *gpu, const LilModeInfo &mode) {
 }
 
 template struct PlaneOps<Generation::KabyLake>;
-
-namespace kbl::plane {
-
-namespace {
-
-using Kbl = GpuImpl<Generation::KabyLake>;
-
-Plane<Generation::KabyLake> &primary(LilCrtc *crtc) {
-	return *Plane<Generation::KabyLake>::from(&crtc->planes[0]);
-}
-
-} // namespace
-
-void page_flip(LilGpu *gpu, LilCrtc *crtc) { primary(crtc).page_flip(Kbl::from(gpu)); }
-
-void enable(LilGpu *gpu, LilCrtc *crtc, bool vblank_wait) {
-	primary(crtc).enable(Kbl::from(gpu), crtc->current_mode, vblank_wait);
-}
-
-void disable(LilGpu *gpu, LilCrtc *crtc) { primary(crtc).disable(Kbl::from(gpu)); }
-
-void size_set(LilGpu *gpu, LilCrtc *crtc) {
-	primary(crtc).set_size(Kbl::from(gpu), crtc->current_mode);
-}
-
-} // namespace kbl::plane

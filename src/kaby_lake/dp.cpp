@@ -2,6 +2,7 @@
 #include <lil/intel.h>
 
 #include "src/base.hpp"
+#include "src/crtc.hpp"
 #include "src/dpcd.hpp"
 #include "src/helpers.hpp"
 #include "src/kaby_lake/cdclk.hpp"
@@ -10,9 +11,9 @@
 #include "src/kaby_lake/dp-aux.hpp"
 #include "src/kaby_lake/edp.hpp"
 #include "src/kaby_lake/hpd.hpp"
+#include "src/kaby_lake/kbl.hpp"
 #include "src/kaby_lake/link-training.hpp"
 #include "src/kaby_lake/pipe.hpp"
-#include "src/kaby_lake/plane.hpp"
 #include "src/kaby_lake/pll.hpp"
 #include "src/kaby_lake/transcoder.hpp"
 #include "src/regs.hpp"
@@ -269,9 +270,9 @@ LilConnectorInfo get_connector_info(LilGpu *lil_gpu, struct LilConnector *connec
 	return ret;
 }
 
-void commit_modeset(LilGpu *lil_gpu, struct LilCrtc *crtc) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
-
+template <Generation G>
+    requires GenIn<G, regs::KBL>
+void commit_modeset(GpuImpl<G> *gpu, Crtc<G> *crtc) {
 	LilConnector *con = crtc->connector;
 	LilEncoder *enc = con->encoder;
 
@@ -470,7 +471,7 @@ void commit_modeset(LilGpu *lil_gpu, struct LilCrtc *crtc) {
 	REG(WM_LINETIME(crtc->pipe_id)) =
 	    (REG(WM_LINETIME(crtc->pipe_id)) & 0xFFFFFE00) | (linetime & 0x1ff);
 	kbl::pipe::src_size_set(gpu, crtc);
-	kbl::plane::size_set(gpu, crtc);
+	crtc->primary().set_size(gpu, crtc->current_mode);
 
 	enable_vblank(gpu, crtc);
 	kbl::transcoder::timings_configure(gpu, crtc);
@@ -482,7 +483,7 @@ void commit_modeset(LilGpu *lil_gpu, struct LilCrtc *crtc) {
 	kbl::transcoder::ddi_setup(gpu, crtc, max_lanes);
 	kbl::transcoder::enable(gpu, crtc);
 	if (crtc->planes[0].enabled)
-		kbl::plane::enable(gpu, crtc, true);
+		crtc->primary().enable(gpu, crtc->current_mode, true);
 
 	if (con->type == EDP) {
 		if (enc->edp.t8 > enc->edp.pwm_on_to_backlight_enable) {
@@ -509,11 +510,13 @@ void commit_modeset(LilGpu *lil_gpu, struct LilCrtc *crtc) {
 	}
 }
 
-void crtc_shutdown(LilGpu *gpu, LilCrtc *crtc) {
+template <Generation G>
+    requires GenIn<G, regs::KBL>
+void crtc_shutdown(GpuImpl<G> *gpu, Crtc<G> *crtc) {
 	switch (crtc->connector->type) {
 		case DISPLAYPORT:
 		case EDP: {
-			kbl::plane::disable(gpu, crtc);
+			crtc->primary().disable(gpu);
 			kbl::transcoder::disable(gpu, crtc->transcoder);
 			kbl::transcoder::ddi_disable(gpu, crtc->transcoder);
 			kbl::pipe::scaler_disable(gpu, crtc);
@@ -539,5 +542,8 @@ void crtc_shutdown(LilGpu *gpu, LilCrtc *crtc) {
 		}
 	}
 }
+
+template void commit_modeset(GpuImpl<Generation::KabyLake> *, Crtc<Generation::KabyLake> *);
+template void crtc_shutdown(GpuImpl<Generation::KabyLake> *, Crtc<Generation::KabyLake> *);
 
 } // namespace kbl::dp

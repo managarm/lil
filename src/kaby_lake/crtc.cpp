@@ -2,6 +2,10 @@
 #include <lil/intel.h>
 
 #include "src/base.hpp"
+#include "src/crtc.hpp"
+#include "src/kaby_lake/dp.hpp"
+#include "src/kaby_lake/hdmi.hpp"
+#include "src/kaby_lake/kbl.hpp"
 #include "src/regs.hpp"
 
 static bool pll_available(LilGpu *gpu, uint32_t reg) {
@@ -99,3 +103,43 @@ void pll_find(LilGpu *lil_gpu, LilCrtc *crtc) {
 }
 
 } // namespace kbl::crtc
+
+// The sequences depend on the connector the CRTC drives.
+
+template <Generation G>
+    requires GenIn<G, regs::KBL>
+void CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
+	auto crtc = static_cast<Crtc<G> *>(this);
+
+	switch (crtc->connector->type) {
+		case EDP:
+		case DISPLAYPORT:
+			kbl::dp::commit_modeset(gpu, crtc);
+			break;
+		case HDMI:
+			kbl::hdmi::commit_modeset(gpu, crtc);
+			break;
+		default:
+			lil_panic("modeset: connector type unhandled");
+	}
+}
+
+template <Generation G>
+    requires GenIn<G, regs::KBL>
+void CrtcOps<G>::disable(GpuImpl<G> *gpu) {
+	auto crtc = static_cast<Crtc<G> *>(this);
+
+	switch (crtc->connector->type) {
+		case EDP:
+		case DISPLAYPORT:
+			kbl::dp::crtc_shutdown(gpu, crtc);
+			break;
+		case HDMI:
+			kbl::hdmi::shutdown(gpu, crtc);
+			break;
+		default:
+			lil_panic("disable: connector type unhandled");
+	}
+}
+
+template struct CrtcOps<Generation::KabyLake>;

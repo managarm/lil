@@ -32,6 +32,13 @@ private:
 	void wait_for_vblank(GpuImpl<G> *gpu);
 };
 
+template <Generation G>
+    requires GenIn<G, regs::KBL>
+struct CrtcOps<G> : LilCrtc {
+	void modeset(GpuImpl<G> *gpu);
+	void disable(GpuImpl<G> *gpu);
+};
+
 namespace kbl {
 
 template <Generation G>

@@ -1,10 +1,9 @@
 #include <lil/imports.h>
 #include <lil/intel.h>
 
+#include "src/crtc.hpp"
 #include "src/gpu.hpp"
-#include "src/ivy_bridge/crtc.hpp"
 #include "src/ivy_bridge/ivb.hpp"
-#include "src/plane.hpp"
 
 #include "src/lvds.hpp"
 #include "src/pci.hpp"
@@ -66,13 +65,7 @@ void init_gpu(GpuImpl<G> *ret) {
 	ret->connectors[0].set_state = lvds::set_state;
 	ret->connectors[0].limits = ivb_limits_single_lvds;
 	ret->connectors[0].on_pch = true;
-	ret->connectors[0].crtc = reinterpret_cast<LilCrtc *>(lil_malloc(sizeof(LilCrtc)));
-	ret->connectors[0].crtc->connector = &ret->connectors[0];
-	ret->connectors[0].crtc->num_planes = 1;
-	ret->connectors[0].crtc->planes = Plane<G>::allocate(1, 0, false);
-	ret->connectors[0].crtc->pipe_id = 0;
-	ret->connectors[0].crtc->commit_modeset = crtc::commit_modeset;
-	ret->connectors[0].crtc->shutdown = crtc::shutdown;
+	ret->connectors[0].crtc = Crtc<G>::create(&ret->connectors[0], 0, TRANSCODER_A, false);
 }
 
 template void init_gpu(GpuImpl<Generation::IvyBridge> *);

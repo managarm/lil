@@ -3,6 +3,7 @@
 
 #include "src/avi.hpp"
 #include "src/base.hpp"
+#include "src/crtc.hpp"
 #include "src/edid.hpp"
 #include "src/gmbus.hpp"
 #include "src/helpers.hpp"
@@ -11,8 +12,8 @@
 #include "src/kaby_lake/ddi.hpp"
 #include "src/kaby_lake/dp-aux.hpp"
 #include "src/kaby_lake/hdmi.hpp"
+#include "src/kaby_lake/kbl.hpp"
 #include "src/kaby_lake/pipe.hpp"
-#include "src/kaby_lake/plane.hpp"
 #include "src/kaby_lake/pll.hpp"
 #include "src/kaby_lake/transcoder.hpp"
 #include "src/regs.hpp"
@@ -161,13 +162,15 @@ LilConnectorInfo get_connector_info(LilGpu *gpu, LilConnector *con) {
 	return ret;
 }
 
-void shutdown(LilGpu *gpu, LilCrtc *crtc) {
+template <Generation G>
+    requires GenIn<G, regs::KBL>
+void shutdown(GpuImpl<G> *gpu, Crtc<G> *crtc) {
 	LilConnector *con = crtc->connector;
 
 	lil_assert(con->type == HDMI);
 
 	REG(kbl::transcoder::base(crtc->transcoder) + VIDEO_DIP_CTL) &= ~VIDEO_DIP_CTL_ENABLE_AVI;
-	kbl::plane::disable(gpu, crtc);
+	crtc->primary().disable(gpu);
 	kbl::transcoder::disable(gpu, crtc->transcoder);
 	kbl::transcoder::ddi_disable(gpu, crtc->transcoder);
 	kbl::pipe::scaler_disable(gpu, crtc);
@@ -206,9 +209,9 @@ uint32_t kbl_chicken_trans_reg_for_port(LilCrtc *crtc) {
 
 // TODO(CLEAN;BIT): this function needs to be cleaned up
 // 					specifically, we should be using enums or defines for this bit setting/clearing
-void commit_modeset(LilGpu *lil_gpu, LilCrtc *crtc) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
-
+template <Generation G>
+    requires GenIn<G, regs::KBL>
+void commit_modeset(GpuImpl<G> *gpu, Crtc<G> *crtc) {
 	LilConnector *con = crtc->connector;
 
 	// TODO: we can't rely on this
@@ -223,7 +226,7 @@ void commit_modeset(LilGpu *lil_gpu, LilCrtc *crtc) {
 	REG(PRI_STRIDE(crtc->pipe_id)) = stride;
 	REG(DSP_ADDR(crtc->pipe_id)) = 0;
 
-	kbl::plane::page_flip(gpu, crtc);
+	crtc->primary().page_flip(gpu);
 
 	uint32_t htotal = crtc->current_mode.htotal;
 	uint32_t pixel_clock = crtc->current_mode.clock;
@@ -238,7 +241,7 @@ void commit_modeset(LilGpu *lil_gpu, LilCrtc *crtc) {
 
 	kbl::transcoder::configure_clock(gpu, crtc);
 	kbl::pipe::src_size_set(gpu, crtc);
-	kbl::plane::size_set(gpu, crtc);
+	crtc->primary().set_size(gpu, crtc->current_mode);
 	enable_vblank(gpu, crtc);
 	kbl::transcoder::timings_configure(gpu, crtc);
 	kbl::transcoder::bpp_set(gpu, crtc, crtc->current_mode.bpp);
@@ -281,7 +284,7 @@ void commit_modeset(LilGpu *lil_gpu, LilCrtc *crtc) {
 
 	kbl::ddi::balance_leg_set(gpu, con->ddi_id, balance_leg);
 	REG(DDI_BUF_CTL(con->ddi_id)) |= DDI_BUF_CTL_ENABLE;
-	kbl::plane::enable(gpu, crtc, true);
+	crtc->primary().enable(gpu, crtc->current_mode, true);
 
 	uint32_t dip_data[8] = {};
 	::hdmi::avi::infoframe_populate(crtc, &dip_data);
@@ -515,5 +518,8 @@ void pll_enable_sequence(LilGpu *gpu, LilCrtc *crtc) {
 	REG(DPLL_CFGCR2(crtc->pll_id)) =
 	    central_freq_val | dpll_cfgcr2_val | (REG(DPLL_CFGCR2(crtc->pll_id)) & 0xFFFF0000);
 }
+
+template void commit_modeset(GpuImpl<Generation::KabyLake> *, Crtc<Generation::KabyLake> *);
+template void shutdown(GpuImpl<Generation::KabyLake> *, Crtc<Generation::KabyLake> *);
 
 } // namespace kbl::hdmi
