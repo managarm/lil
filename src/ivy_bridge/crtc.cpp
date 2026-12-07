@@ -549,106 +549,6 @@ void CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 		*fdi_rx_imr;
 		(void)*fdi_rx_imr;
 
-// TODO: enable SNB support
-#if 0
-        lil_sleep(150);
-
-        uint32_t temp = *fdi_tx_ctl;
-        temp &= ~FDI_DP_PORT_WIDTH_MASK;
-        temp &= ~FDI_LINK_TRAIN_NONE;
-        temp |= FDI_LINK_TRAIN_PATTERN_1;
-        temp &= ~FDI_LINK_TRAIN_VOL_EMP_MASK;
-        temp |= FDI_LINK_TRAIN_400MV_0DB_SNB_B;
-        *fdi_tx_ctl = temp | FDI_ENABLE;
-
-        *fdi_rx_misc = FDI_RX_TP1_TO_TP2_48 | FDI_RX_FDI_DELAY_90;
-
-        temp = *fdi_rx_ctl;
-        temp &= ~FDI_LINK_TRAIN_PATTERN_MASK_CPT;
-        temp |= FDI_LINK_TRAIN_PATTERN_1_CPT;
-        *fdi_rx_ctl = temp | FDI_ENABLE;
-
-        *fdi_rx_ctl;
-        (void)*fdi_rx_ctl;
-
-        lil_sleep(150);
-
-        for (i = 0; i < 4; i++) {
-            temp = *fdi_tx_ctl;
-            temp &= ~FDI_LINK_TRAIN_VOL_EMP_MASK;
-            temp |= snb_b_fdi_train_param[i];
-            *fdi_tx_ctl = temp;
-
-            *fdi_tx_ctl;
-            (void)*fdi_tx_ctl;
-
-            lil_sleep(500);
-
-            for (int retry = 0; retry < 5; retry++) {
-                temp = *fdi_rx_iir;
-
-                if (temp & FDI_RX_BIT_LOCK) {
-                    *fdi_rx_iir = temp | FDI_RX_BIT_LOCK;
-                    break;
-                }
-                lil_sleep(50);
-            }
-
-            if (retry < 5)
-                break;
-        }
-
-        if (i == 4) {
-            lil_panic("FDI train 1 failed!");
-        }
-
-        /* Train 2 */
-        temp = *fdi_tx_ctl;
-        temp &= ~FDI_LINK_TRAIN_NONE;
-        temp |= FDI_LINK_TRAIN_PATTERN_2;
-        temp &= ~FDI_LINK_TRAIN_VOL_EMP_MASK;
-        temp |= FDI_LINK_TRAIN_400MV_0DB_SNB_B;
-        *fdi_tx_ctl = temp;
-
-        temp = *fdi_rx_ctl;
-        temp &= ~FDI_LINK_TRAIN_PATTERN_MASK_CPT;
-        temp |= FDI_LINK_TRAIN_PATTERN_2_CPT;
-        *fdi_rx_ctl = temp;
-
-        *fdi_rx_ctl;
-        (void)*fdi_rx_ctl;
-
-        lil_sleep(150);
-
-        for (i = 0; i < 4; i++) {
-            temp = *fdi_tx_ctl;
-            temp &= ~FDI_LINK_TRAIN_VOL_EMP_MASK;
-            temp |= snb_b_fdi_train_param[i];
-            *fdi_tx_ctl = temp;
-
-            *fdi_tx_ctl;
-            (void)*fdi_tx_ctl;
-
-            lil_sleep(500);
-
-            for (retry = 0; retry < 5; retry++) {
-                temp = *fdi_rx_iir;
-
-                if (temp & FDI_RX_SYMBOL_LOCK) {
-                    *fdi_rx_iir = temp | FDI_RX_SYMBOL_LOCK;
-                    break;
-                }
-                lil_sleep(50);
-            }
-
-            if (retry < 5)
-                break;
-        }
-
-        if (i == 4) {
-            lil_panic("FDI train 2 failed!");
-        }
-#else
 		lil_sleep(100);
 		bool trained = false;
 		for (i = 0; i < 8 && !trained; i++) {
@@ -720,7 +620,6 @@ void CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 			lil_log(ERROR, "ivb: FDI link training failed on pipe %u\n", crtc->pipe_id);
 			return;
 		}
-#endif
 
 		// steps reordered because of linux
 		// d: Configure DPLL_SEL to set the DPLL to transcoder mapping and enable DPLL to the
