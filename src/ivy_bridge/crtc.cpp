@@ -283,9 +283,11 @@ static void wait_mask(volatile uint32_t *reg, bool set, uint32_t mask) {
 }
 
 template <Generation G>
-    requires GenIn<G, regs::IVB>
+    requires GenIn<G, regs::SNB | regs::IVB>
 void CrtcOps<G>::disable(GpuImpl<G> *gpu) {
 	auto crtc = this;
+	// SNB has no pipe C.
+	constexpr int num_pipes = regs::all<regs::Pipe, G>.size();
 
 	// TODO: it might be necessary to disable interrupts for the gpu here.
 	// or at least underrun reporting since there is apparently an hw bug
@@ -304,7 +306,7 @@ void CrtcOps<G>::disable(GpuImpl<G> *gpu) {
 	*cpu_backlight_ctl = 0;
 
 	// 4: Disable CPU planes (VGA or hires) on all pipes
-	for (int i = 0; i < 3; i++) {
+	for (int i = 0; i < num_pipes; i++) {
 		volatile uint32_t *primary_plane_control =
 		    (uint32_t *)(gpu->mmio_start + PRI_CTL_BASE + i * 0x1000);
 		volatile uint32_t *cursor_plane_control =
@@ -333,7 +335,7 @@ void CrtcOps<G>::disable(GpuImpl<G> *gpu) {
 	wait_mask(pipe_config, 0, (1 << 30));
 
 	// 7: Disable CPU panel fitters
-	for (int i = 0; i < 3; i++) {
+	for (int i = 0; i < num_pipes; i++) {
 		volatile uint32_t *pf_ctl =
 		    (uint32_t *)(gpu->mmio_start + PF_CTRL_BASE + panel_fitter_reg_off * i);
 		volatile uint32_t *pf_winsz =
@@ -406,7 +408,7 @@ void CrtcOps<G>::disable(GpuImpl<G> *gpu) {
 
 // TODO check what "panel requirements" are
 template <Generation G>
-    requires GenIn<G, regs::IVB>
+    requires GenIn<G, regs::SNB | regs::IVB>
 void CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	auto crtc = this;
 
@@ -529,6 +531,14 @@ void CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	    FDI_LINK_TRAIN_800MV_0DB_SNB_B,
 	};
 
+	// the CPU FDI transmitter selects the training pattern with bits 29:28 on SNB and 9:8 on IVB
+	constexpr bool snb = G == Generation::SandyBridge;
+	constexpr uint32_t tx_train_1 = snb ? FDI_LINK_TRAIN_PATTERN_1 : FDI_LINK_TRAIN_PATTERN_1_IVB;
+	constexpr uint32_t tx_train_2 = snb ? FDI_LINK_TRAIN_PATTERN_2 : FDI_LINK_TRAIN_PATTERN_2_IVB;
+	constexpr uint32_t tx_train_none = snb ? FDI_LINK_TRAIN_NONE : FDI_LINK_TRAIN_NONE_IVB;
+	// composite sync is only required with three pipes, which SNB does not have
+	constexpr uint32_t composite_sync = snb ? 0 : FDI_COMPOSITE_SYNC;
+
 	if (!crtc->connector->on_pch) {
 	} else {
 		int retry = 0;
@@ -554,7 +564,7 @@ void CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 		for (i = 0; i < 8 && !trained; i++) {
 			/* disable first in case we need to retry */
 			uint32_t temp = *fdi_tx_ctl;
-			temp &= ~(FDI_LINK_TRAIN_AUTO | FDI_LINK_TRAIN_NONE_IVB);
+			temp &= ~(FDI_LINK_TRAIN_AUTO | tx_train_none);
 			temp &= ~FDI_ENABLE;
 			*fdi_tx_ctl = temp;
 
@@ -567,17 +577,17 @@ void CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 			/* enable CPU FDI TX and PCH FDI RX */
 			temp = *fdi_tx_ctl;
 			temp &= ~FDI_DP_PORT_WIDTH_MASK;
-			temp |= FDI_LINK_TRAIN_PATTERN_1_IVB;
+			temp |= tx_train_1;
 			temp &= ~FDI_LINK_TRAIN_VOL_EMP_MASK;
 			temp |= snb_b_fdi_train_param[i / 2];
-			temp |= FDI_COMPOSITE_SYNC;
+			temp |= composite_sync;
 			*fdi_tx_ctl = temp | FDI_ENABLE;
 
 			*fdi_rx_misc = FDI_RX_TP1_TO_TP2_48 | FDI_RX_FDI_DELAY_90;
 
 			temp = *fdi_rx_ctl;
 			temp |= FDI_LINK_TRAIN_PATTERN_1_CPT;
-			temp |= FDI_COMPOSITE_SYNC;
+			temp |= composite_sync;
 			*fdi_rx_ctl = temp | FDI_ENABLE;
 			(void)*fdi_rx_ctl;
 			lil_usleep(1);
@@ -595,8 +605,8 @@ void CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 			}
 			// train 2
 			temp = *fdi_tx_ctl;
-			temp &= ~FDI_LINK_TRAIN_NONE_IVB;
-			temp |= FDI_LINK_TRAIN_PATTERN_2_IVB;
+			temp &= ~tx_train_none;
+			temp |= tx_train_2;
 			*fdi_tx_ctl = temp;
 
 			temp = *fdi_rx_ctl;
@@ -661,8 +671,8 @@ void CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 		write_fdi_m_n(pch_pipe_m_1, mode.clock);
 		// the following procedure is not documented in the intel PRMs
 		uint32_t temp = *fdi_tx_ctl;
-		temp &= ~FDI_LINK_TRAIN_NONE_IVB;
-		temp |= FDI_LINK_TRAIN_NONE_IVB | FDI_TX_ENHANCE_FRAME_ENABLE;
+		temp &= ~tx_train_none;
+		temp |= tx_train_none | FDI_TX_ENHANCE_FRAME_ENABLE;
 		*fdi_tx_ctl = temp;
 		(void)*fdi_tx_ctl;
 		temp = *fdi_rx_ctl;
@@ -703,4 +713,5 @@ void CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	set_mask(pp_control, 1, (1 << 2));
 }
 
+template struct CrtcOps<Generation::SandyBridge>;
 template struct CrtcOps<Generation::IvyBridge>;

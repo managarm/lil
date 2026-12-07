@@ -7,7 +7,7 @@
 #include "src/base.hpp"
 
 template <Generation G>
-    requires GenIn<G, regs::IVB>
+    requires GenIn<G, regs::SNB | regs::IVB>
 struct GpuOps<G> : Gpu {
 	using Gpu::Gpu;
 
@@ -19,7 +19,7 @@ struct GpuOps<G> : Gpu {
 };
 
 template <Generation G>
-    requires GenIn<G, regs::IVB>
+    requires GenIn<G, regs::SNB | regs::IVB>
 struct PlaneOps<G> : LilPlane {
 	static std::span<uint32_t> formats();
 
@@ -27,14 +27,14 @@ struct PlaneOps<G> : LilPlane {
 };
 
 template <Generation G>
-    requires GenIn<G, regs::IVB>
+    requires GenIn<G, regs::SNB | regs::IVB>
 struct CrtcOps<G> : LilCrtc {
 	void modeset(GpuImpl<G> *gpu);
 	void disable(GpuImpl<G> *gpu);
 };
 
 template <Generation G>
-    requires GenIn<G, regs::IVB>
+    requires GenIn<G, regs::SNB | regs::IVB>
 struct ConnectorOps<G> : LilConnector {
 	bool connected(GpuImpl<G> *gpu);
 	LilConnectorInfo info(GpuImpl<G> *gpu);
@@ -47,7 +47,7 @@ struct ConnectorOps<G> : LilConnector {
 namespace ivb {
 
 template <Generation G>
-    requires GenIn<G, regs::IVB>
+    requires GenIn<G, regs::SNB | regs::IVB>
 void init_gpu(GpuImpl<G> *gpu);
 
 } // namespace ivb

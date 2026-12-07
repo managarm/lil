@@ -5,7 +5,7 @@
 #include "src/lvds.hpp"
 
 template <Generation G>
-    requires GenIn<G, regs::IVB>
+    requires GenIn<G, regs::SNB | regs::IVB>
 bool ConnectorOps<G>::connected(GpuImpl<G> *gpu) {
 	switch (type) {
 		case LVDS:
@@ -16,7 +16,7 @@ bool ConnectorOps<G>::connected(GpuImpl<G> *gpu) {
 }
 
 template <Generation G>
-    requires GenIn<G, regs::IVB>
+    requires GenIn<G, regs::SNB | regs::IVB>
 LilConnectorInfo ConnectorOps<G>::info(GpuImpl<G> *gpu) {
 	switch (type) {
 		case LVDS:
@@ -27,7 +27,7 @@ LilConnectorInfo ConnectorOps<G>::info(GpuImpl<G> *gpu) {
 }
 
 template <Generation G>
-    requires GenIn<G, regs::IVB>
+    requires GenIn<G, regs::SNB | regs::IVB>
 uint32_t ConnectorOps<G>::port_state(GpuImpl<G> *gpu) {
 	switch (type) {
 		case LVDS:
@@ -38,7 +38,7 @@ uint32_t ConnectorOps<G>::port_state(GpuImpl<G> *gpu) {
 }
 
 template <Generation G>
-    requires GenIn<G, regs::IVB>
+    requires GenIn<G, regs::SNB | regs::IVB>
 void ConnectorOps<G>::set_port_state(GpuImpl<G> *gpu, uint32_t state) {
 	switch (type) {
 		case LVDS:
@@ -49,4 +49,5 @@ void ConnectorOps<G>::set_port_state(GpuImpl<G> *gpu, uint32_t state) {
 	}
 }
 
+template struct ConnectorOps<Generation::SandyBridge>;
 template struct ConnectorOps<Generation::IvyBridge>;

@@ -15,13 +15,13 @@ std::array<uint32_t, 1> supported_formats = {
 } // namespace
 
 template <Generation G>
-    requires GenIn<G, regs::IVB>
+    requires GenIn<G, regs::SNB | regs::IVB>
 std::span<uint32_t> PlaneOps<G>::formats() {
 	return supported_formats;
 }
 
 template <Generation G>
-    requires GenIn<G, regs::IVB>
+    requires GenIn<G, regs::SNB | regs::IVB>
 bool PlaneOps<G>::set_surface(GpuImpl<G> *gpu, GpuAddr address, GpuAddr line_stride) {
 	using namespace regs::cpu;
 
@@ -44,4 +44,5 @@ bool PlaneOps<G>::set_surface(GpuImpl<G> *gpu, GpuAddr address, GpuAddr line_str
 	return true;
 }
 
+template struct PlaneOps<Generation::SandyBridge>;
 template struct PlaneOps<Generation::IvyBridge>;

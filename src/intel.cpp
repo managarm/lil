@@ -34,7 +34,13 @@ bool lil_init_gpu(LilGpu **ret, void *device, uint16_t pch_id) {
 		return false;
 
 	switch (device_id) {
-		case 0x0116:
+		case 0x0116: {
+			auto gpu = create<Generation::SandyBridge>(device, pch_id);
+			ivb::init_gpu(gpu);
+			*ret = gpu;
+			return true;
+		}
+
 		case 0x0166: {
 			auto gpu = create<Generation::IvyBridge>(device, pch_id);
 			ivb::init_gpu(gpu);
