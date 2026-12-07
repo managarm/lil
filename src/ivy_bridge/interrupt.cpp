@@ -68,8 +68,10 @@ void GpuOps<G>::handle_interrupts() {
 	volatile uint32_t *de_iir = (uint32_t *)(gpu->mmio_start + 0x44008);
 	// TODO only one connector (on pipe A) is supported at the moment
 	auto bits = pipe_bits<G>(regs::Pipe::A);
-	gpu->connectors[0].vblank = *de_iir & bits.vblank;
-	gpu->connectors[0].vsync = *de_iir & bits.vsync;
+	if (gpu->num_connectors) {
+		gpu->connectors[0].vblank = *de_iir & bits.vblank;
+		gpu->connectors[0].vsync = *de_iir & bits.vsync;
+	}
 	// write 1 to clear interrupt conditions
 	*de_iir |= bits.vblank | bits.vsync;
 }

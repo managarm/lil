@@ -289,6 +289,11 @@ void CrtcOps<G>::disable(GpuImpl<G> *gpu) {
 	// SNB has no pipe C.
 	constexpr int num_pipes = regs::all<regs::Pipe, G>.size();
 
+	// Only LVDS is ever enabled. Disabling the CRTC of another connector would turn off what LVDS
+	// uses as well, such as the DPLLs, panel power and the backlight.
+	if (crtc->connector->type != LVDS)
+		return;
+
 	// TODO: it might be necessary to disable interrupts for the gpu here.
 	// or at least underrun reporting since there is apparently an hw bug
 	// that raises them during modesetting.
@@ -411,6 +416,12 @@ template <Generation G>
     requires GenIn<G, regs::SNB | regs::IVB>
 void CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	auto crtc = this;
+
+	// TODO: support modesetting connectors other than LVDS.
+	if (crtc->connector->type != LVDS) {
+		lil_log(ERROR, "ivb: modesetting is only supported on LVDS\n");
+		return;
+	}
 
 	lil_sleep(10);
 	PllParams params = {};

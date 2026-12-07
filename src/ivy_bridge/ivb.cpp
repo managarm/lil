@@ -1,10 +1,14 @@
+#include <array>
 #include <lil/imports.h>
 #include <lil/intel.h>
 
+#include "regs/pch_display.hpp"
 #include "src/connector.hpp"
 #include "src/crtc.hpp"
 #include "src/gpu.hpp"
+#include "src/ivy_bridge/hdmi.hpp"
 #include "src/ivy_bridge/ivb.hpp"
+#include "src/lvds.hpp"
 
 #include "src/pci.hpp"
 
@@ -51,16 +55,41 @@ void init_gpu(GpuImpl<G> *ret) {
 	lil_get_bar(ret->dev, 2, &base, &len);
 	ret->vram = base;
 
-	// TODO currently we only support LVDS
+	// The firmware records which ports have a display wired up at boot.
+	auto mmio = ret->mmio();
+	bool has_lvds = lvds::is_connected(ret, nullptr);
+	std::array<regs::DigitalPort, regs::index_count<regs::DigitalPort>> hdmi_ports{};
+	size_t num_hdmi = 0;
+	for (auto port : regs::all<regs::DigitalPort, G>) {
+		auto ctl = regs::read<regs::pch::HDMI_CTL>(mmio, port);
+		if (regs::get<regs::pch::HDMI_CTL::PortDetected>(ctl))
+			hdmi_ports[num_hdmi++] = port;
+	}
 
-	ret->num_connectors = 1;
+	ret->num_connectors = has_lvds + num_hdmi;
 	ret->connectors = Connector<G>::allocate(ret->num_connectors);
 
-	ret->connectors[0].id = 0;
-	ret->connectors[0].type = LVDS;
-	ret->connectors[0].limits = ivb_limits_single_lvds;
-	ret->connectors[0].on_pch = true;
-	ret->connectors[0].crtc = Crtc<G>::create(&ret->connectors[0], 0, TRANSCODER_A, false);
+	uint32_t i = 0;
+	if (has_lvds) {
+		auto &con = ret->connectors[i];
+		con.id = i++;
+		con.type = LVDS;
+		con.limits = ivb_limits_single_lvds;
+		con.on_pch = true;
+		con.crtc = Crtc<G>::create(&con, 0, TRANSCODER_A, false);
+	}
+
+	for (size_t j = 0; j < num_hdmi; j++) {
+		auto &con = ret->connectors[i];
+		con.id = i++;
+		con.type = HDMI;
+		con.on_pch = true;
+		con.ddi_id = hdmi::ddi_id(hdmi_ports[j]);
+		con.encoder = hdmi::create_encoder(hdmi_ports[j]);
+		// TODO: allocate pipes on modeset. Until then, HDMI uses pipe B to leave LVDS on pipe A
+		// alone.
+		con.crtc = Crtc<G>::create(&con, 1, TRANSCODER_B, false);
+	}
 }
 
 template void init_gpu(GpuImpl<Generation::SandyBridge> *);
