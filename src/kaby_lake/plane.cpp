@@ -34,8 +34,8 @@ bool update_primary_surface(
 		return false;
 
 	regs::Mmio<regs::Generation::KabyLake> mmio{gpu->mmio_start};
-	mmio.write<PRI_SURF>(
-	    static_cast<regs::Pipe>(plane->pipe_id), PRI_SURF::BaseAddress{surface_address}
+	regs::write<PRI_SURF>(
+	    mmio, static_cast<regs::Pipe>(plane->pipe_id), PRI_SURF::BaseAddress{surface_address}
 	);
 
 	return true;
@@ -46,7 +46,7 @@ void page_flip(LilGpu *gpu, LilCrtc *crtc) {
 
 	regs::Mmio<regs::Generation::KabyLake> mmio{gpu->mmio_start};
 	auto pipe = static_cast<regs::Pipe>(crtc->pipe_id);
-	mmio.write(pipe, mmio.read<PRI_SURF>(pipe));
+	regs::write(mmio, pipe, regs::read<PRI_SURF>(mmio, pipe));
 }
 
 namespace {

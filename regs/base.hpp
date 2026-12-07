@@ -8,8 +8,9 @@
 //
 // Everything about a description is checked at compile time: bit ranges, value types, overlapping
 // fields, generations and addresses. Values of a register are held in Value<Reg, G>, which checks
-// that a field belongs to Reg, exists on generation G and may be read or written. Mmio<G>
-// (mmio.hpp) performs the actual accesses; nothing reads hardware implicitly.
+// that a field belongs to Reg, exists on generation G and may be read or written; regs::get<F>()
+// reads a field of one. The functions in mmio.hpp perform the actual accesses through an Mmio<G>;
+// nothing reads hardware implicitly.
 
 #include <array>
 #include <concepts>
@@ -625,6 +626,14 @@ constexpr FieldLayout layout_of(const F &field) {
 		return layout_of<F, Reg, G>();
 }
 
+// The value of field F of Reg at layout in the raw register value.
+template <typename F, typename Reg>
+constexpr typename F::value_type extract(uint32_t raw, FieldLayout layout) {
+	static_assert(access_of<F, Reg> != Access::WO, "the field is write-only");
+	raw &= layout.mask();
+	return from_raw<typename F::value_type>(layout.unshifted ? raw : raw >> layout.lo);
+}
+
 } // namespace detail
 
 // The value of register Reg as seen on generation G.
@@ -641,23 +650,11 @@ public:
 
 	constexpr uint32_t raw() const { return raw_; }
 
-	template <typename F>
-	    requires(FieldOf<F, Reg> && !FieldArray<F>)
-	constexpr typename F::value_type get() const {
-		return extract<F>(detail::layout_of<F, Reg, G>());
-	}
-
-	template <typename F>
-	    requires(FieldOf<F, Reg> && FieldArray<F>)
-	constexpr typename F::value_type get(typename F::index_type index) const {
-		return extract<F>(detail::layout_of<F, Reg, G>(index));
-	}
-
 	// Whether the field (and for field arrays, the instance) holds the value of `field`.
 	template <typename F>
 	    requires FieldOf<F, Reg>
 	constexpr bool holds(F field) const {
-		return extract<F>(detail::layout_of<F, Reg, G>(field)) == field.value;
+		return detail::extract<F, Reg>(raw_, detail::layout_of<F, Reg, G>(field)) == field.value;
 	}
 
 	template <typename... Fs>
@@ -683,13 +680,6 @@ public:
 
 private:
 	template <typename F>
-	constexpr typename F::value_type extract(FieldLayout layout) const {
-		static_assert(detail::access_of<F, Reg> != Access::WO, "the field is write-only");
-		uint32_t raw = raw_ & layout.mask();
-		return detail::from_raw<typename F::value_type>(layout.unshifted ? raw : raw >> layout.lo);
-	}
-
-	template <typename F>
 	constexpr void set_one(F field) {
 		FieldLayout layout = detail::layout_of<F, Reg, G>(field);
 		static_assert(detail::access_of<F, Reg> != Access::RO, "the field is read-only");
@@ -708,5 +698,20 @@ private:
 
 	uint32_t raw_ = 0;
 };
+
+// Field F of a register value: regs::get<PRI_TILEOFF::StartX>(value), and for field arrays,
+// regs::get<F>(value, index).
+
+template <typename F, typename Reg, Generation G>
+    requires(FieldOf<F, Reg> && !FieldArray<F>)
+constexpr typename F::value_type get(Value<Reg, G> value) {
+	return detail::extract<F, Reg>(value.raw(), detail::layout_of<F, Reg, G>());
+}
+
+template <typename F, typename Reg, Generation G>
+    requires(FieldOf<F, Reg> && FieldArray<F>)
+constexpr typename F::value_type get(Value<Reg, G> value, typename F::index_type index) {
+	return detail::extract<F, Reg>(value.raw(), detail::layout_of<F, Reg, G>(index));
+}
 
 } // namespace regs
