@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <limits.h>
 #include <optional>
 #include <utility>
@@ -46,9 +47,6 @@ static inline uint64_t mul_u32_u32(uint32_t a, uint32_t b) {
 
 #define DIV_ROUND_UP_ULL(ll, d) DIV_ROUND_DOWN_ULL((unsigned long long)(ll) + (d) - 1, (d))
 
-#define min(a, b) (a < b ? a : b)
-#define max(a, b) (a > b ? a : b)
-
 typedef struct {
 	uint32_t val;
 } uint_fixed_16_16_t;
@@ -72,13 +70,13 @@ static inline uint32_t fixed16_to_u32_round_up(uint_fixed_16_16_t fp) {
 static inline uint32_t fixed16_to_u32(uint_fixed_16_16_t fp) { return fp.val >> 16; }
 
 static inline uint_fixed_16_16_t min_fixed16(uint_fixed_16_16_t min1, uint_fixed_16_16_t min2) {
-	uint_fixed_16_16_t min = {.val = min(min1.val, min2.val)};
+	uint_fixed_16_16_t min = {.val = std::min(min1.val, min2.val)};
 
 	return min;
 }
 
 static inline uint_fixed_16_16_t max_fixed16(uint_fixed_16_16_t max1, uint_fixed_16_16_t max2) {
-	uint_fixed_16_16_t max = {.val = max(max1.val, max2.val)};
+	uint_fixed_16_16_t max = {.val = std::max(max1.val, max2.val)};
 
 	return max;
 }
