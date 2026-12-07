@@ -144,3 +144,7 @@ struct GpuImpl;
 // of generations that share an implementation.
 template <Generation G>
 struct GpuOps;
+
+// Likewise for Plane<G>.
+template <Generation G>
+struct PlaneOps;

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <lil/intel.h>
+#include <span>
 #include <stdint.h>
 
 #include "src/base.hpp"
@@ -14,6 +16,14 @@ struct GpuOps<G> : Gpu {
 
 	void enable_interrupts(uint32_t mask);
 	void handle_interrupts();
+};
+
+template <Generation G>
+    requires GenIn<G, regs::IVB>
+struct PlaneOps<G> : LilPlane {
+	static std::span<uint32_t> formats();
+
+	bool set_surface(GpuImpl<G> *gpu, GpuAddr address, GpuAddr line_stride);
 };
 
 namespace ivb {

@@ -1,12 +1,10 @@
-#include <array>
-#include <lil/fourcc.h>
 #include <lil/imports.h>
 #include <lil/intel.h>
 
 #include "src/gpu.hpp"
 #include "src/ivy_bridge/crtc.hpp"
 #include "src/ivy_bridge/ivb.hpp"
-#include "src/ivy_bridge/plane.hpp"
+#include "src/plane.hpp"
 
 #include "src/lvds.hpp"
 #include "src/pci.hpp"
@@ -33,15 +31,6 @@ PllLilLimits ivb_limits_single_lvds = {
     .p1 = {.min = 2, .max = 8},
     .p2 = {.dot_limit = 225000, .slow = 14, .fast = 14},
 };
-
-std::array<uint32_t, 1> supported_formats = {
-    FORMAT_XRGB8888,
-};
-
-uint32_t *get_formats(struct LilGpu *gpu, size_t *num) {
-	*num = supported_formats.size();
-	return supported_formats.data();
-}
 
 namespace ivb {
 
@@ -80,13 +69,7 @@ void init_gpu(GpuImpl<G> *ret) {
 	ret->connectors[0].crtc = reinterpret_cast<LilCrtc *>(lil_malloc(sizeof(LilCrtc)));
 	ret->connectors[0].crtc->connector = &ret->connectors[0];
 	ret->connectors[0].crtc->num_planes = 1;
-	ret->connectors[0].crtc->planes = reinterpret_cast<LilPlane *>(lil_malloc(sizeof(LilPlane)));
-	for (size_t i = 0; i < ret->connectors[0].crtc->num_planes; i++) {
-		ret->connectors[0].crtc->planes[i].enabled = 0;
-		ret->connectors[0].crtc->planes[i].pipe_id = 0;
-		ret->connectors[0].crtc->planes[i].update_surface = plane::update_primary_surface;
-		ret->connectors[0].crtc->planes[i].get_formats = get_formats;
-	}
+	ret->connectors[0].crtc->planes = Plane<G>::allocate(1, 0, false);
 	ret->connectors[0].crtc->pipe_id = 0;
 	ret->connectors[0].crtc->commit_modeset = crtc::commit_modeset;
 	ret->connectors[0].crtc->shutdown = crtc::shutdown;

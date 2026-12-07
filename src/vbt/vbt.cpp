@@ -8,8 +8,9 @@
 #include "src/kaby_lake/dp.hpp"
 #include "src/kaby_lake/encoder.hpp"
 #include "src/kaby_lake/hdmi.hpp"
-#include "src/kaby_lake/plane.hpp"
+#include "src/kaby_lake/kbl.hpp"
 #include "src/pci.hpp"
+#include "src/plane.hpp"
 #include "src/vbt/opregion.hpp"
 #include "src/vbt/vbt.hpp"
 
@@ -198,13 +199,7 @@ void setup_children(LilGpu *lil_gpu) {
 		con->crtc->shutdown = kbl::dp::crtc_shutdown;
 
 		con->crtc->num_planes = 1;
-		con->crtc->planes = reinterpret_cast<LilPlane *>(lil_malloc(sizeof(LilPlane)));
-		for (size_t i = 0; i < con->crtc->num_planes; i++) {
-			con->crtc->planes[i].enabled = 0;
-			con->crtc->planes[i].pipe_id = con->crtc->pipe_id;
-			con->crtc->planes[i].update_surface = kbl::plane::update_primary_surface;
-			con->crtc->planes[i].get_formats = kbl::plane::get_formats;
-		}
+		con->crtc->planes = Plane<Generation::KabyLake>::allocate(1, con->crtc->pipe_id, false);
 
 		kbl::encoder::edp_init(gpu, con->encoder);
 
@@ -248,13 +243,8 @@ void setup_children(LilGpu *lil_gpu) {
 				con->crtc->shutdown = kbl::dp::crtc_shutdown;
 
 				con->crtc->num_planes = 1;
-				con->crtc->planes = reinterpret_cast<LilPlane *>(lil_malloc(sizeof(LilPlane)));
-				for (size_t i = 0; i < con->crtc->num_planes; i++) {
-					con->crtc->planes[i].enabled = true;
-					con->crtc->planes[i].pipe_id = con->crtc->pipe_id;
-					con->crtc->planes[i].update_surface = kbl::plane::update_primary_surface;
-					con->crtc->planes[i].get_formats = kbl::plane::get_formats;
-				}
+				con->crtc->planes =
+				    Plane<Generation::KabyLake>::allocate(1, con->crtc->pipe_id, true);
 
 				kbl::encoder::dp_init(gpu, con->encoder, dev);
 
@@ -284,13 +274,8 @@ void setup_children(LilGpu *lil_gpu) {
 				con->crtc->shutdown = kbl::hdmi::shutdown;
 
 				con->crtc->num_planes = 1;
-				con->crtc->planes = reinterpret_cast<LilPlane *>(lil_malloc(sizeof(LilPlane)));
-				for (size_t i = 0; i < con->crtc->num_planes; i++) {
-					con->crtc->planes[i].enabled = true;
-					con->crtc->planes[i].pipe_id = con->crtc->pipe_id;
-					con->crtc->planes[i].update_surface = kbl::plane::update_primary_surface;
-					con->crtc->planes[i].get_formats = kbl::plane::get_formats;
-				}
+				con->crtc->planes =
+				    Plane<Generation::KabyLake>::allocate(1, con->crtc->pipe_id, true);
 
 				kbl::encoder::hdmi_init(gpu, con->encoder, dev);
 
@@ -321,13 +306,8 @@ void setup_children(LilGpu *lil_gpu) {
 				con->crtc->shutdown = kbl::hdmi::shutdown;
 
 				con->crtc->num_planes = 1;
-				con->crtc->planes = reinterpret_cast<LilPlane *>(lil_malloc(sizeof(LilPlane)));
-				for (size_t i = 0; i < con->crtc->num_planes; i++) {
-					con->crtc->planes[i].enabled = true;
-					con->crtc->planes[i].pipe_id = con->crtc->pipe_id;
-					con->crtc->planes[i].update_surface = kbl::plane::update_primary_surface;
-					con->crtc->planes[i].get_formats = kbl::plane::get_formats;
-				}
+				con->crtc->planes =
+				    Plane<Generation::KabyLake>::allocate(1, con->crtc->pipe_id, true);
 
 				kbl::encoder::hdmi_init(gpu, con->encoder, dev);
 
