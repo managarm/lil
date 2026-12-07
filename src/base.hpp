@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <utility>
 
+#include "regs/base.hpp"
 #include "src/pch.hpp"
 
 struct Base {
@@ -65,24 +66,37 @@ template <typename T>
 concept PciAccessType =
     std::same_as<T, uint8_t> || std::same_as<T, uint16_t> || std::same_as<T, uint32_t>;
 
-enum LilGpuGen {
-	GEN_IVB = 7,
-	GEN_SKL = 9,
-};
-
-enum LilGpuSubGen {
-	SUBGEN_NONE,
-	SUBGEN_GEMINI_LAKE, // Gen9LP
-	SUBGEN_KABY_LAKE,   // Gen9p5
-	SUBGEN_COFFEE_LAKE,
-};
-
 enum LilGpuVariant {
 	H,
 	ULT,
 	ULX,
 };
 
+using regs::Generation;
+
+// Constrains code to the generations in S: template <Generation G> requires GenIn<G, regs::KBL>
+template <Generation G, regs::Gens S>
+concept GenIn = S.has(G);
+
+constexpr const char *generation_name(Generation g) {
+	switch (g) {
+		case Generation::SandyBridge:
+			return "Sandy Bridge";
+		case Generation::IvyBridge:
+			return "Ivy Bridge";
+		case Generation::Skylake:
+			return "Skylake";
+		case Generation::GeminiLake:
+			return "Gemini Lake";
+		case Generation::KabyLake:
+			return "Kaby Lake";
+		case Generation::CoffeeLake:
+			return "Coffee Lake";
+	}
+	return "unknown";
+}
+
+// State common to every generation; GpuImpl<G> (src/gpu.hpp) is the type that is allocated.
 struct Gpu : LilGpu, public Base {
 	Gpu(void *dev, uint16_t pch_dev) : pch_dev{pch_dev} { this->dev = dev; }
 
@@ -108,11 +122,14 @@ struct Gpu : LilGpu, public Base {
 		}
 	}
 
+	virtual Generation generation() const = 0;
+
+	// Whether this GPU is of one of the generations in gens: gpu->is(regs::KBL | regs::CFL)
+	bool is(regs::Gens gens) const { return gens.has(generation()); }
+
 	uint16_t pch_dev;
 	const struct vbt_header *vbt_header;
 
-	LilGpuGen gen;
-	LilGpuSubGen subgen;
 	LilGpuVariant variant;
 	LilPchGen pch_gen;
 
@@ -126,3 +143,23 @@ struct Gpu : LilGpu, public Base {
 	uint32_t boot_cdclk_freq;
 	uint32_t cdclk_freq;
 };
+
+template <Generation G>
+struct GpuImpl;
+
+// Holds the members of GpuImpl<G> that differ between generations. It is specialised for each set
+// of generations that share an implementation.
+template <Generation G>
+struct GpuOps;
+
+// Likewise for Plane<G>.
+template <Generation G>
+struct PlaneOps;
+
+// Likewise for Crtc<G>.
+template <Generation G>
+struct CrtcOps;
+
+// Likewise for Connector<G>.
+template <Generation G>
+struct ConnectorOps;

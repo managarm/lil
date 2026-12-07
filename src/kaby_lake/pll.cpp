@@ -11,7 +11,7 @@ namespace kbl::pll {
 
 // TODO(CLEAN;BIT): this function needs to be cleaned up
 // 					specifically, we should be using enums or defines for this bit setting/clearing
-LilError disable(LilGpu *gpu, LilConnector *con) {
+LilError disable(Gpu *gpu, LilConnector *con) {
 	uint8_t shift = 0;
 	uint32_t mask = 0;
 
@@ -51,7 +51,7 @@ LilError disable(LilGpu *gpu, LilConnector *con) {
 	return LilError::LIL_SUCCESS;
 }
 
-void dpll_clock_set(LilGpu *gpu, LilCrtc *crtc) {
+void dpll_clock_set(Gpu *gpu, LilCrtc *crtc) {
 	uint32_t clock_select = 0;
 	uint32_t clock_ungate = 0;
 
@@ -173,7 +173,7 @@ void dpll_clock_set(LilGpu *gpu, LilCrtc *crtc) {
 
 namespace {
 
-bool dpll_is_locked(LilGpu *gpu, enum LilPllId pll_id) {
+bool dpll_is_locked(Gpu *gpu, enum LilPllId pll_id) {
 	uint32_t mask = 0;
 
 	switch (pll_id) {
@@ -198,7 +198,7 @@ bool dpll_is_locked(LilGpu *gpu, enum LilPllId pll_id) {
 
 } // namespace
 
-void dpll_ctrl_enable(LilGpu *gpu, LilCrtc *crtc, uint32_t link_rate) {
+void dpll_ctrl_enable(Gpu *gpu, LilCrtc *crtc, uint32_t link_rate) {
 	uint32_t dpll_link_rate = 0;
 
 	switch (link_rate) {

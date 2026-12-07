@@ -1,16 +1,17 @@
 #include <lil/intel.h>
 
+#include "src/base.hpp"
 #include "src/kaby_lake/pipe.hpp"
 #include "src/regs.hpp"
 
 namespace kbl::pipe {
 
-void src_size_set(LilGpu *gpu, LilCrtc *crtc) {
+void src_size_set(Gpu *gpu, LilCrtc *crtc) {
 	REG(PIPE_SRCSZ(crtc->pipe_id)) =
 	    (crtc->current_mode.vactive - 1) | ((crtc->current_mode.hactive - 1) << 16);
 }
 
-void dithering_enable(LilGpu *gpu, LilCrtc *crtc, uint8_t bpp) {
+void dithering_enable(Gpu *gpu, LilCrtc *crtc, uint8_t bpp) {
 	uint32_t dithering_bpc = 0;
 
 	switch (bpp) {
@@ -40,7 +41,7 @@ void dithering_enable(LilGpu *gpu, LilCrtc *crtc, uint8_t bpp) {
 		REG(PIPE_MISC(crtc->pipe_id)) |= PIPE_MISC_DITHERING_ENABLE;
 }
 
-void scaler_disable(LilGpu *gpu, LilCrtc *crtc) {
+void scaler_disable(Gpu *gpu, LilCrtc *crtc) {
 	REG(PS_WIN_POS_1(crtc->pipe_id)) = 0;
 	REG(PS_CTRL_1(crtc->pipe_id)) = 0;
 	REG(PS_WIN_SZ_1(crtc->pipe_id)) = 0;

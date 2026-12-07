@@ -22,26 +22,22 @@ uint16_t GEMINI_LAKE_ULX_IDS[3] = {0x3184, 0x3185, 0};
 
 struct variant_desc {
 	uint16_t *id_list;
-	enum LilGpuGen gen;
-	enum LilGpuSubGen subgen;
 	enum LilGpuVariant variant;
 } variants[] = {
-    {SKYLAKE_IDS, GEN_SKL, SUBGEN_NONE, H},
-    {SKYLAKE_ULT_IDS, GEN_SKL, SUBGEN_NONE, ULT},
-    {SKYLAKE_ULX_IDS, GEN_SKL, SUBGEN_NONE, ULX},
-    {KABY_LAKE_IDS, GEN_SKL, SUBGEN_KABY_LAKE, H},
-    {KABY_LAKE_ULT_IDS, GEN_SKL, SUBGEN_KABY_LAKE, ULT},
-    {KABY_LAKE_ULX_IDS, GEN_SKL, SUBGEN_KABY_LAKE, ULX},
-    {GEMINI_LAKE_ULX_IDS, GEN_SKL, SUBGEN_GEMINI_LAKE, ULX},
+    {SKYLAKE_IDS, H},
+    {SKYLAKE_ULT_IDS, ULT},
+    {SKYLAKE_ULX_IDS, ULX},
+    {KABY_LAKE_IDS, H},
+    {KABY_LAKE_ULT_IDS, ULT},
+    {KABY_LAKE_ULX_IDS, ULX},
+    {GEMINI_LAKE_ULX_IDS, ULX},
 };
 
 } // namespace
 
 namespace kbl::pci {
 
-void detect(LilGpu *lil_gpu) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
-
+void detect(Gpu *gpu) {
 	uint16_t dev_id = gpu->pci_read<uint16_t>(2);
 
 	for (size_t i = 0; i < (sizeof(variants) / sizeof(*variants)); i++) {
@@ -49,8 +45,6 @@ void detect(LilGpu *lil_gpu) {
 
 		for (size_t j = 0; desc->id_list[j]; j++) {
 			if (desc->id_list[j] == dev_id) {
-				gpu->gen = desc->gen;
-				gpu->subgen = desc->subgen;
 				gpu->variant = desc->variant;
 			}
 		}

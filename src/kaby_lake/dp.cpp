@@ -2,6 +2,7 @@
 #include <lil/intel.h>
 
 #include "src/base.hpp"
+#include "src/crtc.hpp"
 #include "src/dpcd.hpp"
 #include "src/helpers.hpp"
 #include "src/kaby_lake/cdclk.hpp"
@@ -10,16 +11,16 @@
 #include "src/kaby_lake/dp-aux.hpp"
 #include "src/kaby_lake/edp.hpp"
 #include "src/kaby_lake/hpd.hpp"
+#include "src/kaby_lake/kbl.hpp"
 #include "src/kaby_lake/link-training.hpp"
 #include "src/kaby_lake/pipe.hpp"
-#include "src/kaby_lake/plane.hpp"
 #include "src/kaby_lake/pll.hpp"
 #include "src/kaby_lake/transcoder.hpp"
 #include "src/regs.hpp"
 
 namespace {
 
-bool ddi_in_use_by_hdport(LilGpu *gpu, enum LilDdiId ddi_id) {
+bool ddi_in_use_by_hdport(Gpu *gpu, enum LilDdiId ddi_id) {
 	uint32_t val = REG(HDPORT_STATE);
 
 	if ((val & HDPORT_STATE_ENABLED) == 0) {
@@ -46,7 +47,7 @@ bool ddi_in_use_by_hdport(LilGpu *gpu, enum LilDdiId ddi_id) {
 	return (val & mask);
 }
 
-bool hdmi_id_present_on_ddc(LilGpu *gpu, LilCrtc *crtc) {
+bool hdmi_id_present_on_ddc(Gpu *gpu, LilCrtc *crtc) {
 	if (!crtc->connector->encoder->dp.aux_ch)
 		return false;
 
@@ -61,7 +62,7 @@ bool hdmi_id_present_on_ddc(LilGpu *gpu, LilCrtc *crtc) {
 	return (val & 0xF8) == 0xA8;
 }
 
-bool unknown_init(LilGpu *gpu, LilCrtc *crtc) {
+bool unknown_init(Gpu *gpu, LilCrtc *crtc) {
 	LilEncoder *enc = crtc->connector->encoder;
 
 	uint8_t data = 0;
@@ -81,7 +82,7 @@ bool unknown_init(LilGpu *gpu, LilCrtc *crtc) {
 	return false;
 }
 
-uint8_t dp_link_rate_for_crtc(LilGpu *gpu, struct LilCrtc *crtc) {
+uint8_t dp_link_rate_for_crtc(Gpu *gpu, struct LilCrtc *crtc) {
 	uint8_t last_valid_index = 0;
 	uint32_t link_rate = 0;
 	uint32_t max_link_rate = 0;
@@ -106,14 +107,13 @@ uint8_t dp_link_rate_for_crtc(LilGpu *gpu, struct LilCrtc *crtc) {
 	return last_valid_index;
 }
 
-void enable_vblank(LilGpu *gpu, LilCrtc *crtc) { REG(IMR(crtc->pipe_id)) &= ~1; }
+void enable_vblank(Gpu *gpu, LilCrtc *crtc) { REG(IMR(crtc->pipe_id)) &= ~1; }
 
 } // namespace
 
 namespace kbl::dp {
 
-bool pre_enable(LilGpu *lil_gpu, LilConnector *con) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
+bool pre_enable(Gpu *gpu, LilConnector *con) {
 	LilEncoder *enc = con->encoder;
 
 	if ((gpu->variant == ULT || gpu->variant == ULX)
@@ -130,7 +130,7 @@ bool pre_enable(LilGpu *lil_gpu, LilConnector *con) {
 		kbl::hpd::enable(gpu, con->crtc);
 
 		// Gemini Lake and Broxton do not have SFUSE_STRAP.
-		if (gpu->subgen != SUBGEN_GEMINI_LAKE) {
+		if (!gpu->is(regs::GLK)) {
 			uint32_t sfuse_strap_mask = 0;
 			switch (con->ddi_id) {
 				case DDI_B: {
@@ -197,7 +197,7 @@ bool pre_enable(LilGpu *lil_gpu, LilConnector *con) {
 	return true;
 }
 
-bool is_connected(struct LilGpu *gpu, struct LilConnector *connector) {
+bool is_connected(Gpu *gpu, struct LilConnector *connector) {
 	// TODO(): not reliable, only valid on chip startup, also wrong on some generations for some
 	// reason
 	if (connector->ddi_id == DDI_A) {
@@ -234,8 +234,7 @@ bool is_connected(struct LilGpu *gpu, struct LilConnector *connector) {
 	return REG(SDEISR) & sde_isr_mask;
 }
 
-LilConnectorInfo get_connector_info(LilGpu *lil_gpu, struct LilConnector *connector) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
+LilConnectorInfo get_connector_info(Gpu *gpu, struct LilConnector *connector) {
 	LilConnectorInfo ret = {};
 	LilModeInfo *info = (LilModeInfo *)lil_malloc(sizeof(LilModeInfo) * 4);
 
@@ -269,9 +268,9 @@ LilConnectorInfo get_connector_info(LilGpu *lil_gpu, struct LilConnector *connec
 	return ret;
 }
 
-void commit_modeset(LilGpu *lil_gpu, struct LilCrtc *crtc) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
-
+template <Generation G>
+    requires GenIn<G, regs::KBL>
+void commit_modeset(GpuImpl<G> *gpu, Crtc<G> *crtc) {
 	LilConnector *con = crtc->connector;
 	LilEncoder *enc = con->encoder;
 
@@ -428,7 +427,7 @@ void commit_modeset(LilGpu *lil_gpu, struct LilCrtc *crtc) {
 		if (enc->edp.edp_iboost) {
 			balance_leg = enc->edp.edp_balance_leg_val;
 		} else if (enc->edp.edp_vswing_preemph == 1) {
-			if (gpu->variant == ULX && gpu->subgen == SUBGEN_KABY_LAKE) {
+			if (gpu->variant == ULX && gpu->is(regs::KBL)) {
 				balance_leg = 3;
 			} else {
 				balance_leg = 1;
@@ -470,7 +469,7 @@ void commit_modeset(LilGpu *lil_gpu, struct LilCrtc *crtc) {
 	REG(WM_LINETIME(crtc->pipe_id)) =
 	    (REG(WM_LINETIME(crtc->pipe_id)) & 0xFFFFFE00) | (linetime & 0x1ff);
 	kbl::pipe::src_size_set(gpu, crtc);
-	kbl::plane::size_set(gpu, crtc);
+	crtc->primary().set_size(gpu, crtc->current_mode);
 
 	enable_vblank(gpu, crtc);
 	kbl::transcoder::timings_configure(gpu, crtc);
@@ -482,7 +481,7 @@ void commit_modeset(LilGpu *lil_gpu, struct LilCrtc *crtc) {
 	kbl::transcoder::ddi_setup(gpu, crtc, max_lanes);
 	kbl::transcoder::enable(gpu, crtc);
 	if (crtc->planes[0].enabled)
-		kbl::plane::enable(gpu, crtc, true);
+		crtc->primary().enable(gpu, crtc->current_mode, true);
 
 	if (con->type == EDP) {
 		if (enc->edp.t8 > enc->edp.pwm_on_to_backlight_enable) {
@@ -509,11 +508,13 @@ void commit_modeset(LilGpu *lil_gpu, struct LilCrtc *crtc) {
 	}
 }
 
-void crtc_shutdown(LilGpu *gpu, LilCrtc *crtc) {
+template <Generation G>
+    requires GenIn<G, regs::KBL>
+void crtc_shutdown(GpuImpl<G> *gpu, Crtc<G> *crtc) {
 	switch (crtc->connector->type) {
 		case DISPLAYPORT:
 		case EDP: {
-			kbl::plane::disable(gpu, crtc);
+			crtc->primary().disable(gpu);
 			kbl::transcoder::disable(gpu, crtc->transcoder);
 			kbl::transcoder::ddi_disable(gpu, crtc->transcoder);
 			kbl::pipe::scaler_disable(gpu, crtc);
@@ -539,5 +540,8 @@ void crtc_shutdown(LilGpu *gpu, LilCrtc *crtc) {
 		}
 	}
 }
+
+template void commit_modeset(GpuImpl<Generation::KabyLake> *, Crtc<Generation::KabyLake> *);
+template void crtc_shutdown(GpuImpl<Generation::KabyLake> *, Crtc<Generation::KabyLake> *);
 
 } // namespace kbl::dp

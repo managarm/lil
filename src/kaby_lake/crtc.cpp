@@ -2,9 +2,13 @@
 #include <lil/intel.h>
 
 #include "src/base.hpp"
+#include "src/crtc.hpp"
+#include "src/kaby_lake/dp.hpp"
+#include "src/kaby_lake/hdmi.hpp"
+#include "src/kaby_lake/kbl.hpp"
 #include "src/regs.hpp"
 
-static bool pll_available(LilGpu *gpu, uint32_t reg) {
+static bool pll_available(Gpu *gpu, uint32_t reg) {
 	uint32_t hdport_state = REG(HDPORT_STATE);
 	bool hdport_in_use = false;
 
@@ -50,10 +54,8 @@ static bool pll_available(LilGpu *gpu, uint32_t reg) {
 
 namespace kbl::crtc {
 
-void pll_find(LilGpu *lil_gpu, LilCrtc *crtc) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
-
-	if (gpu->subgen == SUBGEN_GEMINI_LAKE && crtc->connector->type != EDP) {
+void pll_find(Gpu *gpu, LilCrtc *crtc) {
+	if (gpu->is(regs::GLK) && crtc->connector->type != EDP) {
 		// Gemini Lake has a fixed mapping from pipe to PLL
 		switch (crtc->transcoder) {
 			case TRANSCODER_A: {
@@ -99,3 +101,43 @@ void pll_find(LilGpu *lil_gpu, LilCrtc *crtc) {
 }
 
 } // namespace kbl::crtc
+
+// The sequences depend on the connector the CRTC drives.
+
+template <Generation G>
+    requires GenIn<G, regs::KBL>
+void CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
+	auto crtc = static_cast<Crtc<G> *>(this);
+
+	switch (crtc->connector->type) {
+		case EDP:
+		case DISPLAYPORT:
+			kbl::dp::commit_modeset(gpu, crtc);
+			break;
+		case HDMI:
+			kbl::hdmi::commit_modeset(gpu, crtc);
+			break;
+		default:
+			lil_panic("modeset: connector type unhandled");
+	}
+}
+
+template <Generation G>
+    requires GenIn<G, regs::KBL>
+void CrtcOps<G>::disable(GpuImpl<G> *gpu) {
+	auto crtc = static_cast<Crtc<G> *>(this);
+
+	switch (crtc->connector->type) {
+		case EDP:
+		case DISPLAYPORT:
+			kbl::dp::crtc_shutdown(gpu, crtc);
+			break;
+		case HDMI:
+			kbl::hdmi::shutdown(gpu, crtc);
+			break;
+		default:
+			lil_panic("disable: connector type unhandled");
+	}
+}
+
+template struct CrtcOps<Generation::KabyLake>;

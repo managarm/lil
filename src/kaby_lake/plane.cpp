@@ -3,10 +3,10 @@
 #include <lil/fourcc.h>
 #include <lil/imports.h>
 
-#include "src/base.hpp"
 #include "src/helpers.hpp"
-#include "src/kaby_lake/plane.hpp"
+#include "src/kaby_lake/kbl.hpp"
 #include "src/kaby_lake/watermarks.hpp"
+#include "src/plane.hpp"
 #include "src/regs.hpp"
 
 #include "regs/cpu_display.hpp"
@@ -14,42 +14,10 @@
 
 namespace {
 
-void wait_for_vblank(LilGpu *gpu, LilPlane *plane) {
-	REG(IIR(plane->pipe_id)) |= 1;
-
-	if (!wait_for_bit_set(REG_PTR(IIR(plane->pipe_id)), 1, 500000, 1000))
-		lil_log(WARNING, "timeout on wait_for_vblank\n");
-}
-
-} // namespace
-
-namespace kbl::plane {
-
-bool update_primary_surface(
-    struct LilGpu *gpu, struct LilPlane *plane, GpuAddr surface_address, GpuAddr line_stride
-) {
-	using namespace regs::cpu;
-
-	if (surface_address & 0xFFF)
-		return false;
-
-	regs::Mmio<regs::Generation::KabyLake> mmio{gpu->mmio_start};
-	mmio.write<PRI_SURF>(
-	    static_cast<regs::Pipe>(plane->pipe_id), PRI_SURF::BaseAddress{surface_address}
-	);
-
-	return true;
-}
-
-void page_flip(LilGpu *gpu, LilCrtc *crtc) {
-	using namespace regs::cpu;
-
-	regs::Mmio<regs::Generation::KabyLake> mmio{gpu->mmio_start};
-	auto pipe = static_cast<regs::Pipe>(crtc->pipe_id);
-	mmio.write(pipe, mmio.read<PRI_SURF>(pipe));
-}
-
-namespace {
+std::array<uint32_t, 2> supported_formats = {
+    FORMAT_XBGR8888,
+    FORMAT_XRGB8888,
+};
 
 uint32_t linetime_us(uint32_t pixel_clock, uint32_t htotal) {
 	return div_u32_ceil(htotal * 1000, pixel_clock);
@@ -57,11 +25,51 @@ uint32_t linetime_us(uint32_t pixel_clock, uint32_t htotal) {
 
 } // namespace
 
-void enable(LilGpu *lil_gpu, LilCrtc *crtc, bool vblank_wait) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
+template <Generation G>
+    requires GenIn<G, regs::KBL>
+std::span<uint32_t> PlaneOps<G>::formats() {
+	return supported_formats;
+}
 
-	uint32_t htotal = crtc->current_mode.htotal;
-	uint32_t pixel_clock = crtc->current_mode.clock;
+template <Generation G>
+    requires GenIn<G, regs::KBL>
+bool PlaneOps<G>::set_surface(GpuImpl<G> *gpu, GpuAddr address, GpuAddr line_stride) {
+	using namespace regs::cpu;
+
+	if (address & 0xFFF)
+		return false;
+
+	regs::write<PRI_SURF>(
+	    gpu->mmio(), static_cast<regs::Pipe>(pipe_id), PRI_SURF::BaseAddress{address}
+	);
+
+	return true;
+}
+
+template <Generation G>
+    requires GenIn<G, regs::KBL>
+void PlaneOps<G>::page_flip(GpuImpl<G> *gpu) {
+	using namespace regs::cpu;
+
+	auto mmio = gpu->mmio();
+	auto pipe = static_cast<regs::Pipe>(pipe_id);
+	regs::write(mmio, pipe, regs::read<PRI_SURF>(mmio, pipe));
+}
+
+template <Generation G>
+    requires GenIn<G, regs::KBL>
+void PlaneOps<G>::wait_for_vblank(GpuImpl<G> *gpu) {
+	REG(IIR(pipe_id)) |= 1;
+
+	if (!wait_for_bit_set(REG_PTR(IIR(pipe_id)), 1, 500000, 1000))
+		lil_log(WARNING, "timeout on wait_for_vblank\n");
+}
+
+template <Generation G>
+    requires GenIn<G, regs::KBL>
+void PlaneOps<G>::enable(GpuImpl<G> *gpu, const LilModeInfo &mode, bool vblank_wait) {
+	uint32_t htotal = mode.htotal;
+	uint32_t pixel_clock = mode.clock;
 
 	uint8_t wm[8];
 	wm[0] = (gpu->mem_latency_first_set >> 0) & 0xFF;
@@ -99,20 +107,17 @@ void enable(LilGpu *lil_gpu, LilCrtc *crtc, bool vblank_wait) {
 
 	lil_log(VERBOSE, "linetime: %u us\n", linetime_us(pixel_clock, htotal));
 	for (size_t level = 0; level < valid_levels; level++) {
-		auto [blocks, lines] = kbl::watermarks::calculate(
-		                           pixel_clock, crtc->current_mode.hactive, htotal, wm[level], level
-		)
-		                           .value();
+		auto [blocks, lines] =
+		    kbl::watermarks::calculate(pixel_clock, mode.hactive, htotal, wm[level], level).value();
 
 		if (wm[level]) {
-			REG(PLANE_WM(crtc->pipe_id, level)) =
-			    (1 << 31) | (blocks & 0x3FF) | ((lines & 0x1F) << 14);
+			REG(PLANE_WM(pipe_id, level)) = (1 << 31) | (blocks & 0x3FF) | ((lines & 0x1F) << 14);
 
 			lil_log(
 			    VERBOSE,
 			    "[%ux%u] level %zu: %zu blocks %zu lines (level %u)\n",
-			    crtc->current_mode.hactive,
-			    crtc->current_mode.vactive,
+			    mode.hactive,
+			    mode.vactive,
 			    level,
 			    blocks,
 			    lines,
@@ -121,55 +126,47 @@ void enable(LilGpu *lil_gpu, LilCrtc *crtc, bool vblank_wait) {
 		}
 	}
 
-	uint32_t pixel_format = PLANE_CTL_SOURCE_PIXEL_FORMAT_RGB_8_8_8_8 | PLANE_CTL_COLOR_ORDER_BGRX;
+	uint32_t plane_format = PLANE_CTL_SOURCE_PIXEL_FORMAT_RGB_8_8_8_8 | PLANE_CTL_COLOR_ORDER_BGRX;
 
-	switch (crtc->planes[0].pixel_format) {
+	switch (pixel_format) {
 		case FORMAT_XBGR8888:
-			pixel_format = PLANE_CTL_SOURCE_PIXEL_FORMAT_RGB_8_8_8_8 | PLANE_CTL_COLOR_ORDER_RGBX;
+			plane_format = PLANE_CTL_SOURCE_PIXEL_FORMAT_RGB_8_8_8_8 | PLANE_CTL_COLOR_ORDER_RGBX;
 			break;
 		case FORMAT_XRGB8888:
-			pixel_format = PLANE_CTL_SOURCE_PIXEL_FORMAT_RGB_8_8_8_8 | PLANE_CTL_COLOR_ORDER_BGRX;
+			plane_format = PLANE_CTL_SOURCE_PIXEL_FORMAT_RGB_8_8_8_8 | PLANE_CTL_COLOR_ORDER_BGRX;
 			break;
 		default:
 			lil_log(WARNING, "invalid/unsupported pixel format for plane; falling back to BGRX");
 			break;
 	}
 
-	REG(PLANE_CTL(crtc->pipe_id)) |=
-	    PLANE_CTL_ENABLE | PLANE_CTL_INTERNAL_GAMMA_DISABLE | pixel_format;
+	REG(PLANE_CTL(pipe_id)) |= PLANE_CTL_ENABLE | PLANE_CTL_INTERNAL_GAMMA_DISABLE | plane_format;
 
-	page_flip(gpu, crtc);
+	page_flip(gpu);
 
 	if (vblank_wait)
-		wait_for_vblank(gpu, &crtc->planes[0]);
+		wait_for_vblank(gpu);
 }
 
-void disable(LilGpu *gpu, LilCrtc *crtc) {
-	REG(PLANE_CTL(crtc->pipe_id)) &= ~PLANE_CTL_ENABLE;
+template <Generation G>
+    requires GenIn<G, regs::KBL>
+void PlaneOps<G>::disable(GpuImpl<G> *gpu) {
+	REG(PLANE_CTL(pipe_id)) &= ~PLANE_CTL_ENABLE;
 
-	page_flip(gpu, crtc);
-	wait_for_vblank(gpu, &crtc->planes[0]);
+	page_flip(gpu);
+	wait_for_vblank(gpu);
 
 	for (size_t i = 0; i < 8; i++) {
-		REG(PLANE_WM_1(crtc->pipe_id) + (4 * i)) = 0;
+		REG(PLANE_WM_1(pipe_id) + (4 * i)) = 0;
 	}
 
-	REG(WM_LINETIME(crtc->pipe_id)) = 0;
+	REG(WM_LINETIME(pipe_id)) = 0;
 }
 
-void size_set(LilGpu *gpu, LilCrtc *crtc) {
-	REG(PLANE_SIZE(crtc->pipe_id)) =
-	    (crtc->current_mode.hactive - 1) | ((crtc->current_mode.vactive - 1) << 16);
+template <Generation G>
+    requires GenIn<G, regs::KBL>
+void PlaneOps<G>::set_size(GpuImpl<G> *gpu, const LilModeInfo &mode) {
+	REG(PLANE_SIZE(pipe_id)) = (mode.hactive - 1) | ((mode.vactive - 1) << 16);
 }
 
-std::array<uint32_t, 2> supported_formats = {
-    FORMAT_XBGR8888,
-    FORMAT_XRGB8888,
-};
-
-uint32_t *get_formats(struct LilGpu *gpu, size_t *num) {
-	*num = supported_formats.size();
-	return supported_formats.data();
-}
-
-} // namespace kbl::plane
+template struct PlaneOps<Generation::KabyLake>;

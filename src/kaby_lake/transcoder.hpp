@@ -2,6 +2,8 @@
 
 #include <lil/intel.h>
 
+struct Gpu;
+
 namespace kbl::transcoder {
 
 /**
@@ -11,19 +13,19 @@ namespace kbl::transcoder {
  */
 uint32_t base(LilTranscoder id);
 
-void enable(LilGpu *gpu, LilCrtc *crtc);
-void disable(LilGpu *gpu, LilTranscoder transcoder);
-void ddi_disable(LilGpu *gpu, LilTranscoder transcoder);
-void clock_disable(LilGpu *gpu, LilCrtc *crtc);
-void clock_disable_by_id(LilGpu *gpu, LilTranscoder transcoder);
-void configure_clock(LilGpu *gpu, LilCrtc *crtc);
-void timings_configure(LilGpu *gpu, LilCrtc *crtc);
-void bpp_set(LilGpu *gpu, LilCrtc *crtc, uint8_t bpp);
-void set_dp_msa_misc(LilGpu *gpu, LilCrtc *crtc, uint8_t bpp);
-void ddi_polarity_setup(LilGpu *gpu, LilCrtc *crtc);
-void ddi_setup(LilGpu *gpu, LilCrtc *crtc, uint32_t lanes);
+void enable(Gpu *gpu, LilCrtc *crtc);
+void disable(Gpu *gpu, LilTranscoder transcoder);
+void ddi_disable(Gpu *gpu, LilTranscoder transcoder);
+void clock_disable(Gpu *gpu, LilCrtc *crtc);
+void clock_disable_by_id(Gpu *gpu, LilTranscoder transcoder);
+void configure_clock(Gpu *gpu, LilCrtc *crtc);
+void timings_configure(Gpu *gpu, LilCrtc *crtc);
+void bpp_set(Gpu *gpu, LilCrtc *crtc, uint8_t bpp);
+void set_dp_msa_misc(Gpu *gpu, LilCrtc *crtc, uint8_t bpp);
+void ddi_polarity_setup(Gpu *gpu, LilCrtc *crtc);
+void ddi_setup(Gpu *gpu, LilCrtc *crtc, uint32_t lanes);
 void configure_m_n(
-    LilGpu *gpu,
+    Gpu *gpu,
     LilCrtc *crtc,
     uint32_t pixel_clock,
     uint32_t link_rate,

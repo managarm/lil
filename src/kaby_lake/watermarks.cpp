@@ -55,7 +55,7 @@ calculate(size_t pixel_clock_khz, size_t width, size_t htotal, uint8_t wm, size_
 	uint32_t blocks = fixed16_to_u32_round_up(res) + 1;
 
 	if (level > 0)
-		blocks = max(blocks, fixed16_to_u32_round_up(plane_blocks_per_line));
+		blocks = std::max(blocks, fixed16_to_u32_round_up(plane_blocks_per_line));
 
 	uint32_t lines = div_round_up_fixed16(res, plane_blocks_per_line);
 

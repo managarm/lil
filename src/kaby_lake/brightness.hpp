@@ -4,9 +4,11 @@
 
 #include <stdint.h>
 
+struct Gpu;
+
 namespace kbl::brightness {
 
-uint16_t get(LilGpu *gpu, LilConnector *con);
-void set(LilGpu *gpu, LilConnector *con, uint16_t level);
+uint16_t get(Gpu *gpu, LilConnector *con);
+void set(Gpu *gpu, LilConnector *con, uint16_t level);
 
 } // namespace kbl::brightness

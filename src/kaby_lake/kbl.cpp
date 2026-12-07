@@ -3,12 +3,12 @@
 
 #include <array>
 
-#include "src/base.hpp"
+#include "src/connector.hpp"
 #include "src/debug.hpp"
+#include "src/gpu.hpp"
 #include "src/kaby_lake/cdclk.hpp"
 #include "src/kaby_lake/dp.hpp"
 #include "src/kaby_lake/edp.hpp"
-#include "src/kaby_lake/gtt.hpp"
 #include "src/kaby_lake/hdmi.hpp"
 #include "src/kaby_lake/kbl.hpp"
 #include "src/kaby_lake/pci.hpp"
@@ -20,9 +20,7 @@
 
 namespace {
 
-void wm_latency_setup(LilGpu *lil_gpu) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
-
+void wm_latency_setup(Gpu *gpu) {
 	uint32_t data0 = 0;
 	uint32_t data1 = 0;
 	uint32_t timeout = 100;
@@ -41,9 +39,7 @@ void wm_latency_setup(LilGpu *lil_gpu) {
 	}
 }
 
-void kbl_crtc_init(LilGpu *lil_gpu, LilCrtc *crtc) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
-
+void kbl_crtc_init(Gpu *gpu, LilCrtc *crtc) {
 	enum LilPllId pll_id = INVALID_PLL;
 
 	if (crtc->connector->type != EDP) {
@@ -90,47 +86,15 @@ void kbl_crtc_init(LilGpu *lil_gpu, LilCrtc *crtc) {
 
 namespace kbl {
 
-void init_gpu(LilGpu *lil_gpu) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
-
-	gpu->vmem_clear = kbl::gtt::vmem_clear;
-	gpu->vmem_map = kbl::gtt::vmem_map;
-
+template <Generation G>
+    requires GenIn<G, regs::KBL>
+void init_gpu(GpuImpl<G> *gpu) {
 	gpu->max_connectors = 4;
-	gpu->connectors =
-	    reinterpret_cast<LilConnector *>(lil_malloc(sizeof(LilConnector) * gpu->max_connectors));
+	gpu->connectors = Connector<G>::allocate(gpu->max_connectors);
 
 	kbl::pci::detect(gpu);
 
-	// TODO: we should probably use an array or something for this
-	switch (gpu->gen) {
-		case GEN_SKL: {
-			lil_log(VERBOSE, "\tGPU gen: Skylake\n");
-			break;
-		}
-		default: {
-			lil_panic("unknown GPU generation in this codepath");
-		}
-	}
-
-	switch (gpu->subgen) {
-		case SUBGEN_GEMINI_LAKE: {
-			lil_log(VERBOSE, "\tGPU subgen: Gemini Lake\n");
-			break;
-		}
-		case SUBGEN_KABY_LAKE: {
-			lil_log(VERBOSE, "\tGPU subgen: Kaby Lake\n");
-			break;
-		}
-		case SUBGEN_COFFEE_LAKE: {
-			lil_log(VERBOSE, "\tGPU subgen: Coffee Lake\n");
-			break;
-		}
-		case SUBGEN_NONE:
-		default: {
-			break;
-		}
-	}
+	lil_log(VERBOSE, "\tGPU generation: %s\n", generation_name(gpu->generation()));
 
 	switch (gpu->variant) {
 		case H: {
@@ -164,7 +128,7 @@ void init_gpu(LilGpu *lil_gpu) {
 
 	REG(DPLL_CTRL2) |= (1 << 16);
 
-	if (gpu->subgen == SUBGEN_KABY_LAKE || gpu->subgen == SUBGEN_COFFEE_LAKE) {
+	if (gpu->is(regs::KBL | regs::CFL)) {
 		/* Display WA #1142:kbl,cfl,cml */
 		REG(CHICKEN_MISC2) = (REG(CHICKEN_MISC2) & ~CHICKEN_MISC2_KBL_ARB_FILL_SPARE_13)
 		                     | CHICKEN_MISC2_KBL_ARB_FILL_SPARE_14;
@@ -232,5 +196,7 @@ void init_gpu(LilGpu *lil_gpu) {
 		kbl_crtc_init(gpu, gpu->connectors[i].crtc);
 	}
 }
+
+template void init_gpu(GpuImpl<Generation::KabyLake> *);
 
 } // namespace kbl

@@ -1,8 +1,9 @@
-#include "src/ivy_bridge/interrupt.hpp"
+#include "src/ivy_bridge/ivb.hpp"
 
-namespace ivb::interrupt {
-
-void enable(LilGpu *gpu, uint32_t enable_mask) {
+template <Generation G>
+    requires GenIn<G, regs::IVB>
+void GpuOps<G>::enable_interrupts(uint32_t enable_mask) {
+	auto gpu = this;
 	volatile uint32_t *de_isr = (uint32_t *)(gpu->mmio_start + 0x44000);
 	volatile uint32_t *de_imr = (uint32_t *)(gpu->mmio_start + 0x44004);
 	// iir is write 1 to clear
@@ -47,7 +48,10 @@ void enable(LilGpu *gpu, uint32_t enable_mask) {
 	}
 }
 
-void process(LilGpu *gpu) {
+template <Generation G>
+    requires GenIn<G, regs::IVB>
+void GpuOps<G>::handle_interrupts() {
+	auto gpu = this;
 	volatile uint32_t *de_iir = (uint32_t *)(gpu->mmio_start + 0x44008);
 	gpu->connectors[0].vblank = *de_iir & (1);
 	gpu->connectors[0].vsync = *de_iir & (1 << 1);
@@ -61,4 +65,5 @@ void process(LilGpu *gpu) {
 	*de_iir |= 0b11;
 }
 
-} // namespace ivb::interrupt
+template void GpuOps<Generation::IvyBridge>::enable_interrupts(uint32_t);
+template void GpuOps<Generation::IvyBridge>::handle_interrupts();

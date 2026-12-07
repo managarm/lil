@@ -4,11 +4,11 @@
 #include <lil/vbt.h>
 
 #include "src/base.hpp"
+#include "src/crtc.hpp"
 #include "src/debug.hpp"
-#include "src/kaby_lake/dp.hpp"
 #include "src/kaby_lake/encoder.hpp"
 #include "src/kaby_lake/hdmi.hpp"
-#include "src/kaby_lake/plane.hpp"
+#include "src/kaby_lake/kbl.hpp"
 #include "src/pci.hpp"
 #include "src/vbt/opregion.hpp"
 #include "src/vbt/vbt.hpp"
@@ -90,10 +90,8 @@ const struct vbt_header *lil_vbt_locate(LilGpu *lil_gpu) {
 
 namespace vbt {
 
-void init(LilGpu *lil_gpu) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
-
-	gpu->vbt_header = lil_vbt_locate(lil_gpu);
+void init(Gpu *gpu) {
+	gpu->vbt_header = lil_vbt_locate(gpu);
 	lil_log(VERBOSE, "lil: gpu->vbt_header addr 0x%lx\n", (uintptr_t)gpu->vbt_header);
 
 	const struct bdb_header *bdb_hdr = get_bdb_header(gpu->vbt_header);
@@ -159,10 +157,14 @@ enum LilAuxChannel parse_aux_channel(uint8_t aux_ch) {
 	}
 }
 
+LilCrtc *
+create_crtc(LilConnector *con, uint32_t pipe_id, LilTranscoder transcoder, bool plane_enabled) {
+	return Crtc<Generation::KabyLake>::create(con, pipe_id, transcoder, plane_enabled);
+}
+
 } // namespace
 
-void setup_children(LilGpu *lil_gpu) {
-	auto gpu = static_cast<Gpu *>(lil_gpu);
+void setup_children(Gpu *gpu) {
 	size_t con_id = 0;
 
 	const struct bdb_driver_features *driver_features =
@@ -185,26 +187,10 @@ void setup_children(LilGpu *lil_gpu) {
 		lil_assert(con->ddi_id == 0 || con->ddi_id == 3);
 		con->aux_ch = parse_aux_channel(dev->aux_channel);
 
-		con->get_connector_info = kbl::dp::get_connector_info;
-		con->is_connected = kbl::dp::is_connected;
-
 		con->encoder = reinterpret_cast<LilEncoder *>(lil_malloc(sizeof(LilEncoder)));
 
-		con->crtc = reinterpret_cast<LilCrtc *>(lil_malloc(sizeof(LilCrtc)));
-		con->crtc->transcoder = (con->ddi_id == DDI_A) ? TRANSCODER_EDP : TRANSCODER_A;
-		con->crtc->connector = &gpu->connectors[0];
-		con->crtc->pipe_id = 0;
-		con->crtc->commit_modeset = kbl::dp::commit_modeset;
-		con->crtc->shutdown = kbl::dp::crtc_shutdown;
-
-		con->crtc->num_planes = 1;
-		con->crtc->planes = reinterpret_cast<LilPlane *>(lil_malloc(sizeof(LilPlane)));
-		for (size_t i = 0; i < con->crtc->num_planes; i++) {
-			con->crtc->planes[i].enabled = 0;
-			con->crtc->planes[i].pipe_id = con->crtc->pipe_id;
-			con->crtc->planes[i].update_surface = kbl::plane::update_primary_surface;
-			con->crtc->planes[i].get_formats = kbl::plane::get_formats;
-		}
+		con->crtc =
+		    create_crtc(con, 0, (con->ddi_id == DDI_A) ? TRANSCODER_EDP : TRANSCODER_A, false);
 
 		kbl::encoder::edp_init(gpu, con->encoder);
 
@@ -232,29 +218,11 @@ void setup_children(LilGpu *lil_gpu) {
 				con->ddi_id = dvo_to_ddi(dev->dvo_port);
 				con->aux_ch = parse_aux_channel(dev->aux_channel);
 
-				con->get_connector_info = kbl::dp::get_connector_info;
-				con->is_connected = kbl::dp::is_connected;
-
 				con->encoder = reinterpret_cast<LilEncoder *>(lil_malloc(sizeof(LilEncoder)));
-
-				con->crtc = reinterpret_cast<LilCrtc *>(lil_malloc(sizeof(LilCrtc)));
-				con->crtc->connector = con;
 
 				// TODO(CLEAN):	not optimal
 				// 				on gemini lake this seems to always be 0
-				con->crtc->pipe_id = 0;
-				con->crtc->transcoder = static_cast<LilTranscoder>(con->crtc->pipe_id);
-				con->crtc->commit_modeset = kbl::dp::commit_modeset;
-				con->crtc->shutdown = kbl::dp::crtc_shutdown;
-
-				con->crtc->num_planes = 1;
-				con->crtc->planes = reinterpret_cast<LilPlane *>(lil_malloc(sizeof(LilPlane)));
-				for (size_t i = 0; i < con->crtc->num_planes; i++) {
-					con->crtc->planes[i].enabled = true;
-					con->crtc->planes[i].pipe_id = con->crtc->pipe_id;
-					con->crtc->planes[i].update_surface = kbl::plane::update_primary_surface;
-					con->crtc->planes[i].get_formats = kbl::plane::get_formats;
-				}
+				con->crtc = create_crtc(con, 0, TRANSCODER_A, true);
 
 				kbl::encoder::dp_init(gpu, con->encoder, dev);
 
@@ -270,27 +238,9 @@ void setup_children(LilGpu *lil_gpu) {
 				con->ddi_id = dvo_to_ddi(dev->dvo_port);
 				con->aux_ch = parse_aux_channel(dev->aux_channel);
 
-				con->get_connector_info = kbl::hdmi::get_connector_info;
-				con->is_connected = kbl::hdmi::is_connected;
-
 				con->encoder = reinterpret_cast<LilEncoder *>(lil_malloc(sizeof(LilEncoder)));
 
-				con->crtc = reinterpret_cast<LilCrtc *>(lil_malloc(sizeof(LilCrtc)));
-				con->crtc->connector = con;
-
-				con->crtc->pipe_id = 1;
-				con->crtc->transcoder = static_cast<LilTranscoder>(con->crtc->pipe_id);
-				con->crtc->commit_modeset = kbl::hdmi::commit_modeset;
-				con->crtc->shutdown = kbl::hdmi::shutdown;
-
-				con->crtc->num_planes = 1;
-				con->crtc->planes = reinterpret_cast<LilPlane *>(lil_malloc(sizeof(LilPlane)));
-				for (size_t i = 0; i < con->crtc->num_planes; i++) {
-					con->crtc->planes[i].enabled = true;
-					con->crtc->planes[i].pipe_id = con->crtc->pipe_id;
-					con->crtc->planes[i].update_surface = kbl::plane::update_primary_surface;
-					con->crtc->planes[i].get_formats = kbl::plane::get_formats;
-				}
+				con->crtc = create_crtc(con, 1, TRANSCODER_B, true);
 
 				kbl::encoder::hdmi_init(gpu, con->encoder, dev);
 
@@ -307,27 +257,9 @@ void setup_children(LilGpu *lil_gpu) {
 				con->ddi_id = dvo_to_ddi(dev->dvo_port);
 				con->aux_ch = parse_aux_channel(dev->aux_channel);
 
-				con->get_connector_info = kbl::hdmi::get_connector_info;
-				con->is_connected = kbl::hdmi::is_connected;
-
 				con->encoder = reinterpret_cast<LilEncoder *>(lil_malloc(sizeof(LilEncoder)));
 
-				con->crtc = reinterpret_cast<LilCrtc *>(lil_malloc(sizeof(LilCrtc)));
-				con->crtc->connector = con;
-
-				con->crtc->pipe_id = 1;
-				con->crtc->transcoder = static_cast<LilTranscoder>(con->crtc->pipe_id);
-				con->crtc->commit_modeset = kbl::hdmi::commit_modeset;
-				con->crtc->shutdown = kbl::hdmi::shutdown;
-
-				con->crtc->num_planes = 1;
-				con->crtc->planes = reinterpret_cast<LilPlane *>(lil_malloc(sizeof(LilPlane)));
-				for (size_t i = 0; i < con->crtc->num_planes; i++) {
-					con->crtc->planes[i].enabled = true;
-					con->crtc->planes[i].pipe_id = con->crtc->pipe_id;
-					con->crtc->planes[i].update_surface = kbl::plane::update_primary_surface;
-					con->crtc->planes[i].get_formats = kbl::plane::get_formats;
-				}
+				con->crtc = create_crtc(con, 1, TRANSCODER_B, true);
 
 				kbl::encoder::hdmi_init(gpu, con->encoder, dev);
 

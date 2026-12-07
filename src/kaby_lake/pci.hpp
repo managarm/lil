@@ -2,8 +2,10 @@
 
 #include <lil/intel.h>
 
+struct Gpu;
+
 namespace kbl::pci {
 
-void detect(LilGpu *gpu);
+void detect(Gpu *gpu);
 
 }

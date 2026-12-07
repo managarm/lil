@@ -1,4 +1,5 @@
 #include "src/gmbus.hpp"
+#include "src/base.hpp"
 #include "src/edid.hpp"
 #include "src/regs.hpp"
 
@@ -49,7 +50,7 @@ enum class GmbusStatus {
 	Timeout,
 };
 
-bool wait_for_gmbus2_mask(LilGpu *gpu, LilConnector *con, uint32_t mask, bool wait_for_unset) {
+bool wait_for_gmbus2_mask(Gpu *gpu, LilConnector *con, uint32_t mask, bool wait_for_unset) {
 	size_t tries = 0;
 	while (true) {
 		uint32_t status = REG(GMBUS2);
@@ -79,7 +80,7 @@ uint8_t ddc_pin(LilConnector *con) {
 	}
 }
 
-void setup(LilGpu *gpu, LilConnector *con) {
+void setup(Gpu *gpu, LilConnector *con) {
 	REG(GMBUS0) = ddc_pin(con);
 
 	uint32_t status = REG(GMBUS2);
@@ -91,7 +92,7 @@ void setup(LilGpu *gpu, LilConnector *con) {
 	}
 }
 
-GmbusStatus wait_progress(LilGpu *gpu, LilConnector *con) {
+GmbusStatus wait_progress(Gpu *gpu, LilConnector *con) {
 	size_t tries = 0;
 
 	while (1) {
@@ -112,7 +113,7 @@ GmbusStatus wait_progress(LilGpu *gpu, LilConnector *con) {
 	}
 }
 
-GmbusStatus wait_completion(LilGpu *gpu, LilConnector *con) {
+GmbusStatus wait_completion(Gpu *gpu, LilConnector *con) {
 	size_t tries = 0;
 
 	while (1) {
@@ -134,13 +135,7 @@ GmbusStatus wait_completion(LilGpu *gpu, LilConnector *con) {
 }
 
 bool transfer(
-    LilGpu *gpu,
-    LilConnector *con,
-    uint8_t offset,
-    uint8_t index,
-    size_t len,
-    uint8_t *buf,
-    bool write
+    Gpu *gpu, LilConnector *con, uint8_t offset, uint8_t index, size_t len, uint8_t *buf, bool write
 ) {
 	size_t progress = 0;
 
@@ -237,7 +232,7 @@ handle_error:
 
 } // namespace
 
-bool read(LilGpu *gpu, LilConnector *con, uint8_t offset, uint8_t index, size_t len, uint8_t *buf) {
+bool read(Gpu *gpu, LilConnector *con, uint8_t offset, uint8_t index, size_t len, uint8_t *buf) {
 	LilEncoder *enc = con->encoder;
 	uint8_t pin_pair = ddc_pin(con);
 
@@ -246,8 +241,7 @@ bool read(LilGpu *gpu, LilConnector *con, uint8_t offset, uint8_t index, size_t 
 	return transfer(gpu, con, offset, index, len, buf, false);
 }
 
-bool
-write(LilGpu *gpu, LilConnector *con, uint8_t offset, uint8_t index, size_t len, uint8_t *buf) {
+bool write(Gpu *gpu, LilConnector *con, uint8_t offset, uint8_t index, size_t len, uint8_t *buf) {
 	LilEncoder *enc = con->encoder;
 	uint8_t pin_pair = ddc_pin(con);
 	size_t retries = 0;
@@ -257,7 +251,7 @@ write(LilGpu *gpu, LilConnector *con, uint8_t offset, uint8_t index, size_t len,
 	return transfer(gpu, con, offset, index, len, buf, true);
 }
 
-uint8_t get_mode_info(LilGpu *gpu, LilConnector *con, LilModeInfo *out) {
+uint8_t get_mode_info(Gpu *gpu, LilConnector *con, LilModeInfo *out) {
 	DisplayData edid = {};
 	read(gpu, con, 0x50, 0, 128, (uint8_t *)&edid);
 
