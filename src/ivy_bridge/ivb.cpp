@@ -34,7 +34,7 @@ PllLilLimits ivb_limits_single_lvds = {
 namespace ivb {
 
 template <Generation G>
-    requires GenIn<G, regs::IVB>
+    requires GenIn<G, regs::SNB | regs::IVB>
 void init_gpu(GpuImpl<G> *ret) {
 	ret->gpio_start = 0xC0000;
 	uintptr_t base = 0;
@@ -63,6 +63,7 @@ void init_gpu(GpuImpl<G> *ret) {
 	ret->connectors[0].crtc = Crtc<G>::create(&ret->connectors[0], 0, TRANSCODER_A, false);
 }
 
+template void init_gpu(GpuImpl<Generation::SandyBridge> *);
 template void init_gpu(GpuImpl<Generation::IvyBridge> *);
 
 } // namespace ivb
