@@ -171,7 +171,7 @@
 #define DDI_BUF_CTL_DP_PORT_WIDTH(lanes) ((lanes - 1) << 1)
 #define DDI_BUF_CTL_DISPLAY_DETECTED (1 << 0)
 
-#define DDI_AUX_CTL(c) (0x64010 + ((c) * 0x100))
+#define DDI_AUX_CTL(c) (0x64010U + ((c) * 0x100U))
 #define DDI_AUX_CTL_BUSY (1u << 31)
 #define DDI_AUX_CTL_DONE (1 << 30)
 #define DDI_AUX_CTL_IRQ (1 << 29)
