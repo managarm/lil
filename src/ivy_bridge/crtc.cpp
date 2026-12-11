@@ -5,7 +5,7 @@
 
 #include "regs/pch_display.hpp"
 #include "src/gpu.hpp"
-#include "src/ivy_bridge/hdmi.hpp"
+#include "src/ivy_bridge/digital-port.hpp"
 #include "src/ivy_bridge/ivb.hpp"
 
 #define BLC_PWM_CTL 0x48250
@@ -299,6 +299,13 @@ static uint32_t fdi_lanes(uint32_t pixel_clock, uint32_t bpp) {
 	return static_cast<uint32_t>((bps + lane_bps - 1) / lane_bps);
 }
 
+uint32_t ivb::max_fdi_pixel_clock(uint32_t bpp) {
+	// The inverse of fdi_lanes() at fdi_max_lanes.
+	return static_cast<uint32_t>(
+	    uint64_t{fdi_link_clock} * 8 * fdi_max_lanes * 20 / (uint64_t{bpp} * 21)
+	);
+}
+
 // The data and link M/N values of a link: data M/N is the share of the link's bandwidth that the
 // pixel data takes, link M/N the ratio of the pixel clock to the link's symbol clock.
 struct LinkMN {
@@ -363,6 +370,9 @@ compute_hdmi_config(const LilConnector *con, const LilModeInfo &mode, ModeConfig
 }
 
 static LilError compute_config(const LilConnector *con, const LilModeInfo &mode, ModeConfig *out) {
+	if (mode.clock > ivb::max_pipe_pixel_clock)
+		return LIL_NO_RESOURCES;
+
 	ModeConfig config = {};
 	LilError err;
 	switch (con->type) {
@@ -867,7 +877,7 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 		using regs::pch::HDMI_CTL;
 		regs::write<HDMI_CTL>(
 		    gpu->mmio(),
-		    ivb::hdmi::port(crtc->connector),
+		    ivb::digital_port(crtc->connector),
 		    HDMI_CTL::TranscoderSelect{static_cast<HDMI_CTL::Transcoder>(pipe)},
 		    HDMI_CTL::ColorFormat{HDMI_CTL::Bpc::Eight},
 		    HDMI_CTL::Encoding{HDMI_CTL::EncodingType::Tmds},

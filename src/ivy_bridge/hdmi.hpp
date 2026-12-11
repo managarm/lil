@@ -8,10 +8,6 @@ struct Gpu;
 
 namespace ivb::hdmi {
 
-// The digital port of an HDMI connector; its ddi_id names the port, from DDI_B to DDI_D.
-regs::DigitalPort port(const LilConnector *connector);
-LilDdiId ddi_id(regs::DigitalPort port);
-
 // Allocates the encoder of an HDMI connector on the port.
 LilEncoder *create_encoder(regs::DigitalPort port);
 

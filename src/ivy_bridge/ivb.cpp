@@ -6,6 +6,8 @@
 #include "src/connector.hpp"
 #include "src/crtc.hpp"
 #include "src/gpu.hpp"
+#include "src/ivy_bridge/digital-port.hpp"
+#include "src/ivy_bridge/dp.hpp"
 #include "src/ivy_bridge/hdmi.hpp"
 #include "src/ivy_bridge/ivb.hpp"
 #include "src/lvds.hpp"
@@ -70,18 +72,26 @@ void init_gpu(GpuImpl<G> *ret) {
 	lil_get_bar(ret->dev, 2, &base, &len);
 	ret->vram = base;
 
-	// The firmware records which ports have a display wired up at boot.
+	// The firmware records which ports have a display wired up at boot. HDMI_CTL and DP_CTL read
+	// the same detect pin of a digital port, which carries either HDMI or DisplayPort, so each
+	// detected port gets a connector of both types.
+	// TODO: take the ports and their types from the VBT.
 	auto mmio = ret->mmio();
 	bool has_lvds = lvds::is_connected(ret, nullptr);
 	std::array<regs::DigitalPort, regs::index_count<regs::DigitalPort>> hdmi_ports{};
+	std::array<regs::DigitalPort, regs::index_count<regs::DigitalPort>> dp_ports{};
 	size_t num_hdmi = 0;
+	size_t num_dp = 0;
 	for (auto port : regs::all<regs::DigitalPort, G>) {
-		auto ctl = regs::read<regs::pch::HDMI_CTL>(mmio, port);
-		if (regs::get<regs::pch::HDMI_CTL::PortDetected>(ctl))
+		auto hdmi_ctl = regs::read<regs::pch::HDMI_CTL>(mmio, port);
+		if (regs::get<regs::pch::HDMI_CTL::PortDetected>(hdmi_ctl))
 			hdmi_ports[num_hdmi++] = port;
+		auto dp_ctl = regs::read<regs::pch::DP_CTL>(mmio, port);
+		if (regs::get<regs::pch::DP_CTL::PortDetected>(dp_ctl))
+			dp_ports[num_dp++] = port;
 	}
 
-	ret->num_connectors = has_lvds + num_hdmi;
+	ret->num_connectors = has_lvds + num_hdmi + num_dp;
 	ret->connectors = Connector<G>::allocate(ret->num_connectors);
 
 	// CRTCs get a pipe and transcoder on commit_modeset().
@@ -101,8 +111,19 @@ void init_gpu(GpuImpl<G> *ret) {
 		con.type = HDMI;
 		con.limits = ivb_limits_hdmi;
 		con.on_pch = true;
-		con.ddi_id = hdmi::ddi_id(hdmi_ports[j]);
+		con.ddi_id = ivb::ddi_id(hdmi_ports[j]);
 		con.encoder = hdmi::create_encoder(hdmi_ports[j]);
+		con.crtc = Crtc<G>::create(&con, no_pipe, INVALID_TRANSCODER, false);
+	}
+
+	for (size_t j = 0; j < num_dp; j++) {
+		auto &con = ret->connectors[i];
+		con.id = i++;
+		con.type = DISPLAYPORT;
+		con.on_pch = true;
+		con.ddi_id = ivb::ddi_id(dp_ports[j]);
+		con.aux_ch = static_cast<LilAuxChannel>(AUX_CH_B + std::to_underlying(dp_ports[j]));
+		con.encoder = dp::create_encoder(dp_ports[j]);
 		con.crtc = Crtc<G>::create(&con, no_pipe, INVALID_TRANSCODER, false);
 	}
 

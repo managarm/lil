@@ -84,4 +84,75 @@ struct HDMI_CTL : Register<HDMI_CTL> {
 
 static_assert(check<HDMI_CTL>());
 
+#pragma mark - DisplayPort ports
+
+// DisplayPort port control
+//
+// DisplayPort output on a digital port, which shares its pins with HDMI/DVI, so the two cannot be
+// enabled on one port at the same time. On CPT, TRANS_DP_CTL selects the transcoder that drives
+// the port.
+//
+// Enabling the port takes effect at the next vertical blank. The lane count and lane reversal are
+// locked while the port is enabled.
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 3.8.1 DP_CTL, pp. 86-88
+struct DP_CTL : Register<DP_CTL> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<DigitalPort>(0xE4100).stride(0x100);
+
+	// Vdiff_pp of the training patterns.
+	enum class VoltageSwing : uint8_t {
+		mV400 = 0b000,
+		mV600 = 0b001,
+		mV800 = 0b010,
+		mV1200 = 0b011,
+	};
+
+	enum class PreEmphasis : uint8_t {
+		dB0 = 0b000,
+		dB3_5 = 0b001,
+		dB6 = 0b010,
+		dB9_5 = 0b011,
+	};
+
+	enum class Width : uint8_t {
+		X1 = 0b000,
+		X2 = 0b001,
+		X4 = 0b011,
+	};
+
+	enum class TrainingPattern : uint8_t {
+		Pattern1 = 0b000,
+		Pattern2 = 0b001,
+		Idle = 0b010,
+		// The link is not in training and sends pixels.
+		Normal = 0b011,
+	};
+
+	// The port is enabled with training pattern 1; retraining disables and re-enables it.
+	struct PortEnable : Field<bool, bit(31)> {};
+	struct VoltageSwingLevel : Field<VoltageSwing, bits(27, 25)> {};
+	struct PreEmphasisLevel : Field<PreEmphasis, bits(24, 22)> {};
+	struct PortWidth : Field<Width, bits(21, 19)> {};
+	struct PortReversal : Field<bool, bit(15)> {};
+	struct LinkTraining : Field<TrainingPattern, bits(10, 8)> {};
+	// Only changed once link training is complete.
+	struct AudioOutputEnable : Field<bool, bit(6)> {};
+	// Whether a digital display was detected at boot, from the level of the port's detect pin,
+	// which is the same as for HDMI_CTL.
+	struct PortDetected : RoField<bool, bit(2)> {};
+
+	using fields = FieldList<
+	    PortEnable,
+	    VoltageSwingLevel,
+	    PreEmphasisLevel,
+	    PortWidth,
+	    PortReversal,
+	    LinkTraining,
+	    AudioOutputEnable,
+	    PortDetected>;
+};
+
+static_assert(check<DP_CTL>());
+
 } // namespace regs::pch

@@ -74,6 +74,13 @@ namespace ivb {
 // The pipe_id of a CRTC or plane that holds no pipe.
 inline constexpr uint32_t no_pipe = UINT32_MAX;
 
+// The highest pixel clock in kHz of a pipe: 90% of the fixed 400 MHz display core clock, as
+// Linux allows.
+inline constexpr uint32_t max_pipe_pixel_clock = 360000;
+
+// The highest pixel clock in kHz that FDI carries at bpp, which every PCH port needs.
+uint32_t max_fdi_pixel_clock(uint32_t bpp);
+
 template <Generation G>
     requires GenIn<G, regs::SNB | regs::IVB>
 void init_gpu(GpuImpl<G> *gpu);
