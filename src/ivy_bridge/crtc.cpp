@@ -299,37 +299,93 @@ static uint32_t fdi_lanes(uint32_t pixel_clock, uint32_t bpp) {
 	return static_cast<uint32_t>((bps + lane_bps - 1) / lane_bps);
 }
 
+// The data and link M/N values of a link: data M/N is the share of the link's bandwidth that the
+// pixel data takes, link M/N the ratio of the pixel clock to the link's symbol clock.
+struct LinkMN {
+	uint32_t data_m;
+	uint32_t data_n;
+	uint32_t link_m;
+	uint32_t link_n;
+};
+
+// M/N for pixels of bpp at pixel_clock over lanes lanes with a symbol clock of link_clock, all
+// clocks in kHz. N is fixed, as the hardware needs no reduced fractions.
+static LinkMN
+compute_link_m_n(uint32_t pixel_clock, uint32_t bpp, uint32_t link_clock, uint32_t lanes) {
+	constexpr uint32_t data_n = 0x800000;
+	constexpr uint32_t link_n = 0x100000;
+	uint64_t link_bits = uint64_t{link_clock} * lanes * 8;
+	return {
+	    .data_m = static_cast<uint32_t>(uint64_t{pixel_clock} * bpp * data_n / link_bits),
+	    .data_n = data_n,
+	    .link_m = static_cast<uint32_t>(uint64_t{pixel_clock} * link_n / link_clock),
+	    .link_n = link_n,
+	};
+}
+
 // What a mode needs on a connector, which modesets and checks compute alike.
 struct ModeConfig {
+	// The PCH DPLL's FP0/FP1 and DPLL_CTL values, without the VCO enable bit.
 	uint32_t fp;
 	uint32_t dpll;
 	uint32_t bpc;
 	uint32_t bpp;
-	uint32_t lanes;
+	// The FDI link from the CPU pipe to the PCH transcoder, whose M/N the CPU pipe takes.
+	uint32_t fdi_lanes;
+	LinkMN fdi_m_n;
+	// The PCH transcoder's M/N, which only DisplayPort uses.
+	std::optional<LinkMN> transcoder_m_n;
 };
 
-static LilError compute_config(const LilConnector *con, const LilModeInfo &mode, ModeConfig *out) {
-	if (con->type != LVDS && con->type != HDMI)
-		return LIL_UNSUPPORTED;
-
+// The PCH DPLL for an LVDS or HDMI connector, which runs at the pixel clock.
+static LilError
+compute_pixel_dpll(const LilConnector *con, const LilModeInfo &mode, ModeConfig *config) {
 	PllParams params = {};
 	if (!find_params(&con->limits, &mode, &params))
 		return LIL_INVALID_PLL;
+	config->fp = pch_fp_value(params);
+	config->dpll = pch_dpll_value(params, con->type);
+	return LIL_SUCCESS;
+}
 
-	// TODO: take the LVDS panel's bpc from the VBT, and use 12 bpc on HDMI sinks that support it.
-	uint32_t bpc = con->type == LVDS ? 6 : 8;
-	uint32_t bpp = 3 * bpc;
-	uint32_t lanes = fdi_lanes(mode.clock, bpp);
-	if (lanes > fdi_max_lanes)
+static LilError
+compute_lvds_config(const LilConnector *con, const LilModeInfo &mode, ModeConfig *config) {
+	// TODO: take the panel's bpc from the VBT.
+	config->bpc = 6;
+	return compute_pixel_dpll(con, mode, config);
+}
+
+static LilError
+compute_hdmi_config(const LilConnector *con, const LilModeInfo &mode, ModeConfig *config) {
+	// TODO: use 12 bpc on sinks that support it.
+	config->bpc = 8;
+	return compute_pixel_dpll(con, mode, config);
+}
+
+static LilError compute_config(const LilConnector *con, const LilModeInfo &mode, ModeConfig *out) {
+	ModeConfig config = {};
+	LilError err;
+	switch (con->type) {
+		case LVDS:
+			err = compute_lvds_config(con, mode, &config);
+			break;
+		case HDMI:
+			err = compute_hdmi_config(con, mode, &config);
+			break;
+		default:
+			return LIL_UNSUPPORTED;
+	}
+	if (err != LIL_SUCCESS)
+		return err;
+
+	// Every port is on the PCH, so the pixels cross FDI.
+	config.bpp = 3 * config.bpc;
+	config.fdi_lanes = fdi_lanes(mode.clock, config.bpp);
+	if (config.fdi_lanes > fdi_max_lanes)
 		return LIL_NO_RESOURCES;
+	config.fdi_m_n = compute_link_m_n(mode.clock, config.bpp, fdi_link_clock, config.fdi_lanes);
 
-	*out = {
-	    .fp = pch_fp_value(params),
-	    .dpll = pch_dpll_value(params, con->type),
-	    .bpc = bpc,
-	    .bpp = bpp,
-	    .lanes = lanes,
-	};
+	*out = config;
 	return LIL_SUCCESS;
 }
 
@@ -348,15 +404,16 @@ static void program_dref(Gpu *gpu, bool ssc) {
 	}
 }
 
-// FDI data and link M/N for bpp over the given lanes, with a TU size of 64.
-static void
-write_fdi_m_n(volatile uint32_t *data_m, uint32_t pixel_clock, uint32_t bpp, uint32_t lanes) {
-	uint64_t clock = pixel_clock;
-	uint64_t link_bits = uint64_t{fdi_link_clock} * lanes * 8;
-	data_m[0] = (0b111111 << 25) | (uint32_t)(clock * bpp * 0x800000 / link_bits);
-	data_m[1] = 0x800000;
-	data_m[4] = (uint32_t)(clock * 0x100000 / fdi_link_clock);
-	data_m[5] = 0x100000;
+// Writes M/N values to a DATAM register and the DATAN, LINKM and LINKN registers after it, with a
+// TU size of 64.
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 3.2 Transcoder M/N Values, pp. 62-64
+static void write_link_m_n(volatile uint32_t *data_m, const LinkMN &m_n) {
+	data_m[0] = (0b111111 << 25) | m_n.data_m;
+	data_m[1] = m_n.data_n;
+	data_m[4] = m_n.link_m;
+	// Written last, as it arms the others.
+	data_m[5] = m_n.link_n;
 }
 
 static void set_mask(volatile uint32_t *reg, bool set, uint32_t mask) {
@@ -777,8 +834,7 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	uint32_t fp_val = config.fp;
 	uint32_t dpll_val = config.dpll;
 	uint32_t bpc = config.bpc;
-	uint32_t bpp = config.bpp;
-	uint32_t lanes = config.lanes;
+	uint32_t lanes = config.fdi_lanes;
 
 	auto binding = claim(gpu, crtc, fp_val, dpll_val);
 	if (!binding) {
@@ -857,7 +913,7 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 
 	volatile uint32_t *pipe_m_1 =
 	    (uint32_t *)(gpu->mmio_start + M_1_VALUE_BASE + 0x1000 * crtc->pipe_id);
-	write_fdi_m_n(pipe_m_1, mode.clock, bpp, lanes);
+	write_link_m_n(pipe_m_1, config.fdi_m_n);
 
 	// Dither down to the 6 bpc of LVDS panels; don't inherit anything else (e.g. the gamma mode)
 	// from the firmware.
@@ -1066,7 +1122,8 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 
 		volatile uint32_t *pch_pipe_m_1 =
 		    (uint32_t *)(gpu->mmio_start + PCH_M_1 + 0x1000 * crtc->pipe_id);
-		write_fdi_m_n(pch_pipe_m_1, mode.clock, bpp, lanes);
+		if (config.transcoder_m_n)
+			write_link_m_n(pch_pipe_m_1, *config.transcoder_m_n);
 		// the following procedure is not documented in the intel PRMs
 		uint32_t temp = *fdi_tx_ctl;
 		temp &= ~tx_train_none;
