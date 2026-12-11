@@ -35,6 +35,9 @@ struct GpuOps<G> : Gpu {
 
 	void enable_interrupts(uint32_t mask);
 	void handle_interrupts();
+
+	// Implements LilGpu::check_modeset().
+	LilError check_crtc_modes(size_t count, LilCrtc *const *crtcs, const LilModeInfo *modes);
 };
 
 template <Generation G>

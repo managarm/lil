@@ -1,3 +1,4 @@
+#include <array>
 #include <lil/imports.h>
 #include <optional>
 #include <stdbool.h>
@@ -210,7 +211,7 @@ static constexpr int PCH_DPLL_REFCLK = 120000;
  *
  * Target and reference clocks are specified in kHz.
  */
-static bool find_params(PllLilLimits *limits, LilModeInfo *mode, PllParams *params) {
+static bool find_params(const PllLilLimits *limits, const LilModeInfo *mode, PllParams *params) {
 	bool found = false;
 	/* approximately equals target * 0.00585 */
 	int target = mode->clock;
@@ -286,6 +287,40 @@ static uint32_t fdi_lanes(uint32_t pixel_clock, uint32_t bpp) {
 	uint64_t bps = uint64_t{pixel_clock} * bpp * 21 / 20;
 	uint64_t lane_bps = uint64_t{fdi_link_clock} * 8;
 	return static_cast<uint32_t>((bps + lane_bps - 1) / lane_bps);
+}
+
+// What a mode needs on a connector, which modesets and checks compute alike.
+struct ModeConfig {
+	uint32_t fp;
+	uint32_t dpll;
+	uint32_t bpc;
+	uint32_t bpp;
+	uint32_t lanes;
+};
+
+static LilError compute_config(const LilConnector *con, const LilModeInfo &mode, ModeConfig *out) {
+	if (con->type != LVDS && con->type != HDMI)
+		return LIL_UNSUPPORTED;
+
+	PllParams params = {};
+	if (!find_params(&con->limits, &mode, &params))
+		return LIL_INVALID_PLL;
+
+	// TODO: take the LVDS panel's bpc from the VBT, and use 12 bpc on HDMI sinks that support it.
+	uint32_t bpc = con->type == LVDS ? 6 : 8;
+	uint32_t bpp = 3 * bpc;
+	uint32_t lanes = fdi_lanes(mode.clock, bpp);
+	if (lanes > fdi_max_lanes)
+		return LIL_NO_RESOURCES;
+
+	*out = {
+	    .fp = pch_fp_value(params),
+	    .dpll = pch_dpll_value(params, con->type),
+	    .bpc = bpc,
+	    .bpp = bpp,
+	    .lanes = lanes,
+	};
+	return LIL_SUCCESS;
 }
 
 // PCH_DREF_CONTROL: the integrated 120 MHz non-spread source, which the PCH DPLLs use for
@@ -448,6 +483,9 @@ void disable_fdi_plls(Gpu *gpu, uint32_t num_pipes) {
 	}
 }
 
+// TODO: pipe C shares the FDI lanes of pipe B, which needs FDI B/C bifurcation.
+constexpr uint32_t usable_pipes = 2;
+
 // The pipe and PCH DPLL that a CRTC holds while its mode is set.
 struct Binding {
 	uint32_t pipe;
@@ -459,8 +497,6 @@ struct Binding {
 // Claims a free pipe and a PCH DPLL for the given DPLL values, or nothing if either is in use.
 template <Generation G>
 std::optional<Binding> claim(GpuImpl<G> *gpu, LilCrtc *crtc, uint32_t fp, uint32_t ctl) {
-	// TODO: pipe C shares the FDI lanes of pipe B, which needs FDI B/C bifurcation.
-	constexpr uint32_t usable_pipes = 2;
 	static_assert(usable_pipes <= regs::all<regs::Pipe, G>.size());
 
 	uint32_t pipe = 0;
@@ -604,34 +640,31 @@ template <Generation G>
 LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	auto crtc = this;
 
-	auto type = crtc->connector->type;
-	if (type != LVDS && type != HDMI) {
-		lil_log(ERROR, "ivb: modesetting is only supported on LVDS and HDMI\n");
-		return LIL_UNSUPPORTED;
-	}
-	bool lvds = type == LVDS;
+	bool lvds = crtc->connector->type == LVDS;
 
 	// Start from a CRTC that holds nothing, so that a failed modeset leaves it disabled.
 	disable(gpu);
 
 	lil_sleep(10);
-	PllParams params = {};
-	if (!find_params(&crtc->connector->limits, &crtc->current_mode, &params)) {
-		lil_log(ERROR, "ivb: no PCH DPLL divisors for %u kHz\n", crtc->current_mode.clock);
-		return LIL_INVALID_PLL;
-	}
 	LilModeInfo mode = crtc->current_mode;
-	uint32_t fp_val = pch_fp_value(params);
-	uint32_t dpll_val = pch_dpll_value(params, type);
-
-	// TODO: take the LVDS panel's bpc from the VBT, and use 12 bpc on HDMI sinks that support it.
-	uint32_t bpc = lvds ? 6 : 8;
-	uint32_t bpp = 3 * bpc;
-	uint32_t lanes = fdi_lanes(mode.clock, bpp);
-	if (lanes > fdi_max_lanes) {
-		lil_log(ERROR, "ivb: %u kHz at %u bpp needs %u FDI lanes\n", mode.clock, bpp, lanes);
-		return LIL_NO_RESOURCES;
+	ModeConfig config;
+	if (auto err = compute_config(crtc->connector, mode, &config); err != LIL_SUCCESS) {
+		lil_log(
+		    ERROR,
+		    "ivb: connector %u cannot drive %dx%d at %u kHz (error %d)\n",
+		    crtc->connector->id,
+		    mode.hactive,
+		    mode.vactive,
+		    mode.clock,
+		    err
+		);
+		return err;
 	}
+	uint32_t fp_val = config.fp;
+	uint32_t dpll_val = config.dpll;
+	uint32_t bpc = config.bpc;
+	uint32_t bpp = config.bpp;
+	uint32_t lanes = config.lanes;
 
 	auto binding = claim(gpu, crtc, fp_val, dpll_val);
 	if (!binding) {
@@ -964,3 +997,41 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 
 template struct CrtcOps<Generation::SandyBridge>;
 template struct CrtcOps<Generation::IvyBridge>;
+
+// A modeset fits if every mode can be driven on its connector, there is a pipe for each CRTC, and
+// the distinct DPLL values fit into the PCH DPLLs, which is how claim() hands them out.
+template <Generation G>
+    requires GenIn<G, regs::SNB | regs::IVB>
+LilError
+GpuOps<G>::check_crtc_modes(size_t count, LilCrtc *const *crtcs, const LilModeInfo *modes) {
+	if (count > usable_pipes)
+		return LIL_NO_RESOURCES;
+
+	struct DpllValues {
+		uint32_t fp;
+		uint32_t ctl;
+	};
+	std::array<DpllValues, usable_pipes> used{};
+	size_t num_used = 0;
+
+	for (size_t i = 0; i < count; i++) {
+		ModeConfig config;
+		if (auto err = compute_config(crtcs[i]->connector, modes[i], &config); err != LIL_SUCCESS)
+			return err;
+
+		bool shared = false;
+		for (size_t j = 0; j < num_used; j++)
+			shared |= used[j].fp == config.fp && used[j].ctl == config.dpll;
+		if (shared)
+			continue;
+		if (num_used == dplls.size())
+			return LIL_NO_RESOURCES;
+		used[num_used++] = {.fp = config.fp, .ctl = config.dpll};
+	}
+	return LIL_SUCCESS;
+}
+
+template LilError
+GpuOps<Generation::SandyBridge>::check_crtc_modes(size_t, LilCrtc *const *, const LilModeInfo *);
+template LilError
+GpuOps<Generation::IvyBridge>::check_crtc_modes(size_t, LilCrtc *const *, const LilModeInfo *);
