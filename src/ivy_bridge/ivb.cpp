@@ -35,6 +35,21 @@ PllLilLimits ivb_limits_single_lvds = {
     .p2 = {.dot_limit = 225000, .slow = 14, .fast = 14},
 };
 
+// The PCH DPLL in non-LVDS mode, up to the 225 MHz that HDMI supports.
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 2.3 Display Clock Control Registers, pp. 32-33
+PllLilLimits ivb_limits_hdmi = {
+    .dot = {.min = 25000, .max = 225000},
+    .vco = {.min = 1760000, .max = 3510000},
+    .n = {.min = 1, .max = 6},
+    .m = {.min = 79, .max = 127},
+    .m1 = {.min = 12, .max = 22},
+    .m2 = {.min = 5, .max = 9},
+    .p = {.min = 5, .max = 80},
+    .p1 = {.min = 1, .max = 8},
+    .p2 = {.dot_limit = 225000, .slow = 10, .fast = 5},
+};
+
 namespace ivb {
 
 template <Generation G>
@@ -84,6 +99,7 @@ void init_gpu(GpuImpl<G> *ret) {
 		auto &con = ret->connectors[i];
 		con.id = i++;
 		con.type = HDMI;
+		con.limits = ivb_limits_hdmi;
 		con.on_pch = true;
 		con.ddi_id = hdmi::ddi_id(hdmi_ports[j]);
 		con.encoder = hdmi::create_encoder(hdmi_ports[j]);

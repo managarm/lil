@@ -2,7 +2,9 @@
 #include <optional>
 #include <stdbool.h>
 
+#include "regs/pch_display.hpp"
 #include "src/gpu.hpp"
+#include "src/ivy_bridge/hdmi.hpp"
 #include "src/ivy_bridge/ivb.hpp"
 
 #define BLC_PWM_CTL 0x48250
@@ -196,7 +198,8 @@ static bool check_params(PllParams params, int refclock, PllLilLimits limits) {
 	return true;
 }
 
-// PCH DPLL reference: 120 MHz SSC output (see program_dref()).
+// PCH DPLL reference: the 120 MHz SSC output for LVDS and the 120 MHz non-spread output otherwise
+// (see program_dref()).
 static constexpr int PCH_DPLL_REFCLK = 120000;
 
 /*
@@ -212,7 +215,7 @@ static bool find_params(PllLilLimits *limits, LilModeInfo *mode, PllParams *para
 	/* approximately equals target * 0.00585 */
 	int target = mode->clock;
 	int best_err = (target >> 8) + (target >> 9) + 1;
-	int p2 = limits->p2.slow;
+	int p2 = target <= limits->p2.dot_limit ? limits->p2.slow : limits->p2.fast;
 
 	for (int n = limits->n.min; n <= limits->n.max; ++n) {
 		for (int m1 = limits->m1.max; m1 >= limits->m1.min; --m1) {
@@ -236,18 +239,53 @@ static bool find_params(PllLilLimits *limits, LilModeInfo *mode, PllParams *para
 	return found;
 }
 
+// SNB: IHD-OS-V3 Pt3-05 11, 2.3.2 DPLL_FP0, pp. 37-38
 static uint32_t pch_fp_value(PllParams params) {
-	return (params.n << 16) | (params.m1 << 8) | params.m2;
+	uint32_t val = (params.n << 16) | (params.m1 << 8) | params.m2;
+	// CB tuning improves the jitter and VCO headroom below an M/N ratio of 21, the ratio for HDMI
+	// and single channel LVDS with the 120 MHz reference.
+	if (compute_m(params) < 21 * (params.n + 2))
+		val |= 3u << 22;
+	return val;
 }
 
-static uint32_t pch_lvds_dpll_value(PllParams params) {
+// SNB: IHD-OS-V3 Pt3-05 11, 2.3.1 DPLL_CTL, pp. 34-36
+static uint32_t pch_dpll_value(PllParams params, LilConnectorType type) {
 	uint32_t p1 = 1u << (params.p1 - 1);
-	uint32_t val = 2u << 26;                 // mode: LVDS
-	val |= (params.p2 == 7 ? 1u : 0u) << 24; // P2: /14 single channel, /7 dual channel
-	val |= p1 << 16;                         // P1 for FPx0
-	val |= 3u << 13;                         // reference: SSC input
-	val |= p1;                               // P1 for FPx1
+	uint32_t val = (p1 << 16) | p1; // P1 for FPx0 and FPx1
+	if (type == LVDS) {
+		val |= 2u << 26;                         // mode: LVDS
+		val |= (params.p2 == 7 ? 1u : 0u) << 24; // P2: /14 single channel, /7 dual channel
+		val |= 3u << 13;                         // reference: SSC input
+	} else {
+		val |= 1u << 30;                         // high speed IO clock, required for HDMI
+		val |= 1u << 26;                         // mode: non-LVDS
+		val |= (params.p2 == 5 ? 1u : 0u) << 24; // P2: /10 up to 225 MHz, /5 above
+		// reference: DREFCLK (000b); HDMI multiplier: 1x (000b)
+	}
 	return val;
+}
+
+// The PIPECONF and FDI_RX_CTL encoding of the bits per color.
+static uint32_t bpc_value(uint32_t bpc) {
+	switch (bpc) {
+		case 6:
+			return 0b010;
+		case 8:
+			return 0b000;
+	}
+	lil_panic("ivb: unsupported bpc");
+}
+
+// FDI runs at 2.7 GHz per lane, 270 MHz in symbols of 8 bits.
+static constexpr uint32_t fdi_link_clock = 270000;
+static constexpr uint32_t fdi_max_lanes = 4;
+
+// The FDI lanes needed for the pixel clock in kHz at bpp, with 5% headroom for spread spectrum.
+static uint32_t fdi_lanes(uint32_t pixel_clock, uint32_t bpp) {
+	uint64_t bps = uint64_t{pixel_clock} * bpp * 21 / 20;
+	uint64_t lane_bps = uint64_t{fdi_link_clock} * 8;
+	return static_cast<uint32_t>((bps + lane_bps - 1) / lane_bps);
 }
 
 // PCH_DREF_CONTROL: the integrated 120 MHz non-spread source, which the PCH DPLLs use for
@@ -265,12 +303,14 @@ static void program_dref(Gpu *gpu, bool ssc) {
 	}
 }
 
-// FDI data and link M/N for 6 bpc over one lane at 270 MHz, with a TU size of 64.
-static void write_fdi_m_n(volatile uint32_t *data_m, uint32_t pixel_clock) {
+// FDI data and link M/N for bpp over the given lanes, with a TU size of 64.
+static void
+write_fdi_m_n(volatile uint32_t *data_m, uint32_t pixel_clock, uint32_t bpp, uint32_t lanes) {
 	uint64_t clock = pixel_clock;
-	data_m[0] = (0b111111 << 25) | (uint32_t)(clock * 18 * 0x800000 / (270000 * 8));
+	uint64_t link_bits = uint64_t{fdi_link_clock} * lanes * 8;
+	data_m[0] = (0b111111 << 25) | (uint32_t)(clock * bpp * 0x800000 / link_bits);
 	data_m[1] = 0x800000;
-	data_m[4] = (uint32_t)(clock * 0x100000 / 270000);
+	data_m[4] = (uint32_t)(clock * 0x100000 / fdi_link_clock);
 	data_m[5] = 0x100000;
 }
 
@@ -564,11 +604,12 @@ template <Generation G>
 LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	auto crtc = this;
 
-	// TODO: support modesetting connectors other than LVDS.
-	if (crtc->connector->type != LVDS) {
-		lil_log(ERROR, "ivb: modesetting is only supported on LVDS\n");
+	auto type = crtc->connector->type;
+	if (type != LVDS && type != HDMI) {
+		lil_log(ERROR, "ivb: modesetting is only supported on LVDS and HDMI\n");
 		return LIL_UNSUPPORTED;
 	}
+	bool lvds = type == LVDS;
 
 	// Start from a CRTC that holds nothing, so that a failed modeset leaves it disabled.
 	disable(gpu);
@@ -581,7 +622,16 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	}
 	LilModeInfo mode = crtc->current_mode;
 	uint32_t fp_val = pch_fp_value(params);
-	uint32_t dpll_val = pch_lvds_dpll_value(params);
+	uint32_t dpll_val = pch_dpll_value(params, type);
+
+	// TODO: take the LVDS panel's bpc from the VBT, and use 12 bpc on HDMI sinks that support it.
+	uint32_t bpc = lvds ? 6 : 8;
+	uint32_t bpp = 3 * bpc;
+	uint32_t lanes = fdi_lanes(mode.clock, bpp);
+	if (lanes > fdi_max_lanes) {
+		lil_log(ERROR, "ivb: %u kHz at %u bpp needs %u FDI lanes\n", mode.clock, bpp, lanes);
+		return LIL_NO_RESOURCES;
+	}
 
 	auto binding = claim(gpu, crtc, fp_val, dpll_val);
 	if (!binding) {
@@ -593,12 +643,31 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 
 	volatile uint32_t *pp_control = (uint32_t *)(gpu->mmio_start + PP_CONTROL);
 	volatile uint32_t *pp_status = (uint32_t *)(gpu->mmio_start + PP_STATUS);
-	*pp_control |= 0xABCD0000; // unlock the panel power sequencer registers
 
-	// LVDS port on the pipe's transcoder with active-low syncs
-	// TODO: take sync polarity, 18/24 bit and channel count from the mode/VBT
-	volatile uint32_t *lvds_ctl = (uint32_t *)(gpu->mmio_start + LVDS_CTL);
-	*lvds_ctl = (*lvds_ctl & ~(3u << 29)) | (pipe << 29) | (1 << 21) | (1 << 20);
+	// Configure the port, which is enabled once the transcoder is.
+	if (lvds) {
+		*pp_control |= 0xABCD0000; // unlock the panel power sequencer registers
+
+		// LVDS port on the pipe's transcoder with active-low syncs
+		// TODO: take sync polarity, 18/24 bit and channel count from the mode/VBT
+		volatile uint32_t *lvds_ctl = (uint32_t *)(gpu->mmio_start + LVDS_CTL);
+		*lvds_ctl = (*lvds_ctl & ~(3u << 29)) | (pipe << 29) | (1 << 21) | (1 << 20);
+	} else {
+		// DVI, as the HDMI mode only makes sense with infoframes or audio.
+		// TODO: HDMI mode with an AVI infoframe for sinks that support it.
+		using regs::pch::HDMI_CTL;
+		regs::write<HDMI_CTL>(
+		    gpu->mmio(),
+		    ivb::hdmi::port(crtc->connector),
+		    HDMI_CTL::TranscoderSelect{static_cast<HDMI_CTL::Transcoder>(pipe)},
+		    HDMI_CTL::ColorFormat{HDMI_CTL::Bpc::Eight},
+		    HDMI_CTL::Encoding{HDMI_CTL::EncodingType::Tmds},
+		    HDMI_CTL::HdmiOrDviSelect{HDMI_CTL::Mode::Dvi},
+		    // EDID sync polarity: 0 unspecified, 1 negative, 2 positive
+		    HDMI_CTL::VsyncActiveHigh{mode.vsyncPolarity == 2},
+		    HDMI_CTL::HsyncActiveHigh{mode.hsyncPolarity == 2}
+		);
+	}
 
 	// 2: The PCH clock reference source and SSC modulator are enabled by ivb::init_display().
 
@@ -635,12 +704,13 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 
 	volatile uint32_t *pipe_m_1 =
 	    (uint32_t *)(gpu->mmio_start + M_1_VALUE_BASE + 0x1000 * crtc->pipe_id);
-	write_fdi_m_n(pipe_m_1, mode.clock);
+	write_fdi_m_n(pipe_m_1, mode.clock, bpp, lanes);
 
-	// 6 bpc with dithering; don't inherit anything else (e.g. the gamma mode) from the firmware
+	// Dither down to the 6 bpc of LVDS panels; don't inherit anything else (e.g. the gamma mode)
+	// from the firmware.
 	volatile uint32_t *pipe_config =
 	    (uint32_t *)(gpu->mmio_start + PIPE_CONF_BASE + crtc->pipe_id * 0x1000);
-	*pipe_config = 0x50;
+	*pipe_config = (bpc_value(bpc) << 5) | (bpc < 8 ? (1u << 4) : 0);
 
 	// 4: If enabling port on PCH:
 	// a: Enable PCH FDI Receiver PLL, wait for warmup plus DMI latency
@@ -656,7 +726,8 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	volatile uint32_t *dpll_sel = reg(gpu, DPLL_SEL);
 	uint32_t val = *fdi_rx_ctl;
 	val &= ~((7 << 19) | (7 << 16));
-	val |= 2 << 16; // 6 bpc
+	val |= (lanes - 1) << 19;
+	val |= bpc_value(bpc) << 16;
 	*fdi_rx_ctl = val | FDI_RX_PLL_ENABLE;
 	(void)*fdi_rx_ctl;
 	lil_sleep(10);
@@ -749,6 +820,7 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 			/* enable CPU FDI TX and PCH FDI RX */
 			temp = *fdi_tx_ctl;
 			temp &= ~FDI_DP_PORT_WIDTH_MASK;
+			temp |= (lanes - 1) << 19;
 			temp |= tx_train_1;
 			temp &= ~FDI_LINK_TRAIN_VOL_EMP_MASK;
 			temp |= snb_b_fdi_train_param[i / 2];
@@ -841,7 +913,7 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 
 		volatile uint32_t *pch_pipe_m_1 =
 		    (uint32_t *)(gpu->mmio_start + PCH_M_1 + 0x1000 * crtc->pipe_id);
-		write_fdi_m_n(pch_pipe_m_1, mode.clock);
+		write_fdi_m_n(pch_pipe_m_1, mode.clock, bpp, lanes);
 		// the following procedure is not documented in the intel PRMs
 		uint32_t temp = *fdi_tx_ctl;
 		temp &= ~tx_train_none;
@@ -869,11 +941,14 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 		lil_sleep(100);
 	}
 
-	volatile uint32_t *pch_lvds = (uint32_t *)(gpu->mmio_start + 0xE1180);
-	*pch_lvds |= (1 << 31);
+	// 10: Enable the port
+	crtc->connector->set_state(
+	    gpu, crtc->connector, crtc->connector->get_state(gpu, crtc->connector) | (1u << 31)
+	);
+	(void)crtc->connector->get_state(gpu, crtc->connector);
 
-	*pch_lvds;
-	(void)pch_lvds;
+	if (!lvds)
+		return LIL_SUCCESS;
 
 	// 11: Enable panel power through panel power sequencing
 	set_mask(pp_control, 1, PP_ON);
