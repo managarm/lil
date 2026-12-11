@@ -91,6 +91,14 @@
 #define DPLL_VCO_ENABLE (1u << 31)
 #define DPLLA_CTL 0xC6014
 #define DPLLB_CTL 0xC6018
+#define WM0_PIPE_BASE 0x45100
+#define WM0_PIPE_C 0x45200
+#define WM_LP_BASE 0x45108
+#define WM_LP_ENABLE (1u << 31)
+#define DE_IMR 0x44004
+#define DE_IIR 0x44008
+#define ERR_INT 0x44040
+#define SERR_INT 0xC4040
 #define PCH_FP0_BASE 0xC6040
 #define PCH_FP1_BASE 0xC6044
 #define pch_fp_off 0x8
@@ -541,6 +549,86 @@ void put_dpll(GpuImpl<G> *gpu, LilCrtc *crtc) {
 	set_mask(dpll_ctl(gpu, gpu->pipes[crtc->pipe_id].dpll), 0, DPLL_VCO_ENABLE);
 }
 
+// The default of the main watermarks, which the PRM gives as safe for every mode that the memory
+// configuration supports.
+//
+// SNB: IHD-OS-V3 Pt2-05 11, 2.8 Display Watermark Registers, pp. 50-51
+// IVB: IHD-OS-V3 Pt3-05 12, WM_PIPE_A to WM_PIPE_C, pp. 33-34
+constexpr uint32_t wm0_default = 0x00783818;
+
+uint32_t wm0_reg(uint32_t pipe) { return pipe == 2 ? WM0_PIPE_C : WM0_PIPE_BASE + 4 * pipe; }
+
+// WM1 to WM3, the low power watermarks.
+constexpr uint32_t num_lp_wm = 3;
+
+// The low power watermarks are only used with a single pipe enabled. lil does not compute them
+// yet, so it keeps the firmware's, which were computed for the LVDS panel, while the LVDS panel is
+// the only display, and disables them otherwise. Returns whether any were disabled.
+//
+// TODO: compute the low power watermarks from the memory latencies.
+// SNB: IHD-OS-V3 Pt2-05 11, 2.8.3 WM1 to 2.8.5 WM3, pp. 52-54
+template <Generation G>
+bool update_lp_watermarks(GpuImpl<G> *gpu) {
+	size_t active = 0;
+	LilCrtc *only = nullptr;
+	for (auto &slot : gpu->pipes) {
+		if (slot.crtc) {
+			active++;
+			only = slot.crtc;
+		}
+	}
+
+	// They are enabled from WM1 up and disabled from WM3 down, as WM n+1 must be disabled while
+	// WM n is.
+	if (active == 1 && only->connector->type == LVDS) {
+		for (uint32_t i = 0; i < num_lp_wm; i++)
+			*reg(gpu, WM_LP_BASE + 4 * i) = gpu->firmware_lp_wm[i];
+		return false;
+	}
+
+	bool disabled = false;
+	for (uint32_t i = num_lp_wm; i-- > 0;) {
+		volatile uint32_t *wm = reg(gpu, WM_LP_BASE + 4 * i);
+		disabled |= (*wm & WM_LP_ENABLE) != 0;
+		set_mask(wm, 0, WM_LP_ENABLE);
+	}
+	return disabled;
+}
+
+// The FIFO underrun status bits of a CPU pipe and of a PCH transcoder. SNB reports pipe underruns
+// in DEIIR, which only latches them while they are unmasked in DEIMR; IVB reports them in ERR_INT.
+//
+// SNB: IHD-OS-V3 Pt2-05 11, 2.5.1 Display Engine Interrupt Registers Bit Definition, pp. 24-25
+// IVB: IHD-OS-V3 Pt3-05 12, 3.4.4 ERR_INT, p. 24; IHD-OS-V3 Pt4-05 12, 2.1.7 SERR_INT, p. 13
+template <Generation G>
+uint32_t pipe_underrun_reg() {
+	return G == Generation::SandyBridge ? DE_IIR : ERR_INT;
+}
+
+template <Generation G>
+uint32_t pipe_underrun_bit(uint32_t pipe) {
+	return G == Generation::SandyBridge ? 1u << (8 * pipe) : 1u << (3 * pipe);
+}
+
+uint32_t transcoder_underrun_bit(uint32_t transcoder) { return 1u << (3 * transcoder); }
+
+// Logs FIFO underruns of the pipe or its PCH transcoder in the frames after a modeset, which leave
+// the display partly or entirely black.
+template <Generation G>
+void report_underruns(GpuImpl<G> *gpu, uint32_t pipe) {
+	volatile uint32_t *pipe_status = reg(gpu, pipe_underrun_reg<G>());
+	volatile uint32_t *pch_status = reg(gpu, SERR_INT);
+	// Underruns while the pipe comes up are expected, so only the following frames count.
+	*pipe_status = pipe_underrun_bit<G>(pipe);
+	*pch_status = transcoder_underrun_bit(pipe);
+	lil_sleep(50);
+
+	if (*pipe_status & pipe_underrun_bit<G>(pipe))
+		lil_log(WARNING, "ivb: FIFO underrun on pipe %c\n", 'A' + pipe);
+	if (*pch_status & transcoder_underrun_bit(pipe))
+		lil_log(WARNING, "ivb: FIFO underrun on PCH transcoder %c\n", 'A' + pipe);
+}
+
 // Returns the pipe of the CRTC; its DPLL must have been put already.
 template <Generation G>
 void unbind(GpuImpl<G> *gpu, LilCrtc *crtc) {
@@ -559,6 +647,15 @@ template <Generation G>
     requires GenIn<G, regs::SNB | regs::IVB>
 void init_display(GpuImpl<G> *gpu) {
 	constexpr uint32_t num_pipes = regs::all<regs::Pipe, G>.size();
+
+	// The firmware's low power watermarks are kept for the LVDS panel if they were computed for
+	// it, i.e. if the panel was the only display that the firmware lit.
+	uint32_t firmware_pipes = 0;
+	for (uint32_t pipe = 0; pipe < num_pipes; pipe++)
+		firmware_pipes += (*reg(gpu, PIPE_CONF_BASE + pipe * 0x1000) & PIPE_ENABLE) != 0;
+	bool firmware_lvds = (*reg(gpu, LVDS_CTL) & LVDS_PORT_EN) && firmware_pipes == 1;
+	for (uint32_t i = 0; i < num_lp_wm; i++)
+		gpu->firmware_lp_wm[i] = firmware_lvds ? *reg(gpu, WM_LP_BASE + 4 * i) : 0;
 
 	// Turn off whatever the firmware left enabled, so that each CRTC only needs to disable what
 	// it enabled itself.
@@ -579,6 +676,15 @@ void init_display(GpuImpl<G> *gpu) {
 	for (uint32_t dpll = 0; dpll < gpu->dplls.size(); dpll++)
 		set_mask(dpll_ctl(gpu, dpll), 0, DPLL_VCO_ENABLE);
 	disable_fdi_plls(gpu, num_pipes);
+
+	update_lp_watermarks(gpu);
+
+	// SNB only latches pipe FIFO underruns in DEIIR while they are unmasked. They stay disabled in
+	// DEIER, so they don't raise interrupts.
+	if constexpr (G == Generation::SandyBridge) {
+		for (uint32_t pipe = 0; pipe < num_pipes; pipe++)
+			set_mask(reg(gpu, DE_IMR), 0, pipe_underrun_bit<G>(pipe));
+	}
 
 	// 11, 12 of the disable sequence and 2 of the enable sequence: the PCH reference clocks are
 	// set up once, here, as the DPLLs of all pipes run from them.
@@ -631,6 +737,7 @@ void CrtcOps<G>::disable(GpuImpl<G> *gpu) {
 	*reg(gpu, TRANS_WORKAROUND_REG_BASE + pipe * trans_workwaround_off) &= ~(3u << 27);
 
 	unbind(gpu, crtc);
+	update_lp_watermarks(gpu);
 	lil_sleep(100);
 }
 
@@ -673,6 +780,12 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	}
 	uint32_t pipe = binding->pipe;
 	uint32_t dpll = binding->dpll;
+
+	// The low power watermarks must be off before a second pipe is enabled, which takes a vblank
+	// of the pipe that is already running.
+	if (update_lp_watermarks(gpu))
+		lil_sleep(20);
+	*reg(gpu, wm0_reg(pipe)) = wm0_default;
 
 	volatile uint32_t *pp_control = (uint32_t *)(gpu->mmio_start + PP_CONTROL);
 	volatile uint32_t *pp_status = (uint32_t *)(gpu->mmio_start + PP_STATUS);
@@ -980,18 +1093,19 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	);
 	(void)crtc->connector->get_state(gpu, crtc->connector);
 
-	if (!lvds)
-		return LIL_SUCCESS;
+	if (lvds) {
+		// 11: Enable panel power through panel power sequencing
+		set_mask(pp_control, 1, PP_ON);
+		// 12: Wait for panel power sequencing to reach enabled steady state
+		wait_mask(pp_status, 1, PP_STATUS_ON);
+		// 15: Enable panel backlight
+		// set_mask(backlight_pwm_data, 1, 0xffff);
+		volatile uint32_t *cpu_backlight_ctl = (uint32_t *)(gpu->mmio_start + BLC_PWM_CPU_CTL);
+		*cpu_backlight_ctl = 0xffff;
+		set_mask(pp_control, 1, (1 << 2));
+	}
 
-	// 11: Enable panel power through panel power sequencing
-	set_mask(pp_control, 1, PP_ON);
-	// 12: Wait for panel power sequencing to reach enabled steady state
-	wait_mask(pp_status, 1, PP_STATUS_ON);
-	// 15: Enable panel backlight
-	// set_mask(backlight_pwm_data, 1, 0xffff);
-	volatile uint32_t *cpu_backlight_ctl = (uint32_t *)(gpu->mmio_start + BLC_PWM_CPU_CTL);
-	*cpu_backlight_ctl = 0xffff;
-	set_mask(pp_control, 1, (1 << 2));
+	report_underruns(gpu, pipe);
 	return LIL_SUCCESS;
 }
 
