@@ -88,6 +88,8 @@
 #define FDI_RX_IIR 0xf0014
 #define TRANS_DP_CTL_BASE 0xE0300
 #define TRANS_DP_ENABLE (1u << 31)
+#define TRANS_DP_PORT_SEL_MASK (3u << 29)
+#define TRANS_DP_PORT_SEL_NONE (3u << 29)
 #define DPLL_VCO_ENABLE (1u << 31)
 #define DPLLA_CTL 0xC6014
 #define DPLLB_CTL 0xC6018
@@ -452,7 +454,12 @@ void disable_pch_transcoder(Gpu *gpu, uint32_t transcoder) {
 	    0,
 	    TRANS_WORKAROUND_TIMING_OVERRIDE
 	);
-	set_mask(reg(gpu, TRANS_DP_CTL_BASE + transcoder * trans_reg_off), 0, TRANS_DP_ENABLE);
+	// The port select must be None whenever the DisplayPort output is disabled.
+	//
+	// SNB: IHD-OS-V3 Pt3-05 11, 3.4.1 TRANS_DP_CTL, p. 72
+	volatile uint32_t *trans_dp_ctl = reg(gpu, TRANS_DP_CTL_BASE + transcoder * trans_reg_off);
+	*trans_dp_ctl =
+	    (*trans_dp_ctl & ~(TRANS_DP_ENABLE | TRANS_DP_PORT_SEL_MASK)) | TRANS_DP_PORT_SEL_NONE;
 }
 
 // DPLL_SEL, per transcoder: enable bit 3/7/11 and DPLL select bit 0/4/8 (0 = DPLL A, 1 = DPLL B).
