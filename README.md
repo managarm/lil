@@ -13,7 +13,7 @@ Currently, `lil` is in active development. It might or might not work on your ha
 | Family | Platform | Display version | VGA | LVDS | SDVO | eDP | DP | HDMI | DSI | Type-C |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **PCH split (ILK-style)** | Ironlake | 5 | 🔴 | 🔴 | 🔴 | 🔴 | 🔴 | 🔴 | ➖ | ➖ |
-| | Sandy Bridge | 6 | 🔴 | ✅ | 🔴 | 🔴 | 🔴 | ✅ | ➖ | ➖ |
+| | Sandy Bridge | 6 | 🔴 | ✅ | 🔴 | 🔴 | ✅ | ✅ | ➖ | ➖ |
 | | Ivy Bridge | 7 | 🔴 | ✅ | 🔴 | 🔴 | 🔴 | 🔴 | ➖ | ➖ |
 | **DDI (HSW-style)** | Haswell | 7 | 🔴¹ | ➖ | ➖ | 🔴 | 🔴 | 🔴 | ➖ | ➖ |
 | | Broadwell | 8 | 🔴¹ | ➖ | ➖ | 🔴 | 🔴 | 🔴 | ➖ | ➖ |

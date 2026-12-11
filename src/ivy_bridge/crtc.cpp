@@ -6,6 +6,7 @@
 #include "regs/pch_display.hpp"
 #include "src/gpu.hpp"
 #include "src/ivy_bridge/digital-port.hpp"
+#include "src/ivy_bridge/dp.hpp"
 #include "src/ivy_bridge/ivb.hpp"
 
 #define BLC_PWM_CTL 0x48250
@@ -90,6 +91,11 @@
 #define TRANS_DP_ENABLE (1u << 31)
 #define TRANS_DP_PORT_SEL_MASK (3u << 29)
 #define TRANS_DP_PORT_SEL_NONE (3u << 29)
+#define TRANS_DP_PORT_SEL_SHIFT 29
+#define TRANS_DP_ENH_FRAMING (1u << 18)
+#define TRANS_DP_BPC_SHIFT 9
+#define TRANS_DP_VSYNC_ACTIVE_HIGH (1u << 4)
+#define TRANS_DP_HSYNC_ACTIVE_HIGH (1u << 3)
 #define DPLL_VCO_ENABLE (1u << 31)
 #define DPLLA_CTL 0xC6014
 #define DPLLB_CTL 0xC6018
@@ -340,8 +346,9 @@ struct ModeConfig {
 	// The FDI link from the CPU pipe to the PCH transcoder, whose M/N the CPU pipe takes.
 	uint32_t fdi_lanes;
 	LinkMN fdi_m_n;
-	// The PCH transcoder's M/N, which only DisplayPort uses.
+	// The PCH transcoder's M/N and the DisplayPort link, which only DisplayPort has.
 	std::optional<LinkMN> transcoder_m_n;
+	std::optional<ivb::dp::Link> dp_link;
 };
 
 // The PCH DPLL for an LVDS or HDMI connector, which runs at the pixel clock.
@@ -369,7 +376,36 @@ compute_hdmi_config(const LilConnector *con, const LilModeInfo &mode, ModeConfig
 	return compute_pixel_dpll(con, mode, config);
 }
 
-static LilError compute_config(const LilConnector *con, const LilModeInfo &mode, ModeConfig *out) {
+// For DisplayPort, the PCH DPLL runs at the link's symbol clock, with the divisors that Linux
+// uses: 120 MHz * 81 / 3 / 20 = 162 MHz and 120 MHz * 90 / 4 / 10 = 270 MHz.
+static constexpr PllParams dp_dpll_162 = {.n = 1, .m1 = 12, .m2 = 9, .p1 = 2, .p2 = 10};
+static constexpr PllParams dp_dpll_270 = {.n = 2, .m1 = 14, .m2 = 8, .p1 = 1, .p2 = 10};
+
+// The sink's capabilities come from what the connector last read, so that checks don't talk to
+// the sink.
+static LilError
+compute_dp_config(Gpu *gpu, const LilConnector *con, const LilModeInfo &mode, ModeConfig *config) {
+	ivb::dp::SinkCaps caps;
+	if (auto err = ivb::dp::sink_caps(gpu, con, &caps); err != LIL_SUCCESS)
+		return err;
+
+	// TODO: fall back to 6 bpc where the link is too slow for 8.
+	config->bpc = 8;
+	uint32_t bpp = 3 * config->bpc;
+	auto link = ivb::dp::choose_link(caps, mode.clock, bpp);
+	if (!link)
+		return LIL_NO_RESOURCES;
+
+	PllParams params = link->link_clock == 162000 ? dp_dpll_162 : dp_dpll_270;
+	config->fp = pch_fp_value(params);
+	config->dpll = pch_dpll_value(params, DISPLAYPORT);
+	config->dp_link = *link;
+	config->transcoder_m_n = compute_link_m_n(mode.clock, bpp, link->link_clock, link->lanes);
+	return LIL_SUCCESS;
+}
+
+static LilError
+compute_config(Gpu *gpu, const LilConnector *con, const LilModeInfo &mode, ModeConfig *out) {
 	if (mode.clock > ivb::max_pipe_pixel_clock)
 		return LIL_NO_RESOURCES;
 
@@ -381,6 +417,9 @@ static LilError compute_config(const LilConnector *con, const LilModeInfo &mode,
 			break;
 		case HDMI:
 			err = compute_hdmi_config(con, mode, &config);
+			break;
+		case DISPLAYPORT:
+			err = compute_dp_config(gpu, con, mode, &config);
 			break;
 		default:
 			return LIL_UNSUPPORTED;
@@ -788,8 +827,12 @@ void CrtcOps<G>::disable(GpuImpl<G> *gpu) {
 	// or at least underrun reporting since there is apparently an hw bug
 	// that raises them during modesetting.
 
+	bool dp = crtc->connector->type == DISPLAYPORT;
 	if (crtc->connector->type == LVDS)
 		disable_panel(gpu);
+	// The sink goes to sleep while it still gets pixels, as Linux does it.
+	if (dp)
+		ivb::dp::set_sink_power(gpu, crtc->connector, false);
 
 	disable_pipe(gpu, pipe);
 
@@ -798,9 +841,13 @@ void CrtcOps<G>::disable(GpuImpl<G> *gpu) {
 	lil_assert(crtc->connector->on_pch);
 	disable_fdi(gpu, pipe);
 	lil_sleep(1);
-	crtc->connector->set_state(
-	    gpu, crtc->connector, crtc->connector->get_state(gpu, crtc->connector) & ~(1u << 31)
-	);
+	if (dp) {
+		ivb::dp::disable_port(gpu, crtc->connector);
+	} else {
+		crtc->connector->set_state(
+		    gpu, crtc->connector, crtc->connector->get_state(gpu, crtc->connector) & ~(1u << 31)
+		);
+	}
 	lil_sleep(1);
 	disable_pch_transcoder(gpu, pipe);
 	deselect_dpll(gpu, pipe);
@@ -829,7 +876,7 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	lil_sleep(10);
 	LilModeInfo mode = crtc->current_mode;
 	ModeConfig config;
-	if (auto err = compute_config(crtc->connector, mode, &config); err != LIL_SUCCESS) {
+	if (auto err = compute_config(gpu, crtc->connector, mode, &config); err != LIL_SUCCESS) {
 		lil_log(
 		    ERROR,
 		    "ivb: connector %u cannot drive %dx%d at %u kHz (error %d)\n",
@@ -871,7 +918,7 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 		// TODO: take sync polarity, 18/24 bit and channel count from the mode/VBT
 		volatile uint32_t *lvds_ctl = (uint32_t *)(gpu->mmio_start + LVDS_CTL);
 		*lvds_ctl = (*lvds_ctl & ~(3u << 29)) | (pipe << 29) | (1 << 21) | (1 << 20);
-	} else {
+	} else if (crtc->connector->type == HDMI) {
 		// DVI, as the HDMI mode only makes sense with infoframes or audio.
 		// TODO: HDMI mode with an AVI infoframe for sinks that support it.
 		using regs::pch::HDMI_CTL;
@@ -1150,6 +1197,20 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 		set_mask(fdi_rx_ctl, 1, (1 << 27) | (1 << 26));
 		(void)*fdi_rx_ctl;
 		lil_sleep(100);
+
+		if (config.dp_link) {
+			uint32_t port = std::to_underlying(ivb::digital_port(crtc->connector));
+			uint32_t trans_dp = TRANS_DP_ENABLE | (port << TRANS_DP_PORT_SEL_SHIFT)
+			                    | (bpc_value(bpc) << TRANS_DP_BPC_SHIFT);
+			if (config.dp_link->enhanced_framing)
+				trans_dp |= TRANS_DP_ENH_FRAMING;
+			// EDID sync polarity: 0 unspecified, 1 negative, 2 positive
+			if (mode.hsyncPolarity == 2)
+				trans_dp |= TRANS_DP_HSYNC_ACTIVE_HIGH;
+			if (mode.vsyncPolarity == 2)
+				trans_dp |= TRANS_DP_VSYNC_ACTIVE_HIGH;
+			*reg(gpu, TRANS_DP_CTL_BASE + pipe * trans_reg_off) = trans_dp;
+		}
 		// h: Enable PCH transcoder
 		temp = *pch_trans_workaround;
 		temp |= (1u << 31);
@@ -1161,11 +1222,19 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 		lil_sleep(100);
 	}
 
-	// 10: Enable the port
-	crtc->connector->set_state(
-	    gpu, crtc->connector, crtc->connector->get_state(gpu, crtc->connector) | (1u << 31)
-	);
-	(void)crtc->connector->get_state(gpu, crtc->connector);
+	// 10: Enable the port; a DisplayPort port also trains its link.
+	if (config.dp_link) {
+		if (auto err = ivb::dp::enable_port(gpu, crtc->connector, *config.dp_link);
+		    err != LIL_SUCCESS) {
+			disable(gpu);
+			return err;
+		}
+	} else {
+		crtc->connector->set_state(
+		    gpu, crtc->connector, crtc->connector->get_state(gpu, crtc->connector) | (1u << 31)
+		);
+		(void)crtc->connector->get_state(gpu, crtc->connector);
+	}
 
 	if (lvds) {
 		// 11: Enable panel power through panel power sequencing
@@ -1204,7 +1273,8 @@ GpuOps<G>::check_crtc_modes(size_t count, LilCrtc *const *crtcs, const LilModeIn
 
 	for (size_t i = 0; i < count; i++) {
 		ModeConfig config;
-		if (auto err = compute_config(crtcs[i]->connector, modes[i], &config); err != LIL_SUCCESS)
+		if (auto err = compute_config(this, crtcs[i]->connector, modes[i], &config);
+		    err != LIL_SUCCESS)
 			return err;
 
 		bool shared = false;
