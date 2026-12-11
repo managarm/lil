@@ -37,9 +37,9 @@ constexpr uint32_t lane_counts[] = {1, 2, 4};
 // The modes reported per connector, as many as managarm looks at.
 constexpr size_t max_modes = 4;
 
-// The bits per pixel that modes are reported for.
-// TODO: fall back to 18 bpp where the link is too slow.
-constexpr uint32_t bpp = 24;
+// Modes are reported if they fit at 18 bpp, as modesets fall back from 8 to 6 bpc where the link
+// is too slow.
+constexpr uint32_t min_bpp = 18;
 
 // LINK_BW_SET and MAX_LINK_RATE count the link rate in 0.27 Gbps, i.e. the symbol clock in 27 MHz.
 constexpr uint32_t link_rate_unit = 27000;
@@ -293,10 +293,10 @@ dp_aux::Channel aux_channel(Gpu *gpu, const LilConnector *connector) {
 	};
 }
 
-LilError read_sink_caps(Gpu *gpu, const LilConnector *connector, SinkCaps *caps) {
-	auto &cache = connector->encoder->dp;
-	cache.dp_lane_count = 0;
+namespace {
 
+// Reads the sink's capabilities without touching the kept link limits.
+LilError read_dpcd_caps(Gpu *gpu, const LilConnector *connector, SinkCaps *caps) {
 	uint8_t dpcd[TRAINING_AUX_RD_INTERVAL + 1] = {};
 	auto err = dp_aux::native_read(gpu, aux_channel(gpu, connector), DPCD_REV, dpcd, sizeof(dpcd));
 	if (err != LIL_SUCCESS)
@@ -327,7 +327,19 @@ LilError read_sink_caps(Gpu *gpu, const LilConnector *connector, SinkCaps *caps)
 	    .enhanced_framing = (dpcd[MAX_LANE_COUNT] & MAX_LANE_COUNT_ENHANCED_FRAME_CAP) != 0,
 	    .training_aux_rd_interval = dpcd[TRAINING_AUX_RD_INTERVAL],
 	};
+	return LIL_SUCCESS;
+}
 
+} // namespace
+
+LilError read_sink_caps(Gpu *gpu, const LilConnector *connector, SinkCaps *caps) {
+	auto &cache = connector->encoder->dp;
+	cache.dp_lane_count = 0;
+	if (auto err = read_dpcd_caps(gpu, connector, caps); err != LIL_SUCCESS)
+		return err;
+
+	uint32_t link_clock = caps->link_clock;
+	uint32_t lanes = caps->lanes;
 	cache.dp_max_link_rate = static_cast<uint8_t>(link_clock / link_rate_unit);
 	cache.dp_lane_count = static_cast<uint8_t>(lanes);
 	cache.support_enhanced_frame_caps = caps->enhanced_framing;
@@ -348,6 +360,30 @@ LilError sink_caps(Gpu *gpu, const LilConnector *connector, SinkCaps *caps) {
 	    .training_aux_rd_interval = 0,
 	};
 	return LIL_SUCCESS;
+}
+
+bool lower_link_limits(Gpu *gpu, const LilConnector *connector, const Link &failed) {
+	auto &cache = connector->encoder->dp;
+	if (failed.link_clock > link_clocks[0]) {
+		uint32_t lower = link_clocks[0];
+		for (uint32_t clock : link_clocks) {
+			if (clock < failed.link_clock)
+				lower = clock;
+		}
+		cache.dp_max_link_rate = static_cast<uint8_t>(lower / link_rate_unit);
+		cache.dp_lane_count = static_cast<uint8_t>(failed.lanes);
+		return true;
+	}
+
+	if (failed.lanes > 1) {
+		SinkCaps caps;
+		if (read_sink_caps(gpu, connector, &caps) != LIL_SUCCESS)
+			return false;
+		cache.dp_lane_count = static_cast<uint8_t>(failed.lanes / 2);
+		return true;
+	}
+
+	return false;
 }
 
 std::optional<Link> choose_link(const SinkCaps &caps, uint32_t pixel_clock, uint32_t bpp) {
@@ -403,8 +439,9 @@ LilError enable_port(GpuImpl<G> *gpu, LilConnector *connector, const Link &link)
 
 	set_sink_power(gpu, connector, true);
 
+	// The kept link limits may have been lowered after a failed training, so leave them alone.
 	SinkCaps caps;
-	if (auto err = read_sink_caps(gpu, connector, &caps); err != LIL_SUCCESS)
+	if (auto err = read_dpcd_caps(gpu, connector, &caps); err != LIL_SUCCESS)
 		return err;
 
 	// LINK_BW_SET and LANE_COUNT_SET, then DOWNSPREAD_CTRL and MAIN_LINK_CHANNEL_CODING_SET; the
@@ -456,7 +493,7 @@ bool is_connected(Gpu *gpu, LilConnector *connector) {
 	return read_sink_caps(gpu, connector, &caps) == LIL_SUCCESS;
 }
 
-// The modes of the sink's EDID that the link, FDI and the pipe can carry at 24 bpp.
+// The modes of the sink's EDID that the link, FDI and the pipe can carry at 6 bpc.
 LilConnectorInfo get_connector_info(Gpu *gpu, LilConnector *connector) {
 	auto modes = static_cast<LilModeInfo *>(lil_malloc(sizeof(LilModeInfo) * max_modes));
 	memset(modes, 0, sizeof(LilModeInfo) * max_modes);
@@ -477,9 +514,9 @@ LilConnectorInfo get_connector_info(Gpu *gpu, LilConnector *connector) {
 		cta = extension;
 
 	// Each lane carries 8 bits per symbol.
-	auto link_max = static_cast<uint32_t>(uint64_t{caps.link_clock} * caps.lanes * 8 / bpp);
+	auto link_max = static_cast<uint32_t>(uint64_t{caps.link_clock} * caps.lanes * 8 / min_bpp);
 	uint32_t max_clock =
-	    std::min({link_max, ivb::max_fdi_pixel_clock(bpp), ivb::max_pipe_pixel_clock});
+	    std::min({link_max, ivb::max_fdi_pixel_clock(min_bpp), ivb::max_pipe_pixel_clock});
 
 	size_t count = edid::collect_modes(&edid, cta, 0, max_clock, modes, max_modes);
 	if (!count)

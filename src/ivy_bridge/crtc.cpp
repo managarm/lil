@@ -389,12 +389,18 @@ compute_dp_config(Gpu *gpu, const LilConnector *con, const LilModeInfo &mode, Mo
 	if (auto err = ivb::dp::sink_caps(gpu, con, &caps); err != LIL_SUCCESS)
 		return err;
 
-	// TODO: fall back to 6 bpc where the link is too slow for 8.
-	config->bpc = 8;
-	uint32_t bpp = 3 * config->bpc;
-	auto link = ivb::dp::choose_link(caps, mode.clock, bpp);
+	// 8 bpc, or 6 bpc with dithering where the link is too slow for 8.
+	std::optional<ivb::dp::Link> link;
+	for (uint32_t bpc : {8u, 6u}) {
+		link = ivb::dp::choose_link(caps, mode.clock, 3 * bpc);
+		if (link) {
+			config->bpc = bpc;
+			break;
+		}
+	}
 	if (!link)
 		return LIL_NO_RESOURCES;
+	uint32_t bpp = 3 * config->bpc;
 
 	PllParams params = link->link_clock == 162000 ? dp_dpll_162 : dp_dpll_270;
 	config->fp = pch_fp_value(params);
@@ -1227,6 +1233,12 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 		if (auto err = ivb::dp::enable_port(gpu, crtc->connector, *config.dp_link);
 		    err != LIL_SUCCESS) {
 			disable(gpu);
+			// Try again on a slower link, as long as one carries the mode. Each retry lowers the
+			// link rate at the same lane count or the lane count, so the retries end.
+			if (ivb::dp::lower_link_limits(gpu, crtc->connector, *config.dp_link)) {
+				lil_log(WARNING, "ivb: retrying on a slower DisplayPort link\n");
+				return modeset(gpu);
+			}
 			return err;
 		}
 	} else {
@@ -1263,6 +1275,23 @@ LilError
 GpuOps<G>::check_crtc_modes(size_t count, LilCrtc *const *crtcs, const LilModeInfo *modes) {
 	if (count > usable_pipes)
 		return LIL_NO_RESOURCES;
+
+	// HDMI and DisplayPort share the pins of a digital port, so only one of its connectors can be
+	// enabled.
+	//
+	// SNB: IHD-OS-V3 Pt3-05 11, 3.8.1 DP_CTL, p. 86
+	auto on_digital_port = [](const LilConnector *con) {
+		return con->type == HDMI || con->type == DISPLAYPORT;
+	};
+	for (size_t i = 0; i < count; i++) {
+		for (size_t j = i + 1; j < count; j++) {
+			auto a = crtcs[i]->connector;
+			auto b = crtcs[j]->connector;
+			if (on_digital_port(a) && on_digital_port(b)
+			    && ivb::digital_port(a) == ivb::digital_port(b))
+				return LIL_NO_RESOURCES;
+		}
+	}
 
 	struct DpllValues {
 		uint32_t fp;

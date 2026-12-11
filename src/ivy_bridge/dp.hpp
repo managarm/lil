@@ -31,7 +31,8 @@ struct SinkCaps {
 // Reads the sink's capabilities, and keeps the link limits in the connector's encoder.
 LilError read_sink_caps(Gpu *gpu, const LilConnector *connector, SinkCaps *caps);
 
-// The link limits that read_sink_caps() kept, or read them if there are none.
+// The link limits that read_sink_caps() kept, as lowered by lower_link_limits(), or read them if
+// there are none.
 LilError sink_caps(Gpu *gpu, const LilConnector *connector, SinkCaps *caps);
 
 // A link configuration: the symbol clock in kHz, the lane count and whether enhanced framing is
@@ -45,6 +46,11 @@ struct Link {
 // The slowest link within the sink's capabilities that carries pixel_clock at bpp, preferring the
 // lower link rate as Linux does.
 std::optional<Link> choose_link(const SinkCaps &caps, uint32_t pixel_clock, uint32_t bpp);
+
+// Lowers the kept link limits below a link that failed to train, as Linux does: first the link
+// rate, then the lane count, with the link rate back at its highest. Returns false if there is no
+// slower link. The limits hold until the connector is probed again.
+bool lower_link_limits(Gpu *gpu, const LilConnector *connector, const Link &failed);
 
 // Wakes the sink up to D0, or puts it into D3.
 void set_sink_power(Gpu *gpu, const LilConnector *connector, bool on);
