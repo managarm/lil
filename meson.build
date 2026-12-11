@@ -43,6 +43,7 @@ sources = files(
 	'src/ivy_bridge/connector.cpp',
 	'src/ivy_bridge/crtc.cpp',
 	'src/ivy_bridge/gtt.cpp',
+	'src/ivy_bridge/hdmi.cpp',
 	'src/ivy_bridge/interrupt.cpp',
 	'src/ivy_bridge/ivb.cpp',
 	'src/ivy_bridge/plane.cpp',

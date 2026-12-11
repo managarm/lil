@@ -24,6 +24,17 @@ struct GpuImpl final : GpuOps<G> {
 			from(gpu)->gtt_map(host, address);
 		};
 
+		if constexpr (requires(GpuImpl &gpu, LilCrtc *const *crtcs, const LilModeInfo *modes) {
+			              gpu.check_crtc_modes(size_t{}, crtcs, modes);
+		              }) {
+			this->check_modeset =
+			    [](LilGpu *gpu, size_t count, LilCrtc *const *crtcs, const LilModeInfo *modes) {
+				    return from(gpu)->check_crtc_modes(count, crtcs, modes);
+			    };
+		} else {
+			this->check_modeset = nullptr;
+		}
+
 		if constexpr (requires(GpuImpl &gpu) { gpu.handle_interrupts(); }) {
 			this->enable_display_interrupt = [](LilGpu *gpu, uint32_t mask) {
 				from(gpu)->enable_interrupts(mask);

@@ -15,6 +15,8 @@ typedef enum LilError {
 	LIL_SUCCESS,
 	LIL_TIMEOUT,
 	LIL_INVALID_PLL,
+	LIL_NO_RESOURCES,
+	LIL_UNSUPPORTED,
 } LilError;
 
 typedef enum LilConnectorType { HDMI, LVDS, DISPLAYPORT, EDP } LilConnectorType;
@@ -100,7 +102,7 @@ typedef struct LilCrtc {
 	LilPlane *planes;
 
 	void (*shutdown)(struct LilGpu *gpu, struct LilCrtc *crtc);
-	void (*commit_modeset)(struct LilGpu *gpu, struct LilCrtc *crtc);
+	LilError (*commit_modeset)(struct LilGpu *gpu, struct LilCrtc *crtc);
 
 	LilPllId pll_id;
 } LilCrtc;
@@ -255,6 +257,13 @@ typedef struct LilGpu {
 
 	void (*vmem_clear)(struct LilGpu *gpu);
 	void (*vmem_map)(struct LilGpu *gpu, uint64_t host, GpuAddr gpu_addr);
+
+	// Checks whether the count CRTCs can have their modes at the same time, with every other CRTC
+	// disabled, without changing the hardware; modes[i] is the mode of crtcs[i]. NULL if the GPU
+	// does not check modesets, in which case commit_modeset() is the first to fail.
+	LilError (*check_modeset)(
+	    struct LilGpu *gpu, size_t count, struct LilCrtc *const *crtcs, const LilModeInfo *modes
+	);
 
 	void *dev;
 } LilGpu;

@@ -136,6 +136,15 @@ struct IndexValues<Pipe> {
 	static constexpr IndexValue values[] = {{"A"}, {"B"}, {"C", ~SNB}};
 };
 
+// The digital ports of the PCH on SNB and IVB. Each of them is used either for HDMI/DVI or for
+// DisplayPort, as both share the port's pins.
+enum class DigitalPort : uint8_t { B, C, D };
+
+template <>
+struct IndexValues<DigitalPort> {
+	static constexpr IndexValue values[] = {{"B"}, {"C"}, {"D"}};
+};
+
 #pragma mark - Addresses
 
 // MMIO offsets of a register: one, or one per value of an index type.

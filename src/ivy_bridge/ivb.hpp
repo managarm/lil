@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <lil/intel.h>
 #include <span>
 #include <stdint.h>
@@ -11,11 +12,32 @@ template <Generation G>
 struct GpuOps<G> : Gpu {
 	using Gpu::Gpu;
 
+	// A CRTC holds a pipe, with its FDI link and PCH transcoder of the same index, and one of the
+	// PCH DPLLs from commit_modeset() until shutdown().
+	struct PipeSlot {
+		LilCrtc *crtc = nullptr;
+		uint32_t dpll = 0;
+	};
+
+	// A PCH DPLL clocks every transcoder that selects it, so CRTCs share one only when they need
+	// the same divisors and mode.
+	struct PchDpll {
+		uint32_t users = 0;
+		uint32_t fp = 0;
+		uint32_t ctl = 0;
+	};
+
+	std::array<PipeSlot, regs::all<regs::Pipe, G>.size()> pipes{};
+	std::array<PchDpll, 2> dplls{};
+
 	void gtt_clear();
 	void gtt_map(uint64_t host, GpuAddr gpu_addr);
 
 	void enable_interrupts(uint32_t mask);
 	void handle_interrupts();
+
+	// Implements LilGpu::check_modeset().
+	LilError check_crtc_modes(size_t count, LilCrtc *const *crtcs, const LilModeInfo *modes);
 };
 
 template <Generation G>
@@ -29,7 +51,7 @@ struct PlaneOps<G> : LilPlane {
 template <Generation G>
     requires GenIn<G, regs::SNB | regs::IVB>
 struct CrtcOps<G> : LilCrtc {
-	void modeset(GpuImpl<G> *gpu);
+	LilError modeset(GpuImpl<G> *gpu);
 	void disable(GpuImpl<G> *gpu);
 };
 
@@ -46,8 +68,17 @@ struct ConnectorOps<G> : LilConnector {
 
 namespace ivb {
 
+// The pipe_id of a CRTC or plane that holds no pipe.
+inline constexpr uint32_t no_pipe = UINT32_MAX;
+
 template <Generation G>
     requires GenIn<G, regs::SNB | regs::IVB>
 void init_gpu(GpuImpl<G> *gpu);
+
+// Disables the display hardware the firmware left enabled and sets up the PCH reference clocks,
+// once the connectors are known.
+template <Generation G>
+    requires GenIn<G, regs::SNB | regs::IVB>
+void init_display(GpuImpl<G> *gpu);
 
 } // namespace ivb

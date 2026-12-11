@@ -3,6 +3,7 @@
 #include <lil/intel.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <type_traits>
 
 #include "src/gpu.hpp"
 #include "src/plane.hpp"
@@ -38,8 +39,13 @@ private:
 		this->num_planes = 1;
 		this->planes = Plane<G>::allocate(1, pipe_id, plane_enabled);
 
-		this->commit_modeset = [](LilGpu *gpu, LilCrtc *crtc) {
-			from(crtc)->modeset(GpuImpl<G>::from(gpu));
+		this->commit_modeset = [](LilGpu *gpu, LilCrtc *crtc) -> LilError {
+			if constexpr (std::is_void_v<decltype(from(crtc)->modeset(GpuImpl<G>::from(gpu)))>) {
+				from(crtc)->modeset(GpuImpl<G>::from(gpu));
+				return LIL_SUCCESS;
+			} else {
+				return from(crtc)->modeset(GpuImpl<G>::from(gpu));
+			}
 		};
 		this->shutdown = [](LilGpu *gpu, LilCrtc *crtc) {
 			from(crtc)->disable(GpuImpl<G>::from(gpu));

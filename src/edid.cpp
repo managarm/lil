@@ -39,9 +39,9 @@ void timing_to_mode(DisplayData *edid, DetailTiming timing, LilModeInfo *mode) {
 		uint32_t bpp = 0;
 
 		switch (edid_bpp_val) {
-			case 0: {
-				lil_panic("unhandled");
-			}
+			case 0: // undefined, as is common on HDMI sinks
+				bpp = 24;
+				break;
 			case 1:
 				bpp = 18;
 				break;
@@ -81,8 +81,209 @@ void timing_to_mode(DisplayData *edid, DetailTiming timing, LilModeInfo *mode) {
 			mode->vsyncPolarity = 2;
 	}
 
-	mode->horizontalMm = timing.dimensionHeight | ((timing.dimensionMsb & 0x0F) << 8);
+	mode->verticalMm = timing.dimensionHeight | ((timing.dimensionMsb & 0x0F) << 8);
 	mode->horizontalMm = timing.dimensionWidth | ((timing.dimensionMsb & 0xF0) << 4);
+}
+
+namespace {
+
+static_assert(sizeof(DisplayData) == block_size);
+static_assert(sizeof(DetailTiming) == 18);
+
+// EDID sync polarity, as in LilModeInfo
+constexpr int negative = 1;
+constexpr int positive = 2;
+
+struct KnownMode {
+	// The CTA-861 video identification code, or 0 if the mode has none.
+	uint8_t vic;
+	LilModeInfo mode;
+};
+
+constexpr KnownMode known_mode(
+    uint8_t vic,
+    uint32_t clock,
+    int hactive,
+    int hsync_start,
+    int hsync_end,
+    int htotal,
+    int hpolarity,
+    int vactive,
+    int vsync_start,
+    int vsync_end,
+    int vtotal,
+    int vpolarity
+) {
+	return {
+	    .vic = vic,
+	    .mode = {
+	        .clock = clock,
+	        .vactive = vactive,
+	        .vsyncStart = vsync_start,
+	        .vsyncEnd = vsync_end,
+	        .vtotal = vtotal,
+	        .hactive = hactive,
+	        .hsyncStart = hsync_start,
+	        .hsyncEnd = hsync_end,
+	        .htotal = htotal,
+	        .bpc = 8,
+	        .bpp = 24,
+	        .hsyncPolarity = hpolarity,
+	        .vsyncPolarity = vpolarity,
+	        .horizontalMm = 0,
+	        .verticalMm = 0,
+	    },
+	};
+}
+
+// 60 Hz modes of the VESA DMT, which standard and established timings refer to; the CTA-861 modes
+// among them have the same timings. 1600x900 and 1920x1200 use reduced blanking, which digital
+// sinks support.
+constexpr KnownMode known_modes[] = {
+    known_mode(1, 25175, 640, 656, 752, 800, negative, 480, 490, 492, 525, negative),
+    known_mode(0, 40000, 800, 840, 968, 1056, positive, 600, 601, 605, 628, positive),
+    known_mode(0, 65000, 1024, 1048, 1184, 1344, negative, 768, 771, 777, 806, negative),
+    known_mode(4, 74250, 1280, 1390, 1430, 1650, positive, 720, 725, 730, 750, positive),
+    known_mode(0, 83500, 1280, 1352, 1480, 1680, negative, 800, 803, 809, 831, positive),
+    known_mode(0, 108000, 1280, 1328, 1440, 1688, positive, 1024, 1025, 1028, 1066, positive),
+    known_mode(0, 106500, 1440, 1520, 1672, 1904, negative, 900, 903, 909, 934, positive),
+    known_mode(0, 108000, 1600, 1624, 1704, 1800, positive, 900, 901, 904, 1000, positive),
+    known_mode(0, 146250, 1680, 1784, 1960, 2240, negative, 1050, 1053, 1059, 1089, positive),
+    known_mode(16, 148500, 1920, 2008, 2052, 2200, positive, 1080, 1084, 1089, 1125, positive),
+    known_mode(0, 154000, 1920, 1968, 2000, 2080, positive, 1200, 1203, 1209, 1235, negative),
+};
+
+const LilModeInfo *find_known_mode(int hactive, int vactive) {
+	for (auto &known : known_modes) {
+		if (known.mode.hactive == hactive && known.mode.vactive == vactive)
+			return &known.mode;
+	}
+	return nullptr;
+}
+
+const LilModeInfo *find_known_mode(uint8_t vic) {
+	for (auto &known : known_modes) {
+		if (known.vic && known.vic == vic)
+			return &known.mode;
+	}
+	return nullptr;
+}
+
+uint32_t refresh_rate(const LilModeInfo &mode) {
+	uint64_t pixels = uint64_t(mode.htotal) * mode.vtotal;
+	return pixels ? static_cast<uint32_t>((uint64_t{mode.clock} * 1000 + pixels / 2) / pixels) : 0;
+}
+
+struct ModeList {
+	LilModeInfo *out;
+	size_t max;
+	uint32_t min_clock;
+	uint32_t max_clock;
+	size_t count = 0;
+
+	bool full() const { return count == max; }
+
+	// Adds the mode unless it is out of range or a mode of the same size and refresh rate was
+	// added already.
+	void add(const LilModeInfo &mode) {
+		if (full() || mode.clock < min_clock || mode.clock > max_clock)
+			return;
+		for (size_t i = 0; i < count; i++) {
+			if (out[i].hactive == mode.hactive && out[i].vactive == mode.vactive
+			    && refresh_rate(out[i]) == refresh_rate(mode))
+				return;
+		}
+		out[count++] = mode;
+	}
+
+	void add(const LilModeInfo *mode) {
+		if (mode)
+			add(*mode);
+	}
+};
+
+} // namespace
+
+size_t collect_modes(
+    DisplayData *edid,
+    const uint8_t *cta,
+    uint32_t min_clock,
+    uint32_t max_clock,
+    LilModeInfo *out,
+    size_t max
+) {
+	ModeList list{.out = out, .max = max, .min_clock = min_clock, .max_clock = max_clock};
+
+	// Detailed timings; descriptors with a pixel clock of 0 hold other data.
+	for (auto &timing : edid->detailTimings) {
+		if (!timing.pixelClock)
+			continue;
+		LilModeInfo mode = {};
+		timing_to_mode(edid, timing, &mode);
+		list.add(mode);
+	}
+
+	if (cta) {
+		// Byte 2 is the offset of the detailed timings, which follow the data block collection.
+		size_t dtd_offset = cta[2];
+		if (dtd_offset >= 4) {
+			for (size_t off = dtd_offset; off + sizeof(DetailTiming) < block_size;
+			     off += sizeof(DetailTiming)) {
+				DetailTiming timing;
+				memcpy(&timing, cta + off, sizeof(timing));
+				if (!timing.pixelClock)
+					break;
+				LilModeInfo mode = {};
+				timing_to_mode(edid, timing, &mode);
+				list.add(mode);
+			}
+
+			// Short video descriptors of the video data blocks (tag 2).
+			for (size_t off = 4; off < dtd_offset && off < block_size;) {
+				uint8_t tag = cta[off] >> 5;
+				size_t len = cta[off] & 0x1F;
+				for (size_t i = 1; tag == 2 && i <= len && off + i < block_size; i++) {
+					uint8_t svd = cta[off + i];
+					// VICs 1 to 64 use bit 7 to mark the sink's native modes.
+					list.add(find_known_mode((svd & 0x7F) <= 64 ? svd & 0x7F : svd));
+				}
+				off += 1 + len;
+			}
+		}
+	}
+
+	// Standard timings: (hactive / 8 - 31, aspect ratio and refresh rate - 60); 0x0101 is unused.
+	for (auto &timing : edid->standardTimings) {
+		if (timing.resolution <= 1 || (timing.frequency & 0x3F) != 0)
+			continue; // unused, or not 60 Hz
+		int hactive = (timing.resolution + 31) * 8;
+		int vactive = 0;
+		switch (timing.frequency >> 6) {
+			case 0: // 16:10, or 1:1 before EDID 1.3
+				vactive = edid->structRevision < 3 ? hactive : hactive * 10 / 16;
+				break;
+			case 1:
+				vactive = hactive * 3 / 4;
+				break;
+			case 2:
+				vactive = hactive * 4 / 5;
+				break;
+			case 3:
+				vactive = hactive * 9 / 16;
+				break;
+		}
+		list.add(find_known_mode(hactive, vactive));
+	}
+
+	// Established timings at 60 Hz
+	if (edid->estTimings1 & (1 << 5))
+		list.add(find_known_mode(640, 480));
+	if (edid->estTimings1 & (1 << 0))
+		list.add(find_known_mode(800, 600));
+	if (edid->estTimings2 & (1 << 3))
+		list.add(find_known_mode(1024, 768));
+
+	return list.count;
 }
 
 } // namespace edid
