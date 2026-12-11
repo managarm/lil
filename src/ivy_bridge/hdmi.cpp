@@ -1,8 +1,8 @@
 #include <lil/imports.h>
-#include <utility>
 
 #include "src/edid.hpp"
 #include "src/gmbus.hpp"
+#include "src/ivy_bridge/digital-port.hpp"
 #include "src/ivy_bridge/hdmi.hpp"
 
 namespace ivb::hdmi {
@@ -24,37 +24,12 @@ constexpr size_t max_modes = 4;
 constexpr uint32_t min_dot_clock = 25000;
 constexpr uint32_t max_dot_clock = 225000;
 
-// The GMBUS pin pair of the port's DDC pins.
-//
-// SNB: IHD-OS-V3 Pt3-05 11, 2.2.3 GMBUS0, p. 23
-// IVB: IHD-OS-V3 Pt4-05 12, 2.2.4 GMBUS0, p. 19
-uint8_t ddc_pin(regs::DigitalPort port) {
-	switch (port) {
-		case regs::DigitalPort::B:
-			return 0b101;
-		case regs::DigitalPort::C:
-			return 0b100;
-		case regs::DigitalPort::D:
-			return 0b110;
-	}
-	lil_panic("hdmi: invalid digital port");
-}
-
 } // namespace
-
-regs::DigitalPort port(const LilConnector *connector) {
-	lil_assert(connector->ddi_id >= DDI_B && connector->ddi_id <= DDI_D);
-	return static_cast<regs::DigitalPort>(connector->ddi_id - DDI_B);
-}
-
-LilDdiId ddi_id(regs::DigitalPort port) {
-	return static_cast<LilDdiId>(DDI_B + std::to_underlying(port));
-}
 
 LilEncoder *create_encoder(regs::DigitalPort port) {
 	auto encoder = static_cast<LilEncoder *>(lil_malloc(sizeof(LilEncoder)));
 	memset(encoder, 0, sizeof(*encoder));
-	encoder->hdmi.ddc_pin = ddc_pin(port);
+	encoder->hdmi.ddc_pin = ivb::ddc_pin(port);
 	return encoder;
 }
 

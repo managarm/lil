@@ -42,6 +42,7 @@ public_headers = files(
 sources = files(
 	'src/ivy_bridge/connector.cpp',
 	'src/ivy_bridge/crtc.cpp',
+	'src/ivy_bridge/dp.cpp',
 	'src/ivy_bridge/gtt.cpp',
 	'src/ivy_bridge/hdmi.cpp',
 	'src/ivy_bridge/interrupt.cpp',
@@ -73,6 +74,7 @@ sources = files(
 	'src/vbt/parsing.cpp',
 	'src/vbt/vbt.cpp',
 	'src/avi.cpp',
+	'src/dp-aux.cpp',
 	'src/edid.cpp',
 	'src/gmbus.cpp',
 	'src/intel.cpp',
