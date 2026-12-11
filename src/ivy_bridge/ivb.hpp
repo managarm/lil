@@ -50,4 +50,10 @@ template <Generation G>
     requires GenIn<G, regs::SNB | regs::IVB>
 void init_gpu(GpuImpl<G> *gpu);
 
+// Disables the display hardware the firmware left enabled and sets up the PCH reference clocks,
+// once the connectors are known.
+template <Generation G>
+    requires GenIn<G, regs::SNB | regs::IVB>
+void init_display(GpuImpl<G> *gpu);
+
 } // namespace ivb

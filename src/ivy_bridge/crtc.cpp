@@ -82,6 +82,9 @@
 #define FDI_RX_TP1_TO_TP2_48 (2 << 20)
 #define FDI_RX_FDI_DELAY_90 (0x90 << 0)
 #define FDI_RX_IIR 0xf0014
+#define TRANS_DP_CTL_BASE 0xE0300
+#define TRANS_DP_ENABLE (1u << 31)
+#define DPLL_VCO_ENABLE (1u << 31)
 #define DPLLA_CTL 0xC6014
 #define DPLLB_CTL 0xC6018
 #define PCH_HTOTAL_BASE 0xE0000
@@ -243,11 +246,14 @@ static uint32_t pch_lvds_dpll_value(PllParams params) {
 	return val;
 }
 
-// PCH_DREF_CONTROL: SSC source, non-spread source and 120 MHz SSC1 output enabled,
-// as the PCH DPLL uses the SSC input for LVDS.
-static void program_dref(Gpu *gpu) {
+// PCH_DREF_CONTROL: the integrated 120 MHz non-spread source, which the PCH DPLLs use for
+// HDMI/DVI. With an LVDS panel, also the integrated 120 MHz SSC source and its SSC1 modulator, as
+// the PCH DPLL uses the SSC input for LVDS.
+static void program_dref(Gpu *gpu, bool ssc) {
 	volatile uint32_t *dref = (uint32_t *)(gpu->mmio_start + 0xC6200);
-	uint32_t val = (2u << 11) | (2u << 9) | (1u << 1);
+	uint32_t val = 2u << 9;
+	if (ssc)
+		val |= (2u << 11) | (1u << 1);
 	if (*dref != val) {
 		*dref = val;
 		(void)*dref;
@@ -282,133 +288,207 @@ static void wait_mask(volatile uint32_t *reg, bool set, uint32_t mask) {
 	}
 }
 
-template <Generation G>
-    requires GenIn<G, regs::SNB | regs::IVB>
-void CrtcOps<G>::disable(GpuImpl<G> *gpu) {
-	auto crtc = this;
-	// SNB has no pipe C.
-	constexpr int num_pipes = regs::all<regs::Pipe, G>.size();
+namespace {
 
-	// Only LVDS is ever enabled. Disabling the CRTC of another connector would turn off what LVDS
-	// uses as well, such as the DPLLs, panel power and the backlight.
-	if (crtc->connector->type != LVDS)
-		return;
+volatile uint32_t *reg(Gpu *gpu, uint32_t offset) {
+	return (volatile uint32_t *)(gpu->mmio_start + offset);
+}
 
-	// TODO: it might be necessary to disable interrupts for the gpu here.
-	// or at least underrun reporting since there is apparently an hw bug
-	// that raises them during modesetting.
+// CPT has PCH transcoders A, B and C, also when paired with SNB, which only has two pipes.
+constexpr uint32_t num_pch_transcoders = 3;
 
-	// 3: Disable panel power through panel power sequencing (this does not seem to be done in linux
-	// so for now we don't do it)
-	volatile uint32_t *pp_control = (uint32_t *)(gpu->mmio_start + PP_CONTROL);
-	volatile uint32_t *pp_status = (uint32_t *)(gpu->mmio_start + PP_STATUS);
+// The PCH ports, each of which is enabled by bit 31: DAC_CTL, HDMI_CTL B to D, LVDS_CTL and
+// DP_CTL B to D.
+constexpr uint32_t pch_port_ctl[] = {
+    0xE1100, 0xE1140, 0xE1150, 0xE1160, 0xE1180, 0xE4100, 0xE4200, 0xE4300
+};
+
+// The steps below follow the display disable sequence of the PRM.
+//
+// SNB: IHD-OS-V3 Pt2-05 11, 1.1.2 Display Mode Set Sequence, pp. 9-10
+
+// 1, 2: Disable the backlight, then the panel power through panel power sequencing.
+void disable_panel(Gpu *gpu) {
+	volatile uint32_t *pp_control = reg(gpu, PP_CONTROL);
 	*pp_control |= 0xABCD0000; // unlock the panel power sequencer registers
+	*reg(gpu, BLC_PWM_CPU_CTL) = 0;
 	set_mask(pp_control, 0, PP_ON);
-	wait_mask(pp_status, 0, PP_STATUS_ON);
+	wait_mask(reg(gpu, PP_STATUS), 0, PP_STATUS_ON);
+}
 
-	// disable the backlight
-	volatile uint32_t *cpu_backlight_ctl = (uint32_t *)(gpu->mmio_start + BLC_PWM_CPU_CTL);
-	*cpu_backlight_ctl = 0;
-
-	// 4: Disable CPU planes (VGA or hires) on all pipes
-	for (int i = 0; i < num_pipes; i++) {
-		volatile uint32_t *primary_plane_control =
-		    (uint32_t *)(gpu->mmio_start + PRI_CTL_BASE + i * 0x1000);
-		volatile uint32_t *cursor_plane_control =
-		    (uint32_t *)(gpu->mmio_start + CUR_CTL_BASE + i * 0x1000);
-		volatile uint32_t *pri_surf = (uint32_t *)(gpu->mmio_start + PRI_SURF_BASE + i * 0x1000);
-		set_mask(primary_plane_control, 0, (1u << 31));
-		set_mask(cursor_plane_control, 0, (1u << 31));
-		*pri_surf = *pri_surf;
-	}
-
-	// disable vga: screen off through SR01 first, then disable the VGA plane
+void disable_vga(Gpu *gpu) {
+	// Turn the screen off through SR01 first, then disable the VGA plane.
 	if (lil_outb && lil_inb) {
 		lil_outb(0x3C4, 1);
 		lil_outb(0x3C5, lil_inb(0x3C5) | (1 << 5));
 		lil_usleep(100);
 	}
-	volatile uint32_t *vga_control = (uint32_t *)(gpu->mmio_start + VGA_CONTROL);
+	volatile uint32_t *vga_control = reg(gpu, VGA_CONTROL);
 	set_mask(vga_control, 1, (1u << 31));
 	(void)*vga_control;
+}
 
-	// 5: disable cpu pipe
-	volatile uint32_t *pipe_config =
-	    (uint32_t *)(gpu->mmio_start + PIPE_CONF_BASE + crtc->pipe_id * 0x1000);
-	set_mask(pipe_config, 0, (1u << 31));
-	// 6: Wait for CPU pipe off status
+// 3 to 8: Disable the planes, the pipe and the panel fitter of a pipe.
+void disable_pipe(Gpu *gpu, uint32_t pipe) {
+	volatile uint32_t *pri_surf = reg(gpu, PRI_SURF_BASE + pipe * 0x1000);
+	set_mask(reg(gpu, PRI_CTL_BASE + pipe * 0x1000), 0, PLANE_ENABLE);
+	set_mask(reg(gpu, CUR_CTL_BASE + pipe * 0x1000), 0, (1u << 31));
+	*pri_surf = *pri_surf;
+
+	volatile uint32_t *pipe_config = reg(gpu, PIPE_CONF_BASE + pipe * 0x1000);
+	set_mask(pipe_config, 0, PIPE_ENABLE);
 	wait_mask(pipe_config, 0, (1 << 30));
 
-	// 7: Disable CPU panel fitters
-	for (int i = 0; i < num_pipes; i++) {
-		volatile uint32_t *pf_ctl =
-		    (uint32_t *)(gpu->mmio_start + PF_CTRL_BASE + panel_fitter_reg_off * i);
-		volatile uint32_t *pf_winsz =
-		    (uint32_t *)(gpu->mmio_start + PF_WIN_SZ_BASE + panel_fitter_reg_off * i);
-		volatile uint32_t *pf_winpos =
-		    (uint32_t *)(gpu->mmio_start + PF_WIN_POS_BASE + panel_fitter_reg_off * i);
-		*pf_winpos = 0;
-		*pf_ctl = 0;
-		*pf_winsz = 0;
+	*reg(gpu, PF_WIN_POS_BASE + pipe * panel_fitter_reg_off) = 0;
+	*reg(gpu, PF_CTRL_BASE + pipe * panel_fitter_reg_off) = 0;
+	*reg(gpu, PF_WIN_SZ_BASE + pipe * panel_fitter_reg_off) = 0;
+}
+
+// 10a: Disable the CPU FDI transmitter and the PCH FDI receiver of a pipe, clearing the auto
+// training bits in the same write as the enable bits.
+void disable_fdi(Gpu *gpu, uint32_t pipe) {
+	volatile uint32_t *fdi_tx_ctl = reg(gpu, FDI_TX_CTL_BASE + pipe * fdi_reg_off);
+	volatile uint32_t *fdi_rx_ctl = reg(gpu, FDI_RX_CTL_BASE + pipe * fdi_reg_off);
+	set_mask(fdi_tx_ctl, 0, FDI_ENABLE | FDI_LINK_TRAIN_AUTO);
+	(void)*fdi_tx_ctl;
+	set_mask(fdi_rx_ctl, 0, FDI_ENABLE | FDI_LINK_TRAIN_AUTO);
+	(void)*fdi_rx_ctl;
+}
+
+// 10c to 10e: Disable a PCH transcoder and wait for it to be off.
+void disable_pch_transcoder(Gpu *gpu, uint32_t transcoder) {
+	volatile uint32_t *trans_conf = reg(gpu, TRANS_CONF_BASE + transcoder * trans_reg_off);
+	*trans_conf = 0;
+	wait_mask(trans_conf, 0, TRANS_STATE_ENABLE);
+	set_mask(
+	    reg(gpu, TRANS_WORKAROUND_REG_BASE + transcoder * trans_workwaround_off),
+	    0,
+	    TRANS_WORKAROUND_TIMING_OVERRIDE
+	);
+	set_mask(reg(gpu, TRANS_DP_CTL_BASE + transcoder * trans_reg_off), 0, TRANS_DP_ENABLE);
+}
+
+// 10f, 10g: Stop clocking a PCH transcoder from its DPLL, and disable the DPLL unless another
+// transcoder still uses it.
+void release_dpll(Gpu *gpu, uint32_t transcoder) {
+	volatile uint32_t *dpll_sel = reg(gpu, DPLL_SEL);
+	uint32_t sel = *dpll_sel;
+	// per transcoder: enable bit 3/7/11, DPLL select bit 0/4/8 (0 = DPLL A, 1 = DPLL B)
+	auto enable_bit = [](uint32_t t) { return 1u << (3 + 4 * t); };
+	auto dpll_of = [&sel](uint32_t t) { return (sel >> (4 * t)) & 1; };
+
+	if (!(sel & enable_bit(transcoder)))
+		return;
+
+	uint32_t dpll = dpll_of(transcoder);
+	sel &= ~(enable_bit(transcoder) | (1u << (4 * transcoder)));
+	*dpll_sel = sel;
+	(void)*dpll_sel;
+
+	for (uint32_t t = 0; t < num_pch_transcoders; t++) {
+		if ((sel & enable_bit(t)) && dpll_of(t) == dpll)
+			return;
+	}
+	set_mask(reg(gpu, dpll ? DPLLB_CTL : DPLLA_CTL), 0, DPLL_VCO_ENABLE);
+}
+
+// 10h: Once no PCH transcoder is enabled anymore, switch the FDI receivers back to rawclk and
+// disable the FDI PLLs.
+void disable_fdi_plls(Gpu *gpu, uint32_t num_pipes) {
+	for (uint32_t t = 0; t < num_pch_transcoders; t++) {
+		if (*reg(gpu, TRANS_CONF_BASE + t * trans_reg_off) & TRANS_ENABLE)
+			return;
 	}
 
-	volatile uint32_t *fdi_rx_ctl =
-	    (uint32_t *)(gpu->mmio_start + FDI_RX_CTL_BASE + 0x1000 * crtc->pipe_id);
-	volatile uint32_t *fdi_tx_ctl =
-	    (uint32_t *)(gpu->mmio_start + FDI_TX_CTL_BASE + 0x1000 * crtc->pipe_id);
-	volatile uint32_t *pch_trans_conf =
-	    (uint32_t *)(gpu->mmio_start + TRANS_CONF_BASE + 0x1000 * crtc->pipe_id);
-	// register used for different kinds of workarounds, the singular bits are unknown
-	volatile uint32_t *pch_trans_workaround =
-	    (uint32_t *)(gpu->mmio_start + TRANS_WORKAROUND_REG_BASE + 0x1000 * crtc->pipe_id);
-	volatile uint32_t *dpll_sel = (uint32_t *)(gpu->mmio_start + DPLL_SEL);
-	volatile uint32_t *dpll_a_ctl = (uint32_t *)(gpu->mmio_start + DPLLA_CTL);
-	volatile uint32_t *dpll_b_ctl = (uint32_t *)(gpu->mmio_start + DPLLB_CTL);
-
-	if (!crtc->connector->on_pch) {
-		// 8: If disabling DisplayPort on PCH, write the DisplayPort control register bit 31 to 0b.
-		// 9: If disabling CPU embedded DisplayPort A
-		// TODO add displayport support
-	} else {
-		// 10: If disabling any port on PCH:
-		// a: disable cpu fdi transmitter and pch fdi receiver, also clear the auto training bits in
-		// the same write as the disable bits
-		set_mask(fdi_tx_ctl, 0, (1u << 31) | (1 << 10));
-		(void)*fdi_tx_ctl;
-		*fdi_rx_ctl &= ~((1u << 31) | (1 << 10));
-		(void)*fdi_rx_ctl;
-		lil_sleep(1);
-		// b: disable port
-		crtc->connector->set_state(
-		    gpu, crtc->connector, crtc->connector->get_state(gpu, crtc->connector) & ~(1u << 31)
-		);
-		lil_sleep(1);
-		// c: disable pch transcoder
-		*pch_trans_conf = 0;
-		// d: Wait for PCH transcoder off status (PCH transcoder config register transcoder state)
-		wait_mask(pch_trans_conf, 0, TRANS_STATE_ENABLE);
-		set_mask(pch_trans_workaround, 0, TRANS_WORKAROUND_TIMING_OVERRIDE);
-		// TODO e: Disable Transcoder DisplayPort Control if DisplayPort was used
-		// f: Disable Transcoder DPLL Enable bit in DPLL_SEL
-		// TODO: shared dpll support here
-		// since we only support lvds at this point disable all dplls and enable only 1 later
-		set_mask(dpll_sel, 0, (1 << 11) | (1 << 8) | (1 << 7) | (1 << 4) | (1 << 3) | (1 << 0));
-		set_mask(dpll_a_ctl, 0, (1u << 31));
-		set_mask(dpll_b_ctl, 0, (1u << 31));
-
-		// TODO this should only be done if disabling the last pch transcoder
+	for (uint32_t pipe = 0; pipe < num_pipes; pipe++) {
+		volatile uint32_t *fdi_tx_ctl = reg(gpu, FDI_TX_CTL_BASE + pipe * fdi_reg_off);
+		volatile uint32_t *fdi_rx_ctl = reg(gpu, FDI_RX_CTL_BASE + pipe * fdi_reg_off);
 		set_mask(fdi_rx_ctl, 0, FDI_PCDCLK);
-		// clear the auto training bits in the same write as the disable bits
-		set_mask(fdi_rx_ctl, 0, FDI_RX_PLL_ENABLE | (1 << 10));
 		(void)*fdi_rx_ctl;
-		set_mask(fdi_tx_ctl, 0, FDI_TX_PLL_ENABLE | (1 << 10));
+		set_mask(fdi_tx_ctl, 0, FDI_TX_PLL_ENABLE);
 		(void)*fdi_tx_ctl;
-
-		*pipe_config &= ~(3u << 27);
-		*pch_trans_workaround &= ~(3u << 27);
-
-		lil_sleep(100);
+		set_mask(fdi_rx_ctl, 0, FDI_RX_PLL_ENABLE);
+		(void)*fdi_rx_ctl;
 	}
+}
+
+} // namespace
+
+namespace ivb {
+
+template <Generation G>
+    requires GenIn<G, regs::SNB | regs::IVB>
+void init_display(GpuImpl<G> *gpu) {
+	constexpr uint32_t num_pipes = regs::all<regs::Pipe, G>.size();
+
+	// Turn off whatever the firmware left enabled, so that each CRTC only needs to disable what
+	// it enabled itself.
+	disable_panel(gpu);
+	disable_vga(gpu);
+	for (uint32_t pipe = 0; pipe < num_pipes; pipe++)
+		disable_pipe(gpu, pipe);
+	for (uint32_t pipe = 0; pipe < num_pipes; pipe++)
+		disable_fdi(gpu, pipe);
+	lil_sleep(1);
+	for (uint32_t port : pch_port_ctl)
+		set_mask(reg(gpu, port), 0, (1u << 31));
+	lil_sleep(1);
+	for (uint32_t transcoder = 0; transcoder < num_pch_transcoders; transcoder++) {
+		disable_pch_transcoder(gpu, transcoder);
+		release_dpll(gpu, transcoder);
+	}
+	// DPLLs may be running without clocking any transcoder.
+	set_mask(reg(gpu, DPLLA_CTL), 0, DPLL_VCO_ENABLE);
+	set_mask(reg(gpu, DPLLB_CTL), 0, DPLL_VCO_ENABLE);
+	disable_fdi_plls(gpu, num_pipes);
+
+	// 11, 12 of the disable sequence and 2 of the enable sequence: the PCH reference clocks are
+	// set up once, here, as the DPLLs of all pipes run from them.
+	bool has_lvds = false;
+	for (uint32_t i = 0; i < gpu->num_connectors; i++)
+		has_lvds |= gpu->connectors[i].type == LVDS;
+	program_dref(gpu, has_lvds);
+}
+
+template void init_display(GpuImpl<Generation::SandyBridge> *);
+template void init_display(GpuImpl<Generation::IvyBridge> *);
+
+} // namespace ivb
+
+template <Generation G>
+    requires GenIn<G, regs::SNB | regs::IVB>
+void CrtcOps<G>::disable(GpuImpl<G> *gpu) {
+	auto crtc = this;
+	constexpr uint32_t num_pipes = regs::all<regs::Pipe, G>.size();
+
+	// TODO: it might be necessary to disable interrupts for the gpu here.
+	// or at least underrun reporting since there is apparently an hw bug
+	// that raises them during modesetting.
+
+	if (crtc->connector->type == LVDS)
+		disable_panel(gpu);
+
+	disable_pipe(gpu, crtc->pipe_id);
+
+	// TODO: 7, 9: disable DisplayPort, which is not supported yet
+	if (!crtc->connector->on_pch)
+		return;
+
+	// 10: the PCH transcoder of a pipe is the one with the same index.
+	disable_fdi(gpu, crtc->pipe_id);
+	lil_sleep(1);
+	crtc->connector->set_state(
+	    gpu, crtc->connector, crtc->connector->get_state(gpu, crtc->connector) & ~(1u << 31)
+	);
+	lil_sleep(1);
+	disable_pch_transcoder(gpu, crtc->pipe_id);
+	release_dpll(gpu, crtc->pipe_id);
+	disable_fdi_plls(gpu, num_pipes);
+
+	*reg(gpu, PIPE_CONF_BASE + crtc->pipe_id * 0x1000) &= ~(3u << 27);
+	*reg(gpu, TRANS_WORKAROUND_REG_BASE + crtc->pipe_id * trans_workwaround_off) &= ~(3u << 27);
+
+	lil_sleep(100);
 }
 
 // TODO check what "panel requirements" are
@@ -440,8 +520,7 @@ void CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	volatile uint32_t *lvds_ctl = (uint32_t *)(gpu->mmio_start + LVDS_CTL);
 	*lvds_ctl = (*lvds_ctl & ~(3u << 29)) | (1 << 21) | (1 << 20);
 
-	// 2: Enable PCH clock reference source and PCH SSC modulator, wait for warmup
-	program_dref(gpu);
+	// 2: The PCH clock reference source and SSC modulator are enabled by ivb::init_display().
 
 	// configure PCH DPLL A; it gets enabled after FDI training
 	volatile uint32_t *dpll_a_ctl = (uint32_t *)(gpu->mmio_start + DPLLA_CTL);

@@ -90,6 +90,8 @@ void init_gpu(GpuImpl<G> *ret) {
 		// alone.
 		con.crtc = Crtc<G>::create(&con, 1, TRANSCODER_B, false);
 	}
+
+	init_display(ret);
 }
 
 template void init_gpu(GpuImpl<Generation::SandyBridge> *);
