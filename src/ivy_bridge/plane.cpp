@@ -29,10 +29,14 @@ bool PlaneOps<G>::set_surface(GpuImpl<G> *gpu, GpuAddr address, GpuAddr line_str
 	if (line_stride > 32 * 1024 || line_stride % 64 != 0)
 		return false;
 
+	surface_address = address;
+
+	// Without a pipe, the surface is programmed on the next modeset.
+	if (pipe_id == ivb::no_pipe)
+		return true;
+
 	auto mmio = gpu->mmio();
 	auto pipe = static_cast<regs::Pipe>(pipe_id);
-
-	surface_address = address;
 
 	// PRI_SURF takes a 4 KiB aligned address; the rest of it is the linear offset.
 	regs::write<PRI_LINOFF>(mmio, pipe, PRI_LINOFF::Offset{address & 0xFFF});

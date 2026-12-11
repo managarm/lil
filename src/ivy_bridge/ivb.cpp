@@ -69,6 +69,7 @@ void init_gpu(GpuImpl<G> *ret) {
 	ret->num_connectors = has_lvds + num_hdmi;
 	ret->connectors = Connector<G>::allocate(ret->num_connectors);
 
+	// CRTCs get a pipe and transcoder on commit_modeset().
 	uint32_t i = 0;
 	if (has_lvds) {
 		auto &con = ret->connectors[i];
@@ -76,7 +77,7 @@ void init_gpu(GpuImpl<G> *ret) {
 		con.type = LVDS;
 		con.limits = ivb_limits_single_lvds;
 		con.on_pch = true;
-		con.crtc = Crtc<G>::create(&con, 0, TRANSCODER_A, false);
+		con.crtc = Crtc<G>::create(&con, no_pipe, INVALID_TRANSCODER, false);
 	}
 
 	for (size_t j = 0; j < num_hdmi; j++) {
@@ -86,9 +87,7 @@ void init_gpu(GpuImpl<G> *ret) {
 		con.on_pch = true;
 		con.ddi_id = hdmi::ddi_id(hdmi_ports[j]);
 		con.encoder = hdmi::create_encoder(hdmi_ports[j]);
-		// TODO: allocate pipes on modeset. Until then, HDMI uses pipe B to leave LVDS on pipe A
-		// alone.
-		con.crtc = Crtc<G>::create(&con, 1, TRANSCODER_B, false);
+		con.crtc = Crtc<G>::create(&con, no_pipe, INVALID_TRANSCODER, false);
 	}
 
 	init_display(ret);

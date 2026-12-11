@@ -66,14 +66,20 @@ template <Generation G>
 void GpuOps<G>::handle_interrupts() {
 	auto gpu = this;
 	volatile uint32_t *de_iir = (uint32_t *)(gpu->mmio_start + 0x44008);
-	// TODO only one connector (on pipe A) is supported at the moment
-	auto bits = pipe_bits<G>(regs::Pipe::A);
-	if (gpu->num_connectors) {
-		gpu->connectors[0].vblank = *de_iir & bits.vblank;
-		gpu->connectors[0].vsync = *de_iir & bits.vsync;
+	uint32_t iir = *de_iir;
+	uint32_t handled = 0;
+	// Pipes move between connectors on modeset, so the events go to the pipe's current CRTC.
+	for (auto pipe : regs::all<regs::Pipe, G>) {
+		auto bits = pipe_bits<G>(pipe);
+		handled |= bits.vblank | bits.vsync;
+		auto crtc = gpu->pipes[std::to_underlying(pipe)].crtc;
+		if (!crtc)
+			continue;
+		crtc->connector->vblank = iir & bits.vblank;
+		crtc->connector->vsync = iir & bits.vsync;
 	}
 	// write 1 to clear interrupt conditions
-	*de_iir |= bits.vblank | bits.vsync;
+	*de_iir = iir | handled;
 }
 
 template void GpuOps<Generation::SandyBridge>::enable_interrupts(uint32_t);
