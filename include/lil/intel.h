@@ -15,6 +15,8 @@ typedef enum LilError {
 	LIL_SUCCESS,
 	LIL_TIMEOUT,
 	LIL_INVALID_PLL,
+	LIL_NO_RESOURCES,
+	LIL_UNSUPPORTED,
 } LilError;
 
 typedef enum LilConnectorType { HDMI, LVDS, DISPLAYPORT, EDP } LilConnectorType;
@@ -100,7 +102,7 @@ typedef struct LilCrtc {
 	LilPlane *planes;
 
 	void (*shutdown)(struct LilGpu *gpu, struct LilCrtc *crtc);
-	void (*commit_modeset)(struct LilGpu *gpu, struct LilCrtc *crtc);
+	LilError (*commit_modeset)(struct LilGpu *gpu, struct LilCrtc *crtc);
 
 	LilPllId pll_id;
 } LilCrtc;
