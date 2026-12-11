@@ -1,6 +1,8 @@
 #pragma once
 
 #include <lil/intel.h>
+#include <stddef.h>
+#include <stdint.h>
 
 typedef struct EdidTiming {
 	uint8_t resolution;
@@ -53,6 +55,23 @@ typedef struct DisplayData {
 
 namespace edid {
 
+// The size of an EDID block, and the tag of a CTA-861 extension block.
+constexpr size_t block_size = 128;
+constexpr uint8_t cta_extension_tag = 0x02;
+
 void timing_to_mode(DisplayData *edid, DetailTiming timing, LilModeInfo *mode);
+
+// Fills out with up to max modes whose pixel clock is within [min_clock, max_clock] kHz, in order
+// of preference: the detailed timings of the base block, then those of the CTA-861 extension block
+// cta (if not nullptr), then the modes of its short video descriptors and of the standard and
+// established timings that lil knows the timings of. Returns the number of modes.
+size_t collect_modes(
+    DisplayData *edid,
+    const uint8_t *cta,
+    uint32_t min_clock,
+    uint32_t max_clock,
+    LilModeInfo *out,
+    size_t max
+);
 
 } // namespace edid
