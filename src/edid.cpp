@@ -39,9 +39,9 @@ void timing_to_mode(DisplayData *edid, DetailTiming timing, LilModeInfo *mode) {
 		uint32_t bpp = 0;
 
 		switch (edid_bpp_val) {
-			case 0: {
-				lil_panic("unhandled");
-			}
+			case 0: // undefined, as is common on HDMI sinks
+				bpp = 24;
+				break;
 			case 1:
 				bpp = 18;
 				break;
@@ -81,7 +81,7 @@ void timing_to_mode(DisplayData *edid, DetailTiming timing, LilModeInfo *mode) {
 			mode->vsyncPolarity = 2;
 	}
 
-	mode->horizontalMm = timing.dimensionHeight | ((timing.dimensionMsb & 0x0F) << 8);
+	mode->verticalMm = timing.dimensionHeight | ((timing.dimensionMsb & 0x0F) << 8);
 	mode->horizontalMm = timing.dimensionWidth | ((timing.dimensionMsb & 0xF0) << 4);
 }
 
