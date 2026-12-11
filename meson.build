@@ -73,6 +73,7 @@ sources = files(
 	'src/vbt/parsing.cpp',
 	'src/vbt/vbt.cpp',
 	'src/avi.cpp',
+	'src/dp-aux.cpp',
 	'src/edid.cpp',
 	'src/gmbus.cpp',
 	'src/intel.cpp',
