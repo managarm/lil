@@ -21,6 +21,8 @@
 
 #include <lil/imports.h>
 
+#include "src/units.hpp"
+
 namespace regs {
 
 #pragma mark - Generations
@@ -265,8 +267,10 @@ struct FieldLayout {
 	}
 };
 
+// A frequency field holds the count of its unit: Field<Hertz<Prefix::Mega, uint16_t>, bits(9, 0)>.
 template <typename T>
-concept FieldValueType = std::same_as<T, bool> || std::unsigned_integral<T> || std::is_enum_v<T>;
+concept FieldValueType =
+    std::same_as<T, bool> || std::unsigned_integral<T> || std::is_enum_v<T> || units::Frequency<T>;
 
 namespace detail {
 
@@ -593,6 +597,8 @@ constexpr uint32_t to_raw(T v) {
 		return v ? 1u : 0u;
 	else if constexpr (std::is_enum_v<T>)
 		return static_cast<uint32_t>(std::to_underlying(v));
+	else if constexpr (units::Frequency<T>)
+		return static_cast<uint32_t>(v.count);
 	else
 		return static_cast<uint32_t>(v);
 }
@@ -601,6 +607,8 @@ template <typename T>
 constexpr T from_raw(uint32_t raw) {
 	if constexpr (std::is_same_v<T, bool>)
 		return raw != 0;
+	else if constexpr (units::Frequency<T>)
+		return T{static_cast<typename T::rep>(raw)};
 	else
 		return static_cast<T>(raw);
 }

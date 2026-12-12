@@ -21,8 +21,8 @@ constexpr size_t max_modes = 4;
 // blanking but not 2560x1440 at 60 Hz. 12 bpc would lower the limit to 150 MHz.
 //
 // SNB: IHD-OS-V3 Pt3-05 11, 2.3 Display Clock Control Registers, pp. 32-33
-constexpr uint32_t min_dot_clock = 25000;
-constexpr uint32_t max_dot_clock = 225000;
+constexpr Hertz<Prefix::Kilo> min_dot_clock = 25_MHz;
+constexpr Hertz<Prefix::Kilo> max_dot_clock = 225_MHz;
 
 } // namespace
 
@@ -64,7 +64,7 @@ LilConnectorInfo get_connector_info(Gpu *gpu, LilConnector *connector) {
 
 	size_t count = edid::collect_modes(&edid, cta, min_dot_clock, max_dot_clock, modes, max_modes);
 	if (!count)
-		lil_log(WARNING, "hdmi: the sink has no mode up to %u kHz\n", max_dot_clock);
+		lil_log(WARNING, "hdmi: the sink has no mode up to %u kHz\n", max_dot_clock.kHz());
 	return {.num_modes = static_cast<uint32_t>(count), .modes = modes};
 }
 
