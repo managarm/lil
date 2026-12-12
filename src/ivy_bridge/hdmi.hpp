@@ -2,7 +2,7 @@
 
 #include <lil/intel.h>
 
-#include "regs/base.hpp"
+#include "regs/pch_display.hpp"
 
 struct Gpu;
 

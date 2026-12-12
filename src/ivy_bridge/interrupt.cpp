@@ -1,27 +1,22 @@
 #include <utility>
 
+#include "regs/cpu_display.hpp"
+#include "regs/mmio.hpp"
 #include "src/ivy_bridge/ivb.hpp"
 
 namespace {
 
-struct PipeInterruptBits {
-	uint32_t vblank;
-	uint32_t vsync;
-};
+using regs::cpu::DEIER;
+using regs::cpu::DEIIR;
+using regs::cpu::DEIMR;
+using regs::cpu::DEISR;
 
-// The vblank and vsync bits of a pipe in the DE interrupt registers.
-template <Generation G>
-constexpr PipeInterruptBits pipe_bits(regs::Pipe pipe) {
-	if constexpr (G == Generation::SandyBridge) {
-		// SNB: IHD-OS-V3 Pt2-05 11, 2.5.1 Display Engine Interrupt Registers Bit Definition, p. 24
-		constexpr PipeInterruptBits bits[] = {{1u << 7, 1u << 3}, {1u << 15, 1u << 11}};
-		return bits[std::to_underlying(pipe)];
-	} else {
-		constexpr PipeInterruptBits bits[] = {
-		    {1u << 0, 1u << 1}, {1u << 5, 1u << 6}, {1u << 10, 1u << 11}
-		};
-		return bits[std::to_underlying(pipe)];
-	}
+// Clears the event, then unmasks and enables it.
+template <typename F, Generation G>
+void enable_event(regs::Mmio<G> mmio, regs::Pipe pipe) {
+	regs::write<DEIIR>(mmio, F{pipe, true});
+	regs::modify<DEIMR>(mmio, F{pipe, false});
+	regs::modify<DEIER>(mmio, F{pipe, true});
 }
 
 } // namespace
@@ -29,57 +24,43 @@ constexpr PipeInterruptBits pipe_bits(regs::Pipe pipe) {
 template <Generation G>
     requires GenIn<G, regs::SNB | regs::IVB>
 void GpuOps<G>::enable_interrupts(uint32_t enable_mask) {
-	auto gpu = this;
-	volatile uint32_t *de_isr = (uint32_t *)(gpu->mmio_start + 0x44000);
-	volatile uint32_t *de_imr = (uint32_t *)(gpu->mmio_start + 0x44004);
-	// iir is write 1 to clear
-	volatile uint32_t *de_iir = (uint32_t *)(gpu->mmio_start + 0x44008);
-	volatile uint32_t *de_ier = (uint32_t *)(gpu->mmio_start + 0x4400C);
-	// global interrupt enable (this bit is only present in the IER register).
-	*de_ier |= (1u << 31);
-
-	auto enable = [&](uint32_t bit) {
-		*de_iir |= bit;
-		*de_imr &= ~bit;
-		*de_ier |= bit;
-	};
+	regs::Mmio<G> mmio{mmio_start};
+	regs::modify<DEIER>(mmio, DEIER::MasterInterruptControl{true});
 
 	if (enable_mask & VBLANK_A)
-		enable(pipe_bits<G>(regs::Pipe::A).vblank);
+		enable_event<DEISR::PipeVblank>(mmio, regs::Pipe::A);
 	if (enable_mask & VSYNC_A)
-		enable(pipe_bits<G>(regs::Pipe::A).vsync);
+		enable_event<DEISR::PipeVsync>(mmio, regs::Pipe::A);
 	if (enable_mask & VBLANK_B)
-		enable(pipe_bits<G>(regs::Pipe::B).vblank);
+		enable_event<DEISR::PipeVblank>(mmio, regs::Pipe::B);
 	if (enable_mask & VSYNC_B)
-		enable(pipe_bits<G>(regs::Pipe::B).vsync);
+		enable_event<DEISR::PipeVsync>(mmio, regs::Pipe::B);
 
 	if constexpr (regs::index_available(G, regs::Pipe::C)) {
 		if (enable_mask & VBLANK_C)
-			enable(pipe_bits<G>(regs::Pipe::C).vblank);
+			enable_event<DEISR::PipeVblank>(mmio, regs::Pipe::C);
 		if (enable_mask & VSYNC_C)
-			enable(pipe_bits<G>(regs::Pipe::C).vsync);
+			enable_event<DEISR::PipeVsync>(mmio, regs::Pipe::C);
 	}
 }
 
 template <Generation G>
     requires GenIn<G, regs::SNB | regs::IVB>
 void GpuOps<G>::handle_interrupts() {
-	auto gpu = this;
-	volatile uint32_t *de_iir = (uint32_t *)(gpu->mmio_start + 0x44008);
-	uint32_t iir = *de_iir;
-	uint32_t handled = 0;
+	regs::Mmio<G> mmio{mmio_start};
+	auto iir = regs::read<DEIIR>(mmio);
+	auto handled = iir;
 	// Pipes move between connectors on modeset, so the events go to the pipe's current CRTC.
 	for (auto pipe : regs::all<regs::Pipe, G>) {
-		auto bits = pipe_bits<G>(pipe);
-		handled |= bits.vblank | bits.vsync;
-		auto crtc = gpu->pipes[std::to_underlying(pipe)].crtc;
+		handled.set(DEISR::PipeVblank{pipe, true}, DEISR::PipeVsync{pipe, true});
+		auto crtc = pipes[std::to_underlying(pipe)].crtc;
 		if (!crtc)
 			continue;
-		crtc->connector->vblank = iir & bits.vblank;
-		crtc->connector->vsync = iir & bits.vsync;
+		crtc->connector->vblank = regs::get<DEISR::PipeVblank>(iir, pipe);
+		crtc->connector->vsync = regs::get<DEISR::PipeVsync>(iir, pipe);
 	}
-	// write 1 to clear interrupt conditions
-	*de_iir = iir | handled;
+	// Clears the pending events, these included.
+	regs::write<DEIIR>(mmio, handled);
 }
 
 template void GpuOps<Generation::SandyBridge>::enable_interrupts(uint32_t);

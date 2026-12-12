@@ -76,13 +76,18 @@ inline constexpr Gens CFL = Generation::CoffeeLake;
 #pragma mark - Index types
 
 // Registers and fields that exist once per pipe, transcoder, PLL, ... are indexed by an enum
-// (index.hpp) whose values count up from 0. IndexValues<T> describes the values in order:
+// whose values count up from 0. IndexValues<T> describes the values in order:
 //
 //	enum class Pipe : uint8_t { A, B, C };
 //	template <>
 //	struct IndexValues<Pipe> {
-//		static constexpr IndexValue values[] = {{"A"}, {"B"}, {"C", IVB | HSW}};
+//		static constexpr IndexValue values[] = {{"A"}, {"B"}, {"C", ~SNB}};
 //	};
+//
+// Index types that several definitions files share live below; the others live in namespace regs
+// in the definitions file of the registers that use them. A generation whose instances differ only
+// in which exist marks the missing ones in IndexValue::gens; one with a different set or numbering
+// gets an index type of its own.
 struct IndexValue {
 	const char *name;
 	// Generations the value exists on; registers and field arrays have no instance for it on
@@ -136,15 +141,6 @@ enum class Pipe : uint8_t { A, B, C };
 template <>
 struct IndexValues<Pipe> {
 	static constexpr IndexValue values[] = {{"A"}, {"B"}, {"C", ~SNB}};
-};
-
-// The digital ports of the PCH on SNB and IVB. Each of them is used either for HDMI/DVI or for
-// DisplayPort, as both share the port's pins.
-enum class DigitalPort : uint8_t { B, C, D };
-
-template <>
-struct IndexValues<DigitalPort> {
-	static constexpr IndexValue values[] = {{"B"}, {"C"}, {"D"}};
 };
 
 #pragma mark - Addresses

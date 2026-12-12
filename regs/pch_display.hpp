@@ -9,9 +9,492 @@
 
 #include "regs/base.hpp"
 
+namespace regs {
+
+// The transcoders of the PCH on SNB and IVB. CPT has three, also when paired with SNB, which only
+// has pipes A and B.
+enum class PchTranscoder : uint8_t { A, B, C };
+
+template <>
+struct IndexValues<PchTranscoder> {
+	static constexpr IndexValue values[] = {{"A"}, {"B"}, {"C"}};
+};
+
+// The DPLLs of the PCH on SNB and IVB, which clock its transcoders.
+enum class PchDpll : uint8_t { A, B };
+
+template <>
+struct IndexValues<PchDpll> {
+	static constexpr IndexValue values[] = {{"A"}, {"B"}};
+};
+
+// The digital ports of the PCH on SNB and IVB. Each of them is used either for HDMI/DVI or for
+// DisplayPort, as both share the port's pins.
+enum class DigitalPort : uint8_t { B, C, D };
+
+template <>
+struct IndexValues<DigitalPort> {
+	static constexpr IndexValue values[] = {{"B"}, {"C"}, {"D"}};
+};
+
+} // namespace regs
+
 namespace regs::pch {
 
+#pragma mark - Interrupts
+
+// South error interrupts, set while an error occurs and cleared by writing 1.
+//
+// IVB: IHD-OS-V3 Pt4-05 12, 2.1.7 SERR_INT, p. 13
+struct SERR_INT : Register<SERR_INT> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = at(0xC4040);
+	static constexpr Access access = Access::W1C;
+
+	struct TranscoderFifoUnderrun : FieldArray<PchTranscoder, bool, bit(0).stride(3)> {};
+
+	using fields = FieldList<TranscoderFifoUnderrun>;
+};
+
+static_assert(check<SERR_INT>());
+
+#pragma mark - Transcoder timings
+
+// Transcoder horizontal total
+//
+// The timing registers of a PCH transcoder hold each count of pixels or lines minus 1, like those
+// of a pipe.
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 3.1.1 HTOTAL, p. 56
+// IVB: IHD-OS-V3 Pt4-05 12, 3.1.1 HTOTAL, p. 46
+struct TRANS_HTOTAL : Register<TRANS_HTOTAL> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<PchTranscoder>(0xE0000).stride(0x1000);
+
+	// Active and blank pixels together.
+	struct Total : Field<uint16_t, bits(28, 16)> {};
+	struct Active : Field<uint16_t, bits(11, 0)> {};
+
+	using fields = FieldList<Total, Active>;
+};
+
+// Transcoder horizontal blank, from the first blank pixel to the last.
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 3.1.2 HBLANK, p. 57
+// IVB: IHD-OS-V3 Pt4-05 12, 3.1.2 HBLANK, p. 47
+struct TRANS_HBLANK : Register<TRANS_HBLANK> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<PchTranscoder>(0xE0004).stride(0x1000);
+
+	struct End : Field<uint16_t, bits(28, 16)> {};
+	struct Start : Field<uint16_t, bits(12, 0)> {};
+
+	using fields = FieldList<End, Start>;
+};
+
+// SNB: IHD-OS-V3 Pt3-05 11, 3.1.3 HSYNC, p. 58
+// IVB: IHD-OS-V3 Pt4-05 12, 3.1.3 HSYNC, p. 48
+struct TRANS_HSYNC : Like<TRANS_HSYNC, TRANS_HBLANK> {
+	static constexpr auto addresses = per<PchTranscoder>(0xE0008).stride(0x1000);
+};
+
+// SNB: IHD-OS-V3 Pt3-05 11, 3.1.4 VTOTAL, p. 59
+// IVB: IHD-OS-V3 Pt4-05 12, 3.1.4 VTOTAL, p. 49
+struct TRANS_VTOTAL : Like<TRANS_VTOTAL, TRANS_HTOTAL> {
+	static constexpr auto addresses = per<PchTranscoder>(0xE000C).stride(0x1000);
+};
+
+// SNB: IHD-OS-V3 Pt3-05 11, 3.1.5 VBLANK, p. 60
+// IVB: IHD-OS-V3 Pt4-05 12, 3.1.5 VBLANK, p. 50
+struct TRANS_VBLANK : Like<TRANS_VBLANK, TRANS_HBLANK> {
+	static constexpr auto addresses = per<PchTranscoder>(0xE0010).stride(0x1000);
+};
+
+// SNB: IHD-OS-V3 Pt3-05 11, 3.1.6 VSYNC, p. 61
+// IVB: IHD-OS-V3 Pt4-05 12, 3.1.6 VSYNC, p. 51
+struct TRANS_VSYNC : Like<TRANS_VSYNC, TRANS_HBLANK> {
+	static constexpr auto addresses = per<PchTranscoder>(0xE0014).stride(0x1000);
+};
+
+static_assert(
+    check<TRANS_HTOTAL, TRANS_HBLANK, TRANS_HSYNC, TRANS_VTOTAL, TRANS_VBLANK, TRANS_VSYNC>()
+);
+
+#pragma mark - Transcoder M/N values
+
+// Transcoder data M value 1
+//
+// Only DisplayPort uses these: data M/N is the share of the link's bandwidth that the pixel data
+// takes, link M/N the ratio of the pixel clock to the link's symbol clock. Writing TRANS_LINK_N1
+// arms all four.
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 3.2.1 DATAM, p. 63
+// IVB: IHD-OS-V3 Pt4-05 12, 3.2.1 DATAM, p. 53
+struct TRANS_DATA_M1 : Register<TRANS_DATA_M1> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<PchTranscoder>(0xE0030).stride(0x1000);
+
+	// The transfer unit size minus 1; 63 for the usual 64.
+	struct TuSize : Field<uint8_t, bits(30, 25)> {};
+	struct DataM : Field<uint32_t, bits(23, 0)> {};
+
+	using fields = FieldList<TuSize, DataM>;
+};
+
+// SNB: IHD-OS-V3 Pt3-05 11, 3.2.2 DATAN, p. 63
+// IVB: IHD-OS-V3 Pt4-05 12, 3.2.2 DATAN, p. 54
+struct TRANS_DATA_N1 : Register<TRANS_DATA_N1> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<PchTranscoder>(0xE0034).stride(0x1000);
+
+	struct DataN : Field<uint32_t, bits(23, 0)> {};
+
+	using fields = FieldList<DataN>;
+};
+
+// SNB: IHD-OS-V3 Pt3-05 11, 3.2.3 LINKM, p. 64
+// IVB: IHD-OS-V3 Pt4-05 12, 3.2.3 LINKM, p. 55
+struct TRANS_LINK_M1 : Register<TRANS_LINK_M1> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<PchTranscoder>(0xE0040).stride(0x1000);
+
+	struct LinkM : Field<uint32_t, bits(23, 0)> {};
+
+	using fields = FieldList<LinkM>;
+};
+
+// SNB: IHD-OS-V3 Pt3-05 11, 3.2.4 LINKN, p. 64
+// IVB: IHD-OS-V3 Pt4-05 12, 3.2.4 LINKN, p. 56
+struct TRANS_LINK_N1 : Register<TRANS_LINK_N1> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<PchTranscoder>(0xE0044).stride(0x1000);
+
+	struct LinkN : Field<uint32_t, bits(23, 0)> {};
+
+	using fields = FieldList<LinkN>;
+};
+
+static_assert(check<TRANS_DATA_M1, TRANS_DATA_N1, TRANS_LINK_M1, TRANS_LINK_N1>());
+
+#pragma mark - Transcoders
+
+// Transcoder configuration
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 5.1.1 TRANS_CONF, p. 111
+// IVB: IHD-OS-V3 Pt4-05 12, 5.1.1 TRANS_CONF, p. 99
+struct TRANS_CONF : Register<TRANS_CONF> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<PchTranscoder>(0xF0008).stride(0x1000);
+
+	struct Enable : Field<bool, bit(31)> {};
+	// Whether the transcoder actually runs, which lags Enable until it has stopped.
+	struct State : RoField<bool, bit(30)> {};
+
+	using fields = FieldList<Enable, State>;
+};
+
+// Transcoder chicken bits 2
+//
+// Workaround bits that the PRMs do not describe; the fields are as Linux has them.
+struct TRANS_CHICKEN2 : Register<TRANS_CHICKEN2> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<PchTranscoder>(0xF0064).stride(0x1000);
+
+	// Set while the transcoder is enabled, which CPT requires.
+	struct TimingOverride : Field<bool, bit(31)> {};
+	// Kept at 0.
+	struct FrameStartDelay : Field<uint8_t, bits(28, 27)> {};
+
+	using fields = FieldList<TimingOverride, FrameStartDelay>;
+};
+
+// Transcoder DisplayPort control
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 3.4.1 TRANS_DP_CTL, p. 72
+// IVB: IHD-OS-V3 Pt4-05 12, 3.4.1 TRANS_DP_CTL, p. 63
+struct TRANS_DP_CTL : Register<TRANS_DP_CTL> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<PchTranscoder>(0xE0300).stride(0x1000);
+
+	enum class Port : uint8_t {
+		B = 0b00,
+		C = 0b01,
+		D = 0b10,
+		None = 0b11,
+	};
+
+	// The encoding of PIPE_CONF.
+	enum class BitsPerColor : uint8_t {
+		Eight = 0b000,
+		Ten = 0b001,
+		Six = 0b010,
+		Twelve = 0b011,
+	};
+
+	// The port select must be None whenever this is 0.
+	struct OutputEnable : Field<bool, bit(31)> {};
+	// The DisplayPort port that the transcoder drives, from the next vertical blank on.
+	struct PortSelect : Field<Port, bits(30, 29)> {};
+	struct EnhancedFraming : Field<bool, bit(18)> {};
+	struct Bpc : Field<BitsPerColor, bits(11, 9)> {};
+	// The sync polarities sent in the main stream attributes.
+	struct VsyncActiveHigh : Field<bool, bit(4)> {};
+	struct HsyncActiveHigh : Field<bool, bit(3)> {};
+
+	using fields =
+	    FieldList<OutputEnable, PortSelect, EnhancedFraming, Bpc, VsyncActiveHigh, HsyncActiveHigh>;
+};
+
+static_assert(check<TRANS_CONF, TRANS_CHICKEN2, TRANS_DP_CTL>());
+
+#pragma mark - FDI
+
+// FDI receiver control
+//
+// The PCH side of the FDI link from a pipe to its PCH transcoder.
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 5.2.1 FDI_RX_CTL, p. 113
+// IVB: IHD-OS-V3 Pt4-05 12, 5.2.1 FDI_RX_CTL, p. 100
+struct FDI_RX_CTL : Register<FDI_RX_CTL> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<PchTranscoder>(0xF000C).stride(0x1000);
+
+	enum class TrainingPattern : uint8_t {
+		Pattern1 = 0b00,
+		Pattern2 = 0b01,
+		Idle = 0b10,
+		// The link is not in training and carries pixels.
+		Normal = 0b11,
+	};
+
+	// The encoding of PIPE_CONF; it must match the pipe's.
+	enum class BitsPerColor : uint8_t {
+		Eight = 0b000,
+		Ten = 0b001,
+		Six = 0b010,
+		Twelve = 0b011,
+	};
+
+	struct Enable : Field<bool, bit(31)> {};
+	// Correct missing fill start and fill end codes.
+	struct FsErrorCorrection : Field<bool, bit(27)> {};
+	struct FeErrorCorrection : Field<bool, bit(26)> {};
+	// The number of lanes minus 1.
+	struct PortWidth : Field<uint8_t, bits(21, 19)> {};
+	struct Bpc : Field<BitsPerColor, bits(18, 16)> {};
+	struct PllEnable : Field<bool, bit(13)> {};
+	struct CompositeSync : Field<bool, bit(11)> {};
+	struct AutoTrain : Field<bool, bit(10)> {};
+	struct LinkTraining : Field<TrainingPattern, bits(9, 8)> {};
+	struct EnhancedFraming : Field<bool, bit(6)> {};
+	// Clocks the receiver from PCDclk instead of rawclk.
+	struct PcdClk : Field<bool, bit(4)> {};
+
+	using fields = FieldList<
+	    Enable,
+	    FsErrorCorrection,
+	    FeErrorCorrection,
+	    PortWidth,
+	    Bpc,
+	    PllEnable,
+	    CompositeSync,
+	    AutoTrain,
+	    LinkTraining,
+	    EnhancedFraming,
+	    PcdClk>;
+};
+
+// FDI receiver miscellaneous
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 5.2.2 FDI_RX_MISC, p. 118
+// IVB: IHD-OS-V3 Pt4-05 12, 5.2.2 FDI_RX_MISC, p. 104
+struct FDI_RX_MISC : Register<FDI_RX_MISC> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<PchTranscoder>(0xF0010).stride(0x1000);
+
+	enum class Tp1ToTp2Clocks : uint8_t {
+		// Required.
+		Clocks48 = 0b10,
+		Clocks64 = 0b11,
+	};
+
+	// The link clocks to count before moving from training pattern 1 to 2.
+	struct Tp1ToTp2Time : Field<Tp1ToTp2Clocks, bits(21, 20)> {};
+	// The latency relative to the dot clock.
+	struct FdiDelay : Field<uint16_t, bits(12, 0)> {};
+
+	using fields = FieldList<Tp1ToTp2Time, FdiDelay>;
+};
+
+// FDI receiver interrupt mask; FDI_RX_IIR shares its bit layout.
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 5.2.3 FDI_RX_IMR, p. 119
+// IVB: IHD-OS-V3 Pt4-05 12, 5.2.3 FDI_RX_IMR, p. 105
+struct FDI_RX_IMR : Register<FDI_RX_IMR> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<PchTranscoder>(0xF0018).stride(0x1000);
+
+	// Training pattern 2 was received on all lanes.
+	struct SymbolLock : Field<bool, bit(9)> {};
+	// Training pattern 1 was received on all lanes.
+	struct BitLock : Field<bool, bit(8)> {};
+
+	using fields = FieldList<SymbolLock, BitLock>;
+};
+
+// FDI receiver interrupt identity
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 5.2.4 FDI_RX_IIR, p. 121
+// IVB: IHD-OS-V3 Pt4-05 12, 5.2.4 FDI_RX_IIR, p. 107
+struct FDI_RX_IIR : Like<FDI_RX_IIR, FDI_RX_IMR> {
+	static constexpr auto addresses = per<PchTranscoder>(0xF0014).stride(0x1000);
+	static constexpr Access access = Access::W1C;
+};
+
+// FDI receiver transfer unit size, for checking the transmitter's.
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 5.2.5 FDI_RX_TUSIZE, p. 121
+// IVB: IHD-OS-V3 Pt4-05 12, 5.2.5 FDI_RX_TUSIZE, p. 108
+struct FDI_RX_TUSIZE : Register<FDI_RX_TUSIZE> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<PchTranscoder>(0xF0030).stride(0x1000);
+
+	// The transfer unit size minus 1.
+	struct TuSize : Field<uint8_t, bits(30, 25)> {};
+
+	using fields = FieldList<TuSize>;
+};
+
+static_assert(check<FDI_RX_CTL, FDI_RX_MISC, FDI_RX_IMR, FDI_RX_IIR, FDI_RX_TUSIZE>());
+
 #pragma mark - Clocks
+
+// DPLL control
+//
+// The VCO runs at 120 MHz * M / N, and the DPLL outputs it divided by P1 and P2; DPLL_FP0 and
+// DPLL_FP1 hold M and N. Writes of the P1 fields take effect immediately while the DPLL is
+// disabled.
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 2.3.1 DPLL_CTL, pp. 34-36
+// IVB: IHD-OS-V3 Pt4-05 12, 2.3.1 DPLL_CTL, p. 27
+struct DPLL_CTL : Register<DPLL_CTL> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<PchDpll>(0xC6014).stride(4);
+
+	enum class Mode : uint8_t {
+		// DAC, HDMI and DisplayPort
+		NonLvds = 0b01,
+		Lvds = 0b10,
+	};
+
+	enum class P2Divider : uint8_t {
+		// /14 for single channel LVDS; /10 for DisplayPort, and for DAC and HDMI up to 225 MHz.
+		Div14Or10 = 0b00,
+		// /7 for dual channel LVDS; /5 for DAC and HDMI above 225 MHz.
+		Div7Or5 = 0b01,
+	};
+
+	enum class Reference : uint8_t {
+		// 120 MHz, for DAC, HDMI and DisplayPort
+		DrefClk = 0b000,
+		SuperSsc = 0b001,
+		// Spread spectrum, for LVDS and DisplayPort
+		Ssc = 0b011,
+	};
+
+	struct VcoEnable : Field<bool, bit(31)> {};
+	// Required for HDMI and DisplayPort.
+	struct HighSpeedIoClock : Field<bool, bit(30)> {};
+	struct ModeSelect : Field<Mode, bits(27, 26)> {};
+	struct P2 : Field<P2Divider, bits(25, 24)> {};
+	// P1 for DPLL_FP0 and DPLL_FP1, as one-hot divisors: bit n - 1 divides by n.
+	struct Fp0P1 : Field<uint8_t, bits(23, 16)> {};
+	struct ReferenceInput : Field<Reference, bits(15, 13)> {};
+	// The multiplication factor minus 1.
+	struct HdmiMultiplier : Field<uint8_t, bits(11, 9)> {};
+	struct Fp1P1 : Field<uint8_t, bits(7, 0)> {};
+
+	using fields = FieldList<
+	    VcoEnable,
+	    HighSpeedIoClock,
+	    ModeSelect,
+	    P2,
+	    Fp0P1,
+	    ReferenceInput,
+	    HdmiMultiplier,
+	    Fp1P1>;
+};
+
+// DPLL divisor 0
+//
+// N, M1 and M2 hold the divisors minus 2; M = 5 * (M1 + 2) + (M2 + 2).
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 2.3.2 DPLL_FP0, pp. 37-38
+// IVB: IHD-OS-V3 Pt4-05 12, 2.3.2 DPLL_FP0, p. 30
+struct DPLL_FP0 : Register<DPLL_FP0> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<PchDpll>(0xC6040).stride(8);
+
+	enum class CbTune : uint8_t {
+		Off = 0b000,
+		// Improves jitter and VCO headroom; needed below an M/N ratio of 21 for HDMI and single
+		// channel LVDS from 120 MHz, and of 25 otherwise.
+		On = 0b011,
+	};
+
+	struct CbTuning : Field<CbTune, bits(24, 22)> {};
+	struct N : Field<uint8_t, bits(21, 16)> {};
+	struct M1 : Field<uint8_t, bits(13, 8)> {};
+	struct M2 : Field<uint8_t, bits(5, 0)> {};
+
+	using fields = FieldList<CbTuning, N, M1, M2>;
+};
+
+// DPLL divisor 1
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 2.3.3 DPLL_FP1, p. 39
+// IVB: IHD-OS-V3 Pt4-05 12, 2.3.3 DPLL_FP1, p. 31
+struct DPLL_FP1 : Like<DPLL_FP1, DPLL_FP0> {
+	static constexpr auto addresses = per<PchDpll>(0xC6044).stride(8);
+};
+
+// Display reference clock control
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 2.3.4 DREF_CONTROL, p. 40
+// IVB: IHD-OS-V3 Pt4-05 12, 2.3.4 DREF_CTL, p. 32
+struct DREF_CONTROL : Register<DREF_CONTROL> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = at(0xC6200);
+
+	enum class Source : uint8_t {
+		Disabled = 0b00,
+		Integrated = 0b10,
+	};
+
+	// The 120 MHz spread spectrum source, with the SSC1 modulator.
+	struct SscSource : Field<Source, bits(12, 11)> {};
+	// The 120 MHz source without spread spectrum.
+	struct NonSpreadSource : Field<Source, bits(10, 9)> {};
+	struct Ssc1Enable : Field<bool, bit(1)> {};
+
+	using fields = FieldList<SscSource, NonSpreadSource, Ssc1Enable>;
+};
+
+// DPLL select: which DPLL clocks each transcoder.
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 2.3.7 DPLL_SEL, p. 45
+// IVB: IHD-OS-V3 Pt4-05 12, 2.3.7 DPLL_SEL, p. 37
+struct DPLL_SEL : Register<DPLL_SEL> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = at(0xC7000);
+
+	struct TransDpllSelect : FieldArray<PchTranscoder, PchDpll, bit(0).stride(4)> {};
+	struct TransDpllEnable : FieldArray<PchTranscoder, bool, bit(3).stride(4)> {};
+
+	using fields = FieldList<TransDpllSelect, TransDpllEnable>;
+};
+
+static_assert(check<DPLL_CTL, DPLL_FP0, DPLL_FP1, DREF_CONTROL, DPLL_SEL>());
 
 // Rawclk frequency
 //
@@ -27,6 +510,91 @@ struct RAWCLK_FREQ : Register<RAWCLK_FREQ> {
 };
 
 static_assert(check<RAWCLK_FREQ>());
+
+#pragma mark - Panel power sequencing
+
+// Panel power status
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 2.4.1 PP_STATUS, p. 47
+// IVB: IHD-OS-V3 Pt4-05 12, 2.4.1 PP_STATUS, p. 38
+struct PP_STATUS : Register<PP_STATUS> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = at(0xC7200);
+	static constexpr Access access = Access::RO;
+
+	struct PanelPowerOn : Field<bool, bit(31)> {};
+
+	using fields = FieldList<PanelPowerOn>;
+};
+
+// Panel power control
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 2.4.2 PP_CONTROL, p. 49
+// IVB: IHD-OS-V3 Pt4-05 12, 2.4.2 PP_CONTROL, p. 39
+struct PP_CONTROL : Register<PP_CONTROL> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = at(0xC7204);
+
+	// The panel power sequencing registers are write protected unless this holds unlock_key.
+	struct WriteProtectKey : Field<uint16_t, bits(31, 16)> {};
+	struct BacklightEnable : Field<bool, bit(2)> {};
+	// Powers the panel up through the panel power sequence, or down.
+	struct PowerStateTarget : Field<bool, bit(0)> {};
+
+	using fields = FieldList<WriteProtectKey, BacklightEnable, PowerStateTarget>;
+
+	static constexpr uint16_t unlock_key = 0xABCD;
+};
+
+static_assert(check<PP_STATUS, PP_CONTROL>());
+
+#pragma mark - Analog port
+
+// CRT DAC control
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 3.5.1 DAC_CTL, p. 74
+// IVB: IHD-OS-V3 Pt4-05 12, 3.5.1 DAC_CTL, p. 65
+struct DAC_CTL : Register<DAC_CTL> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = at(0xE1100);
+
+	struct PortEnable : Field<bool, bit(31)> {};
+
+	using fields = FieldList<PortEnable>;
+};
+
+static_assert(check<DAC_CTL>());
+
+#pragma mark - LVDS port
+
+// LVDS port control
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 3.7.1 LVDS, p. 81
+// IVB: IHD-OS-V3 Pt4-05 12, 3.7.1 LVDS_CTL, p. 72
+struct LVDS_CTL : Register<LVDS_CTL> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = at(0xE1180);
+
+	enum class Transcoder : uint8_t {
+		A = 0b00,
+		B = 0b01,
+		C = 0b10,
+	};
+
+	struct PortEnable : Field<bool, bit(31)> {};
+	// The PCH transcoder the port takes its data from.
+	struct TranscoderSelect : Field<Transcoder, bits(30, 29)> {};
+	// Inverts the sync signals sent to the panel, making them active low.
+	struct VsyncPolarity : Field<bool, bit(21)> {};
+	struct HsyncPolarity : Field<bool, bit(20)> {};
+	// Whether an LVDS panel was detected at boot.
+	struct PortDetected : RoField<bool, bit(1)> {};
+
+	using fields =
+	    FieldList<PortEnable, TranscoderSelect, VsyncPolarity, HsyncPolarity, PortDetected>;
+};
+
+static_assert(check<LVDS_CTL>());
 
 #pragma mark - HDMI ports
 
@@ -171,5 +739,50 @@ struct DP_CTL : Register<DP_CTL> {
 };
 
 static_assert(check<DP_CTL>());
+
+// DisplayPort AUX channel control
+//
+// The five DP_AUX_DATA registers of the channel follow it, with up to 20 bytes in big-endian
+// order.
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 3.8.2 DP_AUX_CTL, pp. 89-90
+// IVB: IHD-OS-V3 Pt4-05 12, 3.8.2 DP_AUX_CTL, p. 78
+struct DP_AUX_CTL : Register<DP_AUX_CTL> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<DigitalPort>(0xE4110).stride(0x100);
+
+	enum class Timeout : uint8_t {
+		Us400 = 0b00,
+		Us600 = 0b01,
+		Us800 = 0b10,
+		Us1600 = 0b11,
+	};
+
+	// Starts a transaction, and reads 1 until it has completed or timed out.
+	struct SendBusy : Field<bool, bit(31)> {};
+	struct Done : Field<bool, bit(30)> {};
+	struct TimeoutError : Field<bool, bit(28)> {};
+	// How long to wait for the sink's reply.
+	struct TimeoutTimer : Field<Timeout, bits(27, 26)> {};
+	struct ReceiveError : Field<bool, bit(25)> {};
+	// The bytes sent, including the header, and those received once Done.
+	struct MessageSize : Field<uint8_t, bits(24, 20)> {};
+	// The precharge time in 2 us units; 5 is the default.
+	struct PrechargeTime : Field<uint8_t, bits(19, 16)> {};
+	// Divides rawclk down to the 2 MHz that the channel runs at.
+	struct BitClockDivider : Field<uint16_t, bits(10, 0)> {};
+
+	using fields = FieldList<
+	    SendBusy,
+	    Done,
+	    TimeoutError,
+	    TimeoutTimer,
+	    ReceiveError,
+	    MessageSize,
+	    PrechargeTime,
+	    BitClockDivider>;
+};
+
+static_assert(check<DP_AUX_CTL>());
 
 } // namespace regs::pch

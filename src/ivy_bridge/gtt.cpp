@@ -1,15 +1,19 @@
 #include <lil/imports.h>
 
+#include "regs/gt.hpp"
+#include "regs/mmio.hpp"
 #include "src/gtt.hpp"
 #include "src/ivy_bridge/ivb.hpp"
 
 #define GTT_IVB_CACHE_UNCACHED 0b010
 
 // Flushes GTT updates so the display engine sees the new PTEs.
-static void flush_gtt(Gpu *gpu) {
-	volatile uint32_t *gfx_flsh_cntl = (uint32_t *)(gpu->mmio_start + 0x101008);
-	*gfx_flsh_cntl = 1;
-	(void)*gfx_flsh_cntl;
+template <Generation G>
+void flush_gtt(Gpu *gpu) {
+	using regs::gt::GFX_FLSH_CNTL;
+	regs::Mmio<G> mmio{gpu->mmio_start};
+	regs::write<GFX_FLSH_CNTL>(mmio, GFX_FLSH_CNTL::Flush{true});
+	regs::posting_read<GFX_FLSH_CNTL>(mmio);
 }
 
 template <Generation G>
@@ -18,7 +22,7 @@ void GpuOps<G>::gtt_clear() {
 	for (size_t i = 0; i < (gtt_size >> 12); i++) {
 		GTT32_ENTRY(this, i << 12) = 0;
 	}
-	flush_gtt(this);
+	flush_gtt<G>(this);
 }
 
 template <Generation G>
@@ -29,7 +33,7 @@ void GpuOps<G>::gtt_map(uint64_t host, GpuAddr gpu_addr) {
 
 	GTT32_ENTRY(this, gpu_addr) =
 	    host | (((host >> 32) & 0xFF) << 4) | GTT_IVB_CACHE_UNCACHED | GTT_PAGE_PRESENT;
-	flush_gtt(this);
+	flush_gtt<G>(this);
 }
 
 template void GpuOps<Generation::SandyBridge>::gtt_clear();

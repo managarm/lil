@@ -4,7 +4,7 @@
 #include <lil/intel.h>
 #include <utility>
 
-#include "regs/base.hpp"
+#include "regs/pch_display.hpp"
 
 // The digital ports B to D of the PCH, each of which drives either HDMI/DVI or DisplayPort. The
 // ddi_id of a connector on one names the port, from DDI_B to DDI_D.
