@@ -4,6 +4,7 @@
 #include "regs/mmio.hpp"
 #include "regs/pch_display.hpp"
 #include "src/base.hpp"
+#include "src/dp-link-training.hpp"
 #include "src/dpcd.hpp"
 #include "src/edid.hpp"
 #include "src/gpu.hpp"
@@ -45,69 +46,8 @@ constexpr Hertz<Prefix::Kilo> link_rate_unit = 27_MHz;
 constexpr uint32_t dpcd_downspread_ctrl = 0x107;
 constexpr uint8_t channel_coding_8b10b = 0x01;
 constexpr uint8_t lane_count_enhanced_framing = 0x80;
-constexpr uint8_t training_pattern_disable = 0x00;
-constexpr uint8_t training_pattern_1 = 0x01;
-constexpr uint8_t training_pattern_2 = 0x02;
-constexpr uint8_t scrambling_disable = 0x20;
-constexpr uint8_t lane_cr_done = 0x1;
-constexpr uint8_t lane_channel_eq_done = 0x2;
-constexpr uint8_t lane_symbol_locked = 0x4;
-constexpr uint8_t interlane_align_done = 0x1;
 constexpr uint8_t set_power_d0 = 0x1;
 constexpr uint8_t set_power_d3 = 0x2;
-
-// The highest voltage swing level, and how often clock recovery tries one level and in total.
-constexpr uint8_t max_vswing = 3;
-constexpr int max_same_vswing_attempts = 5;
-constexpr int max_cr_attempts = 32;
-constexpr int max_eq_attempts = 5;
-
-// The highest pre-emphasis level that the port supports at a voltage swing level, as their sum
-// is at most 3 (1.2 V with no pre-emphasis, 0.4 V with 9.5 dB).
-uint8_t max_preemph(uint8_t vswing) { return max_vswing - vswing; }
-
-struct Drive {
-	uint8_t vswing;
-	uint8_t preemph;
-};
-
-// The 4 status bits of a lane in LANE0_1_STATUS and LANE2_3_STATUS.
-uint8_t lane_status(const uint8_t *status, uint32_t lane) {
-	return (status[lane / 2] >> (4 * (lane % 2))) & 0xF;
-}
-
-bool lanes_have(const uint8_t *status, uint32_t lanes, uint8_t bits) {
-	for (uint32_t lane = 0; lane < lanes; lane++) {
-		if ((lane_status(status, lane) & bits) != bits)
-			return false;
-	}
-	return true;
-}
-
-// The highest drive settings that any lane asks for in ADJUST_REQUEST_LANE0_1 and _2_3, which
-// hold the voltage swing in bits 1:0 and the pre-emphasis in bits 3:2 of each lane's 4 bits,
-// limited to what the port supports.
-Drive requested_drive(const uint8_t *adjust, uint32_t lanes) {
-	Drive drive = {};
-	for (uint32_t lane = 0; lane < lanes; lane++) {
-		uint8_t request = lane_status(adjust, lane);
-		drive.vswing = std::max<uint8_t>(drive.vswing, request & 0x3);
-		drive.preemph = std::max<uint8_t>(drive.preemph, (request >> 2) & 0x3);
-	}
-	drive.preemph = std::min(drive.preemph, max_preemph(drive.vswing));
-	return drive;
-}
-
-// TRAINING_LANEx_SET for the drive settings, with the flags that tell the sink not to ask for
-// more.
-uint8_t lane_set(Drive drive) {
-	uint8_t value = drive.vswing | (drive.preemph << TRAINING_PREEMPHASIS_SHIFT);
-	if (drive.vswing == max_vswing)
-		value |= TRAINING_MAX_SWING_REACHED;
-	if (drive.preemph == max_preemph(drive.vswing))
-		value |= TRAINING_MAX_PREEMPHASIS_REACHED;
-	return value;
-}
 
 using regs::pch::DP_CTL;
 
@@ -123,147 +63,47 @@ DP_CTL::Width port_width(uint32_t lanes) {
 	lil_panic("dp: invalid lane count");
 }
 
-// Sets the training pattern and the drive settings on the port, and the same on the sink, as
-// TRAINING_PATTERN_SET followed by TRAINING_LANEx_SET.
-template <Generation G>
-LilError set_training(
-    GpuImpl<G> *gpu,
-    LilConnector *connector,
-    const dp_aux::Channel &aux,
-    const Link &link,
-    DP_CTL::TrainingPattern pattern,
-    uint8_t sink_pattern,
-    Drive drive
-) {
-	regs::modify<DP_CTL>(
-	    gpu->mmio(),
-	    ivb::digital_port(connector),
-	    DP_CTL::LinkTraining{pattern},
-	    DP_CTL::VoltageSwingLevel{static_cast<DP_CTL::VoltageSwing>(drive.vswing)},
-	    DP_CTL::PreEmphasisLevel{static_cast<DP_CTL::PreEmphasis>(drive.preemph)}
-	);
-	regs::posting_read<DP_CTL>(gpu->mmio(), ivb::digital_port(connector));
-
-	uint8_t training[1 + 4] = {sink_pattern};
-	for (uint32_t lane = 0; lane < link.lanes; lane++)
-		training[1 + lane] = lane_set(drive);
-	return dp_aux::native_write(gpu, aux, TRAINING_PATTERN_SET, training, 1 + link.lanes);
-}
-
-// LANE0_1_STATUS to ADJUST_REQUEST_LANE2_3.
-struct LinkStatus {
-	uint8_t lanes[2];
-	uint8_t align;
-	uint8_t sink_status;
-	uint8_t adjust[2];
-};
-
-LilError read_link_status(Gpu *gpu, const dp_aux::Channel &aux, LinkStatus *status) {
-	return dp_aux::native_read(gpu, aux, DP_LANE0_1_STATUS, status, sizeof(*status));
-}
-
-// Clock recovery with training pattern 1: raise the drive settings as the sink asks, until every
-// lane has recovered the clock.
-template <Generation G>
-LilError clock_recovery(
-    GpuImpl<G> *gpu,
-    LilConnector *connector,
-    const dp_aux::Channel &aux,
-    const Link &link,
-    Drive *drive
-) {
-	*drive = {};
-	auto err = set_training(
-	    gpu,
-	    connector,
-	    aux,
-	    link,
-	    DP_CTL::TrainingPattern::Pattern1,
-	    training_pattern_1 | scrambling_disable,
-	    *drive
-	);
-	if (err != LIL_SUCCESS)
-		return err;
-
-	int same_vswing = 0;
-	for (int attempt = 0; attempt < max_cr_attempts; attempt++) {
-		lil_usleep(100);
-		LinkStatus status;
-		if (auto err = read_link_status(gpu, aux, &status); err != LIL_SUCCESS)
-			return err;
-		if (lanes_have(status.lanes, link.lanes, lane_cr_done))
-			return LIL_SUCCESS;
-
-		Drive next = requested_drive(status.adjust, link.lanes);
-		if (next.vswing == drive->vswing) {
-			if (drive->vswing == max_vswing || ++same_vswing == max_same_vswing_attempts)
-				break;
-		} else {
-			same_vswing = 0;
-		}
-		*drive = next;
-		err = set_training(
-		    gpu,
-		    connector,
-		    aux,
-		    link,
-		    DP_CTL::TrainingPattern::Pattern1,
-		    training_pattern_1 | scrambling_disable,
-		    *drive
-		);
-		if (err != LIL_SUCCESS)
-			return err;
-	}
-
-	lil_log(ERROR, "dp: clock recovery failed on connector %u\n", connector->id);
-	return LIL_TIMEOUT;
-}
-
-// Channel equalization with training pattern 2: adjust the drive settings as the sink asks, until
-// every lane is equalized and symbol locked and the lanes are aligned.
-template <Generation G>
-LilError channel_equalization(
-    GpuImpl<G> *gpu,
-    LilConnector *connector,
-    const dp_aux::Channel &aux,
-    const Link &link,
-    const SinkCaps &caps,
-    Drive drive
-) {
-	// TRAINING_AUX_RD_INTERVAL counts 4 ms; 0 means 400 us.
-	uint32_t interval_us = (caps.training_aux_rd_interval & 0x7F) * 4000;
-	if (!interval_us)
-		interval_us = 400;
-
-	for (int attempt = 0; attempt < max_eq_attempts; attempt++) {
-		auto err = set_training(
-		    gpu,
-		    connector,
-		    aux,
-		    link,
-		    DP_CTL::TrainingPattern::Pattern2,
-		    training_pattern_2 | scrambling_disable,
-		    drive
-		);
-		if (err != LIL_SUCCESS)
-			return err;
-
-		lil_usleep(interval_us);
-		LinkStatus status;
-		if (auto err = read_link_status(gpu, aux, &status); err != LIL_SUCCESS)
-			return err;
-		if (!lanes_have(status.lanes, link.lanes, lane_cr_done))
+DP_CTL::TrainingPattern training_pattern(dp_training::Pattern pattern) {
+	switch (pattern) {
+		case dp_training::Pattern::Pattern1:
+			return DP_CTL::TrainingPattern::Pattern1;
+		case dp_training::Pattern::Pattern2:
+			return DP_CTL::TrainingPattern::Pattern2;
+		case dp_training::Pattern::Idle:
+			return DP_CTL::TrainingPattern::Idle;
+		case dp_training::Pattern::Normal:
+			return DP_CTL::TrainingPattern::Normal;
+		case dp_training::Pattern::Pattern3:
 			break;
-		if (lanes_have(status.lanes, link.lanes, lane_channel_eq_done | lane_symbol_locked)
-		    && (status.align & interlane_align_done))
-			return LIL_SUCCESS;
+	}
+	lil_panic("dp: the PCH ports have no training pattern 3");
+}
 
-		drive = requested_drive(status.adjust, link.lanes);
+// The source side of link training on a PCH port, whose voltage swing and pre-emphasis levels add
+// up to at most 3 (1.2 V with no pre-emphasis, 0.4 V with 9.5 dB).
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 3.8.1 DP_CTL, pp. 86-88
+template <Generation G>
+struct TrainingPort final : dp_training::Port {
+	TrainingPort(GpuImpl<G> *gpu, regs::DigitalPort port) : gpu{gpu}, port{port} {}
+
+	uint8_t max_vswing() const override { return 3; }
+	uint8_t max_preemph(uint8_t vswing) const override { return 3 - vswing; }
+
+	void set_training(dp_training::Pattern pattern, dp_training::Drive drive) override {
+		regs::modify<DP_CTL>(
+		    gpu->mmio(),
+		    port,
+		    DP_CTL::LinkTraining{training_pattern(pattern)},
+		    DP_CTL::VoltageSwingLevel{static_cast<DP_CTL::VoltageSwing>(drive.vswing)},
+		    DP_CTL::PreEmphasisLevel{static_cast<DP_CTL::PreEmphasis>(drive.preemph)}
+		);
+		regs::posting_read<DP_CTL>(gpu->mmio(), port);
 	}
 
-	lil_log(ERROR, "dp: channel equalization failed on connector %u\n", connector->id);
-	return LIL_TIMEOUT;
-}
+	GpuImpl<G> *gpu;
+	regs::DigitalPort port;
+};
 
 } // namespace
 
@@ -424,8 +264,7 @@ void set_sink_power(Gpu *gpu, const LilConnector *connector, bool on) {
 	}
 }
 
-// The port is enabled with training pattern 1, then the link is trained as the DisplayPort
-// specification describes: clock recovery, then channel equalization.
+// The port is enabled with training pattern 1, then the link is trained.
 //
 // SNB: IHD-OS-V3 Pt3-05 11, 3.8.1 DP_CTL, pp. 86-88
 template <Generation G>
@@ -468,16 +307,20 @@ LilError enable_port(GpuImpl<G> *gpu, LilConnector *connector, const Link &link)
 	if (caps.dpcd_rev >= DPCD_REV_11)
 		dp_aux::native_write(gpu, aux, dpcd_downspread_ctrl, coding, sizeof(coding));
 
-	Drive drive;
-	if (auto err = clock_recovery(gpu, connector, aux, link, &drive); err != LIL_SUCCESS)
-		return err;
-	if (auto err = channel_equalization(gpu, connector, aux, link, caps, drive); err != LIL_SUCCESS)
-		return err;
-
-	regs::modify<DP_CTL>(mmio, port, DP_CTL::LinkTraining{DP_CTL::TrainingPattern::Normal});
-	regs::posting_read<DP_CTL>(mmio, port);
-	uint8_t pattern = training_pattern_disable;
-	return dp_aux::native_write(gpu, aux, TRAINING_PATTERN_SET, &pattern, 1);
+	TrainingPort<G> training_port{gpu, port};
+	auto err = dp_training::train(
+	    gpu,
+	    aux,
+	    training_port,
+	    {
+	        .lanes = link.lanes,
+	        .dpcd_rev = caps.dpcd_rev,
+	        .training_aux_rd_interval = caps.training_aux_rd_interval,
+	    }
+	);
+	if (err != LIL_SUCCESS)
+		lil_log(ERROR, "dp: link training failed on connector %u\n", connector->id);
+	return err;
 }
 
 template <Generation G>

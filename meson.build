@@ -75,6 +75,7 @@ sources = files(
 	'src/vbt/vbt.cpp',
 	'src/avi.cpp',
 	'src/dp-aux.cpp',
+	'src/dp-link-training.cpp',
 	'src/edid.cpp',
 	'src/gmbus.cpp',
 	'src/intel.cpp',
