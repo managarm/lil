@@ -105,6 +105,95 @@ struct VGA_CONTROL : Register<VGA_CONTROL> {
 
 static_assert(check<VGA_CONTROL>());
 
+#pragma mark - Watermarks
+
+// Pipe main watermarks
+//
+// The number of 64 byte units of data in a plane's FIFO below which the plane requests more from
+// memory. The defaults (0x00783818) suit every mode that the memory configuration supports.
+//
+// SNB: IHD-OS-V3 Pt2-05 11, 2.8.1 WM0_PIPE_A and 2.8.2 WM0_PIPE_B, p. 51
+// IVB: IHD-OS-V3 Pt3-05 12, 3.8.1 WM_PIPE, p. 33
+struct WM0_PIPE : Register<WM0_PIPE> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<Pipe>({0x45100, 0x45104, 0x45200});
+
+	struct Primary : Field<uint8_t, bits(22, 16)> {};
+	struct Sprite : Field<uint8_t, bits(13, 8).on(SNB), bits(14, 8).on(IVB)> {};
+	struct Cursor : Field<uint8_t, bits(4, 0).on(SNB), bits(5, 0).on(IVB)> {};
+
+	using fields = FieldList<Primary, Sprite, Cursor>;
+};
+
+// Low power watermarks
+//
+// Used instead of the main watermarks in the low power states, but only while a single pipe is
+// enabled. They are enabled from WM1 up: while one is disabled, those above it must be too.
+//
+// SNB: IHD-OS-V3 Pt2-05 11, 2.8.3 WM1 to 2.8.5 WM3, pp. 52-54
+// IVB: IHD-OS-V3 Pt3-05 12, 3.8.2 WM_LP, p. 34
+struct WM_LP : Register<WM_LP> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<LpWatermark>(0x45108).stride(4);
+
+	struct Enable : Field<bool, bit(31)> {};
+	// The latency of the low power state in half microseconds.
+	struct Latency : Field<uint8_t, bits(30, 24)> {};
+	// The number of lines of the primary plane that frame buffer compression needs.
+	struct FbcLines : Field<uint8_t, bits(23, 20)> {};
+	struct Primary : Field<uint16_t, bits(16, 8).on(SNB), bits(17, 8).on(IVB)> {};
+	struct Cursor : Field<uint8_t, bits(5, 0).on(SNB), bits(7, 0).on(IVB)> {};
+
+	using fields = FieldList<Enable, Latency, FbcLines, Primary, Cursor>;
+};
+
+static_assert(check<WM0_PIPE, WM_LP>());
+
+#pragma mark - Panel fitters
+
+// Panel fitter window position, of the scaled image within the pipe.
+//
+// SNB: IHD-OS-V3 Pt2-05 11, 3.5.1 PF_WIN_POS, p. 125
+// IVB: IHD-OS-V3 Pt3-05 12, 4.5.2 PF_WIN_POS, p. 91
+struct PF_WIN_POS : Register<PF_WIN_POS> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<Pipe>(0x68070).stride(0x800);
+
+	struct X : Field<uint16_t, bits(28, 16)> {};
+	struct Y : Field<uint16_t, bits(11, 0)> {};
+
+	using fields = FieldList<X, Y>;
+};
+
+// Panel fitter window size; writing it arms the other panel fitter registers.
+//
+// SNB: IHD-OS-V3 Pt2-05 11, 3.5.2 PF_WIN_SZ, p. 126
+// IVB: IHD-OS-V3 Pt3-05 12, 4.5.3 PF_WIN_SZ, p. 92
+struct PF_WIN_SZ : Register<PF_WIN_SZ> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<Pipe>(0x68074).stride(0x800);
+
+	struct Width : Field<uint16_t, bits(28, 16)> {};
+	struct Height : Field<uint16_t, bits(11, 0)> {};
+
+	using fields = FieldList<Width, Height>;
+};
+
+// Panel fitter control
+//
+// SNB: IHD-OS-V3 Pt2-05 11, 3.5.3 PF_CTRL_1, p. 127
+// IVB: IHD-OS-V3 Pt3-05 12, 4.5.4 PF_CTRL, p. 93
+struct PF_CTRL : Register<PF_CTRL> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<Pipe>(0x68080).stride(0x800);
+
+	struct Enable : Field<bool, bit(31)> {};
+
+	using fields = FieldList<Enable>;
+};
+
+static_assert(check<PF_WIN_POS, PF_WIN_SZ, PF_CTRL>());
+
 #pragma mark - Pipe timings
 
 // Pipe horizontal total

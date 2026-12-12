@@ -14,10 +14,6 @@ using namespace regs::cpu;
 using namespace regs::pch;
 
 #define BLC_PWM_CPU_CTL 0x48254
-#define PF_CTRL_BASE 0x68080
-#define PF_WIN_SZ_BASE 0x68074
-#define PF_WIN_POS_BASE 0x68070
-#define panel_fitter_reg_off 0x800
 #define FDI_TX_CTL_BASE 0x60100
 #define FDI_RX_CTL_BASE 0xF000C
 #define fdi_reg_off 0x1000
@@ -76,10 +72,6 @@ using namespace regs::pch;
 #define DPLL_VCO_ENABLE (1u << 31)
 #define DPLLA_CTL 0xC6014
 #define DPLLB_CTL 0xC6018
-#define WM0_PIPE_BASE 0x45100
-#define WM0_PIPE_C 0x45200
-#define WM_LP_BASE 0x45108
-#define WM_LP_ENABLE (1u << 31)
 #define PCH_FP0_BASE 0xC6040
 #define PCH_FP1_BASE 0xC6044
 #define pch_fp_off 0x8
@@ -491,9 +483,9 @@ void disable_pipe(GpuImpl<G> *gpu, uint32_t pipe) {
 	if (!regs::wait<PIPE_CONF>(mmio, cpu_pipe, PIPE_CONF::PipeState{false}, 100'000))
 		lil_log(ERROR, "ivb: pipe %c did not stop\n", 'A' + pipe);
 
-	*reg(gpu, PF_WIN_POS_BASE + pipe * panel_fitter_reg_off) = 0;
-	*reg(gpu, PF_CTRL_BASE + pipe * panel_fitter_reg_off) = 0;
-	*reg(gpu, PF_WIN_SZ_BASE + pipe * panel_fitter_reg_off) = 0;
+	regs::write<PF_WIN_POS>(mmio, cpu_pipe, PF_WIN_POS::X{0}, PF_WIN_POS::Y{0});
+	regs::write<PF_CTRL>(mmio, cpu_pipe, PF_CTRL::Enable{false});
+	regs::write<PF_WIN_SZ>(mmio, cpu_pipe, PF_WIN_SZ::Width{0}, PF_WIN_SZ::Height{0});
 }
 
 // 10a: Disable the CPU FDI transmitter and the PCH FDI receiver of a pipe, clearing the auto
@@ -619,26 +611,23 @@ void put_dpll(GpuImpl<G> *gpu, LilCrtc *crtc) {
 	set_mask(dpll_ctl(gpu, gpu->pipes[crtc->pipe_id].dpll), 0, DPLL_VCO_ENABLE);
 }
 
-// The default of the main watermarks, which the PRM gives as safe for every mode that the memory
-// configuration supports.
-//
-// SNB: IHD-OS-V3 Pt2-05 11, 2.8 Display Watermark Registers, pp. 50-51
-// IVB: IHD-OS-V3 Pt3-05 12, WM_PIPE_A to WM_PIPE_C, pp. 33-34
-constexpr uint32_t wm0_default = 0x00783818;
-
-uint32_t wm0_reg(uint32_t pipe) { return pipe == 2 ? WM0_PIPE_C : WM0_PIPE_BASE + 4 * pipe; }
-
-// WM1 to WM3, the low power watermarks.
-constexpr uint32_t num_lp_wm = 3;
+// Sets the main watermarks of the pipe to their defaults, which the PRM gives as safe for every
+// mode that the memory configuration supports.
+template <Generation G>
+void set_default_watermarks(regs::Mmio<G> mmio, regs::Pipe pipe) {
+	regs::write<WM0_PIPE>(
+	    mmio, pipe, WM0_PIPE::Primary{0x78}, WM0_PIPE::Sprite{0x38}, WM0_PIPE::Cursor{0x18}
+	);
+}
 
 // The low power watermarks are only used with a single pipe enabled. lil does not compute them
 // yet, so it keeps the firmware's, which were computed for the LVDS panel, while the LVDS panel is
 // the only display, and disables them otherwise. Returns whether any were disabled.
 //
 // TODO: compute the low power watermarks from the memory latencies.
-// SNB: IHD-OS-V3 Pt2-05 11, 2.8.3 WM1 to 2.8.5 WM3, pp. 52-54
 template <Generation G>
 bool update_lp_watermarks(GpuImpl<G> *gpu) {
+	auto mmio = gpu->mmio();
 	size_t active = 0;
 	LilCrtc *only = nullptr;
 	for (auto &slot : gpu->pipes) {
@@ -650,17 +639,19 @@ bool update_lp_watermarks(GpuImpl<G> *gpu) {
 
 	// They are enabled from WM1 up and disabled from WM3 down, as WM n+1 must be disabled while
 	// WM n is.
+	constexpr auto levels = regs::all<regs::LpWatermark, G>;
 	if (active == 1 && only->connector->type == LVDS) {
-		for (uint32_t i = 0; i < num_lp_wm; i++)
-			*reg(gpu, WM_LP_BASE + 4 * i) = gpu->firmware_lp_wm[i];
+		for (auto level : levels) {
+			auto value = gpu->firmware_lp_wm[std::to_underlying(level)];
+			regs::write<WM_LP>(mmio, level, regs::Value<WM_LP, G>{value});
+		}
 		return false;
 	}
 
 	bool disabled = false;
-	for (uint32_t i = num_lp_wm; i-- > 0;) {
-		volatile uint32_t *wm = reg(gpu, WM_LP_BASE + 4 * i);
-		disabled |= (*wm & WM_LP_ENABLE) != 0;
-		set_mask(wm, 0, WM_LP_ENABLE);
+	for (size_t i = levels.size(); i-- > 0;) {
+		disabled |= regs::get<WM_LP::Enable>(regs::read<WM_LP>(mmio, levels[i]));
+		regs::modify<WM_LP>(mmio, levels[i], WM_LP::Enable{false});
 	}
 	return disabled;
 }
@@ -727,8 +718,10 @@ void init_display(GpuImpl<G> *gpu) {
 		firmware_pipes +=
 		    regs::get<PIPE_CONF::PipeEnable>(regs::read<PIPE_CONF>(gpu->mmio(), pipe));
 	bool firmware_lvds = (*reg(gpu, LVDS_CTL) & LVDS_PORT_EN) && firmware_pipes == 1;
-	for (uint32_t i = 0; i < num_lp_wm; i++)
-		gpu->firmware_lp_wm[i] = firmware_lvds ? *reg(gpu, WM_LP_BASE + 4 * i) : 0;
+	for (auto level : regs::all<regs::LpWatermark, G>) {
+		auto value = firmware_lvds ? regs::read<WM_LP>(gpu->mmio(), level).raw() : 0;
+		gpu->firmware_lp_wm[std::to_underlying(level)] = value;
+	}
 
 	// Turn off whatever the firmware left enabled, so that each CRTC only needs to disable what
 	// it enabled itself.
@@ -869,7 +862,7 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	// of the pipe that is already running.
 	if (update_lp_watermarks(gpu))
 		lil_sleep(20);
-	*reg(gpu, wm0_reg(pipe)) = wm0_default;
+	set_default_watermarks(mmio, cpu_pipe);
 
 	volatile uint32_t *pp_control = (uint32_t *)(gpu->mmio_start + PP_CONTROL);
 	volatile uint32_t *pp_status = (uint32_t *)(gpu->mmio_start + PP_STATUS);

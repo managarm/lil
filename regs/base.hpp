@@ -147,6 +147,14 @@ struct IndexValues<PchTranscoder> {
 	static constexpr IndexValue values[] = {{"A"}, {"B"}, {"C"}};
 };
 
+// The low power watermarks WM1 to WM3 of SNB and IVB.
+enum class LpWatermark : uint8_t { WM1, WM2, WM3 };
+
+template <>
+struct IndexValues<LpWatermark> {
+	static constexpr IndexValue values[] = {{"WM1"}, {"WM2"}, {"WM3"}};
+};
+
 // The digital ports of the PCH on SNB and IVB. Each of them is used either for HDMI/DVI or for
 // DisplayPort, as both share the port's pins.
 enum class DigitalPort : uint8_t { B, C, D };

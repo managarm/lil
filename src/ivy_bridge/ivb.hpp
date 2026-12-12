@@ -31,7 +31,7 @@ struct GpuOps<G> : Gpu {
 	std::array<PchDpll, 2> dplls{};
 
 	// WM1 to WM3 as the firmware left them, or 0 unless they were computed for the LVDS panel.
-	std::array<uint32_t, 3> firmware_lp_wm{};
+	std::array<uint32_t, regs::index_count<regs::LpWatermark>> firmware_lp_wm{};
 
 	void gtt_clear();
 	void gtt_map(uint64_t host, GpuAddr gpu_addr);
