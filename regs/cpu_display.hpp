@@ -105,6 +105,42 @@ struct VGA_CONTROL : Register<VGA_CONTROL> {
 
 static_assert(check<VGA_CONTROL>());
 
+#pragma mark - Cursors
+
+// Cursor control
+//
+// Changes take effect once CUR_BASE is written.
+//
+// SNB: IHD-OS-V3 Pt2-05 11, 4.6.1 CURACNTR, p. 155
+// IVB: IHD-OS-V3 Pt3-05 12, 5.2.1 CUR_CTL, p. 107
+struct CUR_CTL : Register<CUR_CTL> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<Pipe>(0x70080).stride(0x1000);
+
+	// The cursor mode is split into bit 5 and bits 2:0; 0 in both disables the cursor, which then
+	// stops fetching data at the next vertical blank.
+	struct ModeSelectHigh : Field<bool, bit(5)> {};
+	struct ModeSelect : Field<uint8_t, bits(2, 0)> {};
+
+	using fields = FieldList<ModeSelectHigh, ModeSelect>;
+};
+
+// Cursor base address; writing it arms the other cursor registers.
+//
+// SNB: IHD-OS-V3 Pt2-05 11, 4.6.2 CURABASE, p. 158
+// IVB: IHD-OS-V3 Pt3-05 12, 5.2.2 CUR_BASE, p. 109
+struct CUR_BASE : Register<CUR_BASE> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<Pipe>(0x70084).stride(0x1000);
+
+	// Graphics address of the cursor image, which must be 4 KiB aligned and linear.
+	struct BaseAddress : Field<uint32_t, bits(31, 12).in_place()> {};
+
+	using fields = FieldList<BaseAddress>;
+};
+
+static_assert(check<CUR_CTL, CUR_BASE>());
+
 #pragma mark - Primary planes
 
 // Primary plane control

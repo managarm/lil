@@ -14,7 +14,6 @@ using namespace regs::cpu;
 using namespace regs::pch;
 
 #define BLC_PWM_CPU_CTL 0x48254
-#define CUR_CTL_BASE 0x70080
 #define PIPE_CONF_BASE 0x70008
 #define PF_CTRL_BASE 0x68080
 #define PF_WIN_SZ_BASE 0x68074
@@ -481,7 +480,8 @@ void disable_pipe(GpuImpl<G> *gpu, uint32_t pipe) {
 	auto mmio = gpu->mmio();
 	auto cpu_pipe = static_cast<regs::Pipe>(pipe);
 	regs::modify<PRI_CTL>(mmio, cpu_pipe, PRI_CTL::PlaneEnable{false});
-	set_mask(reg(gpu, CUR_CTL_BASE + pipe * 0x1000), 0, (1u << 31));
+	regs::modify<CUR_CTL>(mmio, cpu_pipe, CUR_CTL::ModeSelectHigh{false}, CUR_CTL::ModeSelect{0});
+	regs::write<CUR_BASE>(mmio, cpu_pipe, regs::read<CUR_BASE>(mmio, cpu_pipe));
 	// Writing PRI_SURF arms the plane registers.
 	regs::write<PRI_SURF>(mmio, cpu_pipe, regs::read<PRI_SURF>(mmio, cpu_pipe));
 
