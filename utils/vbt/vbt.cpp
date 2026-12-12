@@ -4,13 +4,13 @@
 #include <lil/imports.h>
 #include <lil/vbt.h>
 
-#include "src/vbt/vbt.hpp"
+#include "src/vbt/bdb.hpp"
+#include "src/vbt/blocks.hpp"
 
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <getopt.h>
-#include <map>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -20,6 +20,14 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+using vbt::ChildDevice;
+using vbt::FixedSetMode;
+using vbt::GeneralDefinitions;
+using vbt::OemCustom;
+using vbt::OemMode;
+using vbt::PrdIndex;
+using vbt::PrdTable;
+
 static struct option longopts[] = {
     {"blocks", no_argument, 0, 'B'},
     {"block", required_argument, 0, 'b'},
@@ -28,14 +36,14 @@ static struct option longopts[] = {
     {0, 0, 0, 0},
 };
 
-static void dump_block(const struct vbt_header *hdr, int block);
+static void dump_block(const vbt::Bdb &bdb, const struct vbt_header *hdr, unsigned id);
 
 int main(int argc, char *argv[]) {
 	opterr = 0;
 
 	bool print_blocks = false;
 	bool dump_all_blocks = false;
-	std::vector<int> dump_block_ids = {};
+	std::vector<unsigned> dump_block_ids = {};
 
 	while (1) {
 		int option_index = 0;
@@ -51,7 +59,12 @@ int main(int argc, char *argv[]) {
 				break;
 			}
 			case 'b': {
-				dump_block_ids.push_back(atoi(optarg));
+				int id = atoi(optarg);
+				if (id < 0 || id > 255) {
+					fprintf(stderr, "error: block IDs are 0-255, not '%s'\n", optarg);
+					exit(1);
+				}
+				dump_block_ids.push_back(id);
 				break;
 			}
 			case 'a': {
@@ -122,14 +135,31 @@ int main(int argc, char *argv[]) {
 	const struct vbt_header *hdr = vbt_get_header(vbt, vbt_len);
 	assert(hdr);
 
+	// Bdb::parse() trusts the VBT size from the header.
+	size_t hdr_offset = uintptr_t(hdr) - uintptr_t(vbt);
+	if (hdr->vbt_size > vbt_len - hdr_offset) {
+		fprintf(
+		    stderr,
+		    "VBT size %u runs past the end of the file (%zu bytes left)\n",
+		    hdr->vbt_size,
+		    vbt_len - hdr_offset
+		);
+		exit(1);
+	}
+
 	printf("VBT header version %u.%u\n", hdr->version / 100, hdr->version % 100);
 
-	const struct bdb_header *bdb_hdr = vbt::get_bdb_header(hdr);
-	assert(bdb_hdr);
+	auto bdb = vbt::Bdb::parse(hdr);
+	if (!bdb) {
+		fprintf(stderr, "invalid or unsupported BDB\n");
+		exit(1);
+	}
+
+	printf("BDB version %u\n", bdb->version());
 
 	if (dump_all_blocks) {
-		for (size_t i = 0; i < 256; i++) {
-			if (vbt::get_bdb_block_generic(hdr, bdb_block_id(i))) {
+		for (unsigned i = 0; i < 256; i++) {
+			if (bdb->find(static_cast<vbt::BlockId>(i))) {
 				dump_block_ids.push_back(i);
 			}
 		}
@@ -137,9 +167,9 @@ int main(int argc, char *argv[]) {
 
 	if (print_blocks) {
 		printf("Blocks:");
-		for (size_t i = 0; i < 256; i++) {
-			if (vbt::get_bdb_block_generic(hdr, bdb_block_id(i))) {
-				printf(" %zu", i);
+		for (unsigned i = 0; i < 256; i++) {
+			if (bdb->find(static_cast<vbt::BlockId>(i))) {
+				printf(" %u", i);
 			}
 		}
 		printf("\n");
@@ -148,7 +178,7 @@ int main(int argc, char *argv[]) {
 	std::sort(dump_block_ids.begin(), dump_block_ids.end());
 
 	for (auto id : dump_block_ids) {
-		dump_block(hdr, id);
+		dump_block(*bdb, hdr, id);
 	}
 
 	munmap(vbt, vbt_len);
@@ -156,23 +186,26 @@ int main(int argc, char *argv[]) {
 	return 0;
 }
 
-static std::map<size_t, const char *> child_device_type_bits = {
-    {DEVICE_TYPE_CLASS_EXTENSION, "Class extension"},
-    {DEVICE_TYPE_POWER_MANAGEMENT, "Power management"},
-    {DEVICE_TYPE_HOTPLUG_SIGNALING, "Hotplug signaling"},
-    {DEVICE_TYPE_INTERNAL_CONNECTOR, "Internal connector"},
-    {DEVICE_TYPE_NOT_HDMI_OUTPUT, "Not HDMI output"},
-    {DEVICE_TYPE_MIPI_OUTPUT, "MIPI output"},
-    {DEVICE_TYPE_COMPOSITE_OUTPUT, "Composite output"},
-    {DEVICE_TYPE_DUAL_CHANNEL, "Dual channel"},
-    {DEVICE_TYPE_CONTENT_PROTECTION, "Content protection"},
-    {DEVICE_TYPE_HIGH_SPEED_LINK, "High speed link"},
-    {DEVICE_TYPE_LVDS_SIGNALING, "LVDS signaling"},
-    {DEVICE_TYPE_TMDS_DVI_SIGNALING, "TMDS DVI signaling"},
-    {DEVICE_TYPE_VIDEO_SIGNALING, "Video signaling"},
-    {DEVICE_TYPE_DISPLAYPORT_OUTPUT, "DisplayPort output"},
-    {DEVICE_TYPE_DIGITAL_OUTPUT, "Digital output"},
-    {DEVICE_TYPE_ANALOG_OUTPUT, "Analog output"},
+static constexpr struct {
+	uint16_t bit;
+	const char *name;
+} child_device_type_bits[] = {
+    {ChildDevice::TypeAnalogOutput, "Analog output"},
+    {ChildDevice::TypeDigitalOutput, "Digital output"},
+    {ChildDevice::TypeDisplayPortOutput, "DisplayPort output"},
+    {ChildDevice::TypeVideoSignaling, "Video signaling"},
+    {ChildDevice::TypeTmdsDviSignaling, "TMDS DVI signaling"},
+    {ChildDevice::TypeLvdsSignaling, "LVDS signaling"},
+    {ChildDevice::TypeHighSpeedLink, "High speed link"},
+    {ChildDevice::TypeContentProtection, "Content protection"},
+    {ChildDevice::TypeDualChannel, "Dual channel"},
+    {ChildDevice::TypeCompositeOutput, "Composite output"},
+    {ChildDevice::TypeMipiOutput, "MIPI output"},
+    {ChildDevice::TypeNotHdmiOutput, "Not HDMI output"},
+    {ChildDevice::TypeInternalConnector, "Internal connector"},
+    {ChildDevice::TypeHotplugSignaling, "Hotplug signaling"},
+    {ChildDevice::TypePowerManagement, "Power management"},
+    {ChildDevice::TypeClassExtension, "Class extension"},
 };
 
 static const char *aux_channel(uint8_t aux_ch) {
@@ -185,28 +218,42 @@ static const char *aux_channel(uint8_t aux_ch) {
 			return "AUX channel B";
 		case 0x20:
 			return "AUX channel C";
+		case 0x30:
+			return "AUX channel D";
+		case 0x50:
+			return "AUX channel E";
+		case 0x60:
+			return "AUX channel F";
+		case 0x70:
+			return "AUX channel G";
+		case 0x80:
+			return "AUX channel H";
+		case 0x90:
+			return "AUX channel I";
 		default:
 			return "invalid";
 	}
 }
 
-static std::map<size_t, const char *> device_handles = {
-    {DEVICE_HANDLE_CRT, "CRT"},
-    {DEVICE_HANDLE_EFP1, "EFP 1 (HDMI/DVI/DP)"},
-    {DEVICE_HANDLE_EFP2, "EFP 2 (HDMI/DVI/DP)"},
-    {DEVICE_HANDLE_EFP3, "EFP 3 (HDMI/DVI/DP)"},
-    {DEVICE_HANDLE_LFP1, "LFP 1 (eDP)"},
-    {DEVICE_HANDLE_LFP2, "LFP 2 (eDP)"},
-};
-
-static const char *device_handle(uint8_t handle) {
-	for (auto [i, str] : device_handles) {
-		if (handle == i) {
-			return str;
-		}
+static const char *device_handle(uint16_t handle) {
+	switch (handle) {
+		case ChildDevice::HandleCrt:
+			return "CRT";
+		case ChildDevice::HandleEfp1:
+			return "EFP 1 (HDMI/DVI/DP)";
+		case ChildDevice::HandleEfp2:
+			return "EFP 2 (HDMI/DVI/DP)";
+		case ChildDevice::HandleEfp3:
+			return "EFP 3 (HDMI/DVI/DP)";
+		case ChildDevice::HandleEfp4:
+			return "EFP 4 (HDMI/DVI/DP)";
+		case ChildDevice::HandleLfp1:
+			return "LFP 1 (eDP)";
+		case ChildDevice::HandleLfp2:
+			return "LFP 2 (eDP)";
+		default:
+			return "<invalid>";
 	}
-
-	return "<invalid>";
 }
 
 static const char *i2c_speed(uint8_t speed) {
@@ -238,125 +285,184 @@ static const char *parse_prd_pipe(uint8_t pipe) {
 	return "<invalid port>";
 }
 
-static void dump_block(const struct vbt_header *hdr, int block) {
-	const struct bdb_block_header *b = vbt::get_bdb_block_generic(hdr, bdb_block_id(block));
-	ptrdiff_t offset = (b) ? ((uintptr_t)b - (uintptr_t)hdr) : 0;
-	printf("Dumping Block %d (offset 0x%lx):\n", block, offset);
+static void dump_general_definitions(const vbt::BlockView<GeneralDefinitions> &defs) {
+	auto children = vbt::child_devices(defs);
+	printf("\tChild dev count %zu\n", children.size());
+	printf("\tChild dev size %u\n", defs.get<GeneralDefinitions::ChildDevSize>());
+
+	for (size_t child = 0; child < children.size(); child++) {
+		auto dev = children[child];
+		uint16_t device_type = dev.get<ChildDevice::DeviceType>();
+
+		if (!device_type)
+			continue;
+
+		uint16_t handle = dev.get<ChildDevice::Handle>();
+		uint8_t aux_ch = dev.get<ChildDevice::AuxChannel>();
+		uint8_t speed = dev.get<ChildDevice::I2cSpeed>();
+
+		printf("\tChild %zu:\n", child);
+		printf("\t\tDevice handle: %s (0x%04x)\n", device_handle(handle), handle);
+		printf("\t\tDevice type: 0x%04x\n", device_type);
+
+		for (auto [bit, name] : child_device_type_bits) {
+			if (device_type & bit) {
+				printf("\t\t\t%s\n", name);
+			}
+		}
+
+		printf("\t\tAUX channel: %s (0x%02x)\n", aux_channel(aux_ch), aux_ch);
+		printf("\t\tDDC pin: 0x%02x\n", dev.get<ChildDevice::DdcPin>());
+		printf("\t\tI2C speed: %s (0x%02x)\n", i2c_speed(speed), speed);
+	}
+}
+
+static void dump_oem_custom(const vbt::BlockView<OemCustom> &oem) {
+	auto modes = vbt::oem_modes(oem);
+	printf(
+	    "\tOEM mode entries: %u (%u bytes each)\n",
+	    oem.get<OemCustom::NumEntries>(),
+	    oem.get<OemCustom::EntrySize>()
+	);
+
+	for (size_t i = 0; i < modes.size(); i++) {
+		auto mode = modes[i];
+		unsigned x_res = mode.get<OemMode::XRes>();
+		unsigned y_res = mode.get<OemMode::YRes>();
+
+		if (!x_res && !y_res)
+			continue;
+
+		uint8_t color_depth = mode.get<OemMode::ColorDepth>();
+		unsigned bpp = (color_depth & 7) ? (8 << __builtin_ctz(color_depth & 7)) : 0;
+		printf(
+		    "\t\t[%02zu] %ux%u %u bpp @ %u Hz\n",
+		    i,
+		    x_res,
+		    y_res,
+		    bpp,
+		    mode.get<OemMode::RefreshRate>()
+		);
+
+		bool vbios = mode.get<OemMode::EnableInVbios>();
+		bool driver = mode.get<OemMode::EnableInOs>();
+		bool gop = mode.get_if<OemMode::EnableInGop>().value_or(false);
+
+		printf("\t\t[%02zu] mode flags:", i);
+		if (vbios || driver || gop) {
+			if (vbios)
+				printf(" VBIOS");
+			if (driver)
+				printf(" Driver");
+			if (gop)
+				printf(" GOP");
+		} else {
+			printf(" <none>");
+		}
+		printf("\n");
+	}
+}
+
+static void dump_fixed_set_mode(const vbt::BlockView<FixedSetMode> &f) {
+	if (f.get<FixedSetMode::Enable>()) {
+		printf(
+		    "\tfixed mode set: %ux%u\n", f.get<FixedSetMode::XRes>(), f.get<FixedSetMode::YRes>()
+		);
+	} else {
+		printf("\tfixed mode set: disabled\n");
+	}
+}
+
+static void dump_prd_table(const vbt::BlockView<PrdTable> &prd) {
+	unsigned num = prd.get<PrdTable::NumEntries>();
+	size_t max = vbt::index_count<PrdIndex>;
+	size_t count = std::min<size_t>(num, max);
+
+	printf("\tPRD entries: %u (max %zu)\n", num, max);
+
+	if (auto old_table = prd.in<vbt::min_version, 216>()) {
+		for (size_t i = 0; i < count; i++) {
+			auto entry = static_cast<PrdIndex>(i);
+			uint8_t attach_bits = old_table->get<PrdTable::DisplaysAttached>(entry);
+			uint8_t pipe_a = old_table->get<PrdTable::DisplayInPipeA>(entry);
+			uint8_t pipe_b = old_table->get<PrdTable::DisplayInPipeB>(entry);
+
+			if (!attach_bits && !pipe_a && !pipe_b)
+				continue;
+
+			printf("\t\tentry %zu\n", i);
+			printf("\t\t\tattach bits 0x%02x\n", attach_bits);
+			printf("\t\t\tpipe A is mapped to %s (0x%02x)\n", parse_prd_pipe(pipe_a), pipe_a);
+			printf("\t\t\tpipe B is mapped to %s (0x%02x)\n", parse_prd_pipe(pipe_b), pipe_b);
+		}
+	} else if (auto new_table = prd.at_least<217>()) {
+		for (size_t i = 0; i < count; i++) {
+			auto entry = static_cast<PrdIndex>(i);
+			uint16_t primary = new_table->get<PrdTable::PrimaryDisplay>(entry);
+			uint16_t secondary = new_table->get<PrdTable::SecondaryDisplay>(entry);
+
+			if (!primary && !secondary)
+				continue;
+
+			printf("\t\tentry %zu\n", i);
+			printf("\t\t\tprimary display 0x%04x\n", primary);
+			printf("\t\t\tsecondary display 0x%04x\n", secondary);
+		}
+	}
+}
+
+// Decodes block B with `dump`, if B's layout covers the BDB's version.
+template <typename B>
+static void decode(const vbt::Bdb &bdb, void (*dump)(const vbt::BlockView<B> &)) {
+	auto block = bdb.block<B>();
+	if (!block) {
+		constexpr vbt::Versions versions = vbt::BlockView<B>::versions;
+		if (versions.hi == 0xFFFF)
+			printf(
+			    "\t<not decoded on BDB version %u: the block exists from version %u>\n",
+			    bdb.version(),
+			    versions.lo
+			);
+		else
+			printf(
+			    "\t<not decoded on BDB version %u: the block exists on versions %u-%u>\n",
+			    bdb.version(),
+			    versions.lo,
+			    versions.hi
+			);
+		return;
+	}
+
+	dump(*block);
+}
+
+static void dump_block(const vbt::Bdb &bdb, const struct vbt_header *hdr, unsigned id) {
+	auto b = bdb.find(static_cast<vbt::BlockId>(id));
+	// Offset of the block header from the VBT header.
+	ptrdiff_t offset = b ? (b->data - 3 - reinterpret_cast<const uint8_t *>(hdr)) : 0;
+	printf("Dumping Block %u (offset 0x%tx):\n", id, offset);
 
 	if (!b) {
 		puts("\t<block not present>");
 		return;
 	}
 
-	switch (block) {
-		case BDB_GENERAL_DEFINITIONS: {
-			const struct bdb_general_definitions *d =
-			    reinterpret_cast<const bdb_general_definitions *>(b);
-
-			size_t children =
-			    (d->size - sizeof(*d) + sizeof(struct bdb_block_header)) / d->child_dev_size;
-			printf("\tChild dev count %zu\n", children);
-			printf("\tChild dev size %u\n", d->child_dev_size);
-
-			for (size_t child = 0; child < children; child++) {
-				struct child_device *dev = reinterpret_cast<struct child_device *>(
-				    (uintptr_t)&d->child_dev + (child * d->child_dev_size)
-				);
-
-				if (!dev->device_type)
-					continue;
-
-				printf("\tChild %zu:\n", child);
-				printf("\t\tDevice handle: %s (0x%04x)\n", device_handle(dev->handle), dev->handle);
-				printf("\t\tDevice type: 0x%04x\n", dev->device_type);
-
-				for (size_t bit = 0; bit < 16; bit++) {
-					if (dev->device_type & (1 << bit)) {
-						printf("\t\t\t%s\n", child_device_type_bits[bit]);
-					}
-				}
-
-				printf(
-				    "\t\tAUX channel: %s (0x%02x)\n",
-				    aux_channel(dev->aux_channel),
-				    dev->aux_channel
-				);
-				printf("\t\tDDC pin: 0x%02x\n", dev->ddc_pin);
-				printf("\t\tI2C speed: %s (0x%02x)\n", i2c_speed(dev->i2c_speed), dev->i2c_speed);
-			}
+	switch (static_cast<vbt::BlockId>(id)) {
+		case vbt::BlockId::GeneralDefinitions:
+			decode<GeneralDefinitions>(bdb, dump_general_definitions);
 			break;
-		}
-		case BDB_OEM_MODE: {
-			const struct bdb_oem_mode *oem = reinterpret_cast<const bdb_oem_mode *>(b);
-
-			printf("\tOEM mode entries: %u (max 6)\n", oem->num);
-
-			for (size_t i = 0; i < oem->num; i++) {
-				const struct oem_mode_entry *mode = &oem->entries[i];
-
-				if (!mode->x_res && !mode->y_res)
-					continue;
-
-				uint8_t bpp = (mode->bpp & 7) ? (8 << __builtin_ctz(mode->bpp & 7)) : 0;
-				printf(
-				    "\t\t[%02zu] %ux%u %u bpp @ %u Hz\n",
-				    i,
-				    mode->x_res,
-				    mode->y_res,
-				    bpp,
-				    mode->refresh
-				);
-
-				printf("\t\t[%02zu] mode flags:", i);
-				if (mode->mode_flags & 7) {
-					if (mode->mode_flags & 1)
-						printf(" VBIOS");
-					if (mode->mode_flags & 2)
-						printf(" Driver");
-					if (mode->mode_flags & 4)
-						printf(" GOP");
-				} else {
-					printf(" <none>");
-				}
-				printf("\n");
-			}
+		case vbt::BlockId::OemCustom:
+			decode<OemCustom>(bdb, dump_oem_custom);
 			break;
-		}
-		case BDB_FIXED_MODE_SET: {
-			const struct bdb_fixed_mode_set *f = reinterpret_cast<const bdb_fixed_mode_set *>(b);
-			if (f->feature_enable) {
-				printf("\tfixed mode set: %ux%u\n", f->x_res, f->y_res);
-			} else {
-				printf("\tfixed mode set: disabled\n");
-			}
+		case vbt::BlockId::FixedSetMode:
+			decode<FixedSetMode>(bdb, dump_fixed_set_mode);
 			break;
-		}
-		case BDB_PRD_BOOT_TABLE: {
-			const struct bdb_prd_boot_table *prd = reinterpret_cast<const bdb_prd_boot_table *>(b);
-
-			printf("\tPRD entries: %u (max 16)\n", prd->num);
-
-			for (size_t i = 0; i < prd->num; i++) {
-				const struct prd_entry *e = &prd->entries[i];
-
-				if (!e->attach_bits && !e->pipe_a && !e->pipe_b)
-					continue;
-
-				printf("\t\tentry %zu\n", i);
-				printf("\t\t\tattach bits 0x%02x\n", e->attach_bits);
-				printf(
-				    "\t\t\tpipe A is mapped to %s (0x%02x)\n", parse_prd_pipe(e->pipe_a), e->pipe_a
-				);
-				printf(
-				    "\t\t\tpipe B is mapped to %s (0x%02x)\n", parse_prd_pipe(e->pipe_b), e->pipe_b
-				);
-			}
+		case vbt::BlockId::PrdTable:
+			decode<PrdTable>(bdb, dump_prd_table);
 			break;
-		}
-		default: {
+		default:
 			puts("\t<decoding unavailable>");
 			break;
-		}
 	}
 
 	printf("\n");
