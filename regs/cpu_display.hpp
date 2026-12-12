@@ -332,6 +332,52 @@ struct PIPE_LINK_N1 : Register<PIPE_LINK_N1> {
 
 static_assert(check<PIPE_DATA_M1, PIPE_DATA_N1, PIPE_LINK_M1, PIPE_LINK_N1>());
 
+#pragma mark - FDI
+
+// FDI transmitter control
+//
+// The CPU side of the FDI link from a pipe to its PCH transcoder. The SNB PRM does not describe
+// this register; on SNB, the training pattern lies in bits 29:28 instead, as Linux has it.
+//
+// IVB: IHD-OS-V3 Pt3-05 12, 4.3.1 FDI_TX_CTL, p. 78
+struct FDI_TX_CTL : Register<FDI_TX_CTL> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<Pipe>(0x60100).stride(0x1000);
+
+	enum class TrainingPattern : uint8_t {
+		Pattern1 = 0b00,
+		Pattern2 = 0b01,
+		Idle = 0b10,
+		// The link is not in training and carries pixels.
+		Normal = 0b11,
+	};
+
+	struct Enable : Field<bool, bit(31)> {};
+	struct LinkTraining : Field<TrainingPattern, bits(29, 28).on(SNB), bits(9, 8).on(IVB)> {};
+	// The voltage swing and pre-emphasis, in the encoding that Linux uses for the B stepping of
+	// SNB.
+	struct VswingPreemphasis : Field<uint8_t, bits(27, 22)> {};
+	// The number of lanes minus 1.
+	struct PortWidth : Field<uint8_t, bits(21, 19)> {};
+	struct EnhancedFraming : Field<bool, bit(18)> {};
+	struct PllEnable : Field<bool, bit(14)> {};
+	// Required with three pipes, i.e. on IVB.
+	struct CompositeSync : Field<bool, bit(11).on(IVB)> {};
+	struct AutoTrain : Field<bool, bit(10)> {};
+
+	using fields = FieldList<
+	    Enable,
+	    LinkTraining,
+	    VswingPreemphasis,
+	    PortWidth,
+	    EnhancedFraming,
+	    PllEnable,
+	    CompositeSync,
+	    AutoTrain>;
+};
+
+static_assert(check<FDI_TX_CTL>());
+
 #pragma mark - Pipes
 
 // Pipe configuration

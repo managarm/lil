@@ -28,6 +28,126 @@ struct SERR_INT : Register<SERR_INT> {
 
 static_assert(check<SERR_INT>());
 
+#pragma mark - FDI
+
+// FDI receiver control
+//
+// The PCH side of the FDI link from a pipe to its PCH transcoder.
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 5.2.1 FDI_RX_CTL, p. 113
+// IVB: IHD-OS-V3 Pt4-05 12, 5.2.1 FDI_RX_CTL, p. 100
+struct FDI_RX_CTL : Register<FDI_RX_CTL> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<PchTranscoder>(0xF000C).stride(0x1000);
+
+	enum class TrainingPattern : uint8_t {
+		Pattern1 = 0b00,
+		Pattern2 = 0b01,
+		Idle = 0b10,
+		// The link is not in training and carries pixels.
+		Normal = 0b11,
+	};
+
+	// The encoding of PIPE_CONF; it must match the pipe's.
+	enum class BitsPerColor : uint8_t {
+		Eight = 0b000,
+		Ten = 0b001,
+		Six = 0b010,
+		Twelve = 0b011,
+	};
+
+	struct Enable : Field<bool, bit(31)> {};
+	// Correct missing fill start and fill end codes.
+	struct FsErrorCorrection : Field<bool, bit(27)> {};
+	struct FeErrorCorrection : Field<bool, bit(26)> {};
+	// The number of lanes minus 1.
+	struct PortWidth : Field<uint8_t, bits(21, 19)> {};
+	struct Bpc : Field<BitsPerColor, bits(18, 16)> {};
+	struct PllEnable : Field<bool, bit(13)> {};
+	struct CompositeSync : Field<bool, bit(11)> {};
+	struct AutoTrain : Field<bool, bit(10)> {};
+	struct LinkTraining : Field<TrainingPattern, bits(9, 8)> {};
+	struct EnhancedFraming : Field<bool, bit(6)> {};
+	// Clocks the receiver from PCDclk instead of rawclk.
+	struct PcdClk : Field<bool, bit(4)> {};
+
+	using fields = FieldList<
+	    Enable,
+	    FsErrorCorrection,
+	    FeErrorCorrection,
+	    PortWidth,
+	    Bpc,
+	    PllEnable,
+	    CompositeSync,
+	    AutoTrain,
+	    LinkTraining,
+	    EnhancedFraming,
+	    PcdClk>;
+};
+
+// FDI receiver miscellaneous
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 5.2.2 FDI_RX_MISC, p. 118
+// IVB: IHD-OS-V3 Pt4-05 12, 5.2.2 FDI_RX_MISC, p. 104
+struct FDI_RX_MISC : Register<FDI_RX_MISC> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<PchTranscoder>(0xF0010).stride(0x1000);
+
+	enum class Tp1ToTp2Clocks : uint8_t {
+		// Required.
+		Clocks48 = 0b10,
+		Clocks64 = 0b11,
+	};
+
+	// The link clocks to count before moving from training pattern 1 to 2.
+	struct Tp1ToTp2Time : Field<Tp1ToTp2Clocks, bits(21, 20)> {};
+	// The latency relative to the dot clock.
+	struct FdiDelay : Field<uint16_t, bits(12, 0)> {};
+
+	using fields = FieldList<Tp1ToTp2Time, FdiDelay>;
+};
+
+// FDI receiver interrupt mask; FDI_RX_IIR shares its bit layout.
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 5.2.3 FDI_RX_IMR, p. 119
+// IVB: IHD-OS-V3 Pt4-05 12, 5.2.3 FDI_RX_IMR, p. 105
+struct FDI_RX_IMR : Register<FDI_RX_IMR> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<PchTranscoder>(0xF0018).stride(0x1000);
+
+	// Training pattern 2 was received on all lanes.
+	struct SymbolLock : Field<bool, bit(9)> {};
+	// Training pattern 1 was received on all lanes.
+	struct BitLock : Field<bool, bit(8)> {};
+
+	using fields = FieldList<SymbolLock, BitLock>;
+};
+
+// FDI receiver interrupt identity
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 5.2.4 FDI_RX_IIR, p. 121
+// IVB: IHD-OS-V3 Pt4-05 12, 5.2.4 FDI_RX_IIR, p. 107
+struct FDI_RX_IIR : Like<FDI_RX_IIR, FDI_RX_IMR> {
+	static constexpr auto addresses = per<PchTranscoder>(0xF0014).stride(0x1000);
+	static constexpr Access access = Access::W1C;
+};
+
+// FDI receiver transfer unit size, for checking the transmitter's.
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 5.2.5 FDI_RX_TUSIZE, p. 121
+// IVB: IHD-OS-V3 Pt4-05 12, 5.2.5 FDI_RX_TUSIZE, p. 108
+struct FDI_RX_TUSIZE : Register<FDI_RX_TUSIZE> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<PchTranscoder>(0xF0030).stride(0x1000);
+
+	// The transfer unit size minus 1.
+	struct TuSize : Field<uint8_t, bits(30, 25)> {};
+
+	using fields = FieldList<TuSize>;
+};
+
+static_assert(check<FDI_RX_CTL, FDI_RX_MISC, FDI_RX_IMR, FDI_RX_IIR, FDI_RX_TUSIZE>());
+
 #pragma mark - Clocks
 
 // Rawclk frequency

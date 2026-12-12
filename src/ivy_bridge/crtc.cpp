@@ -2,6 +2,7 @@
 #include <lil/imports.h>
 #include <optional>
 #include <stdbool.h>
+#include <utility>
 
 #include "regs/cpu_display.hpp"
 #include "regs/pch_display.hpp"
@@ -14,18 +15,6 @@ using namespace regs::cpu;
 using namespace regs::pch;
 
 #define BLC_PWM_CPU_CTL 0x48254
-#define FDI_TX_CTL_BASE 0x60100
-#define FDI_RX_CTL_BASE 0xF000C
-#define fdi_reg_off 0x1000
-#define FDI_LINK_TRAIN_NONE (3 << 28)
-#define FDI_LINK_TRAIN_PATTERN_1 (0 << 28)
-#define FDI_LINK_TRAIN_PATTERN_2 (1 << 28)
-#define FDI_LINK_TRAIN_NONE_IVB (3 << 8)
-#define FDI_LINK_TRAIN_PATTERN_1_IVB (0 << 8)
-#define FDI_LINK_TRAIN_PATTERN_2_IVB (1 << 8)
-#define FDI_LINK_TRAIN_PATTERN_MASK_CPT (3 << 8)
-#define FDI_LINK_TRAIN_PATTERN_1_CPT (0 << 8)
-#define FDI_LINK_TRAIN_PATTERN_2_CPT (1 << 8)
 #define PP_CONTROL 0xC7204
 #define PP_STATUS 0xC7200
 #define PP_ON 1 << 0
@@ -40,26 +29,6 @@ using namespace regs::pch;
 #define trans_workwaround_off 0x1000
 #define TRANS_WORKAROUND_TIMING_OVERRIDE (1u << 31)
 #define DPLL_SEL 0xC7000
-#define FDI_PCDCLK (1 << 4)
-#define FDI_TX_PLL_ENABLE (1 << 14)
-#define FDI_RX_PLL_ENABLE (1 << 13)
-#define FDI_RX_TU_SIZE_BASE 0xF0030
-#define FDI_RX_IMR_BASE 0xf0018
-#define FDI_RX_SYMBOL_LOCK (1 << 9)
-#define FDI_RX_BIT_LOCK (1 << 8)
-#define FDI_COMPOSITE_SYNC (1 << 11)
-#define FDI_LINK_TRAIN_VOL_EMP_MASK (0x3f << 22)
-#define FDI_DP_PORT_WIDTH_MASK (7 << 19)
-#define FDI_LINK_TRAIN_AUTO (1 << 10)
-#define FDI_LINK_TRAIN_400MV_0DB_SNB_B (0x0 << 22)
-#define FDI_LINK_TRAIN_400MV_6DB_SNB_B (0x3a << 22)
-#define FDI_LINK_TRAIN_600MV_3_5DB_SNB_B (0x39 << 22)
-#define FDI_LINK_TRAIN_800MV_0DB_SNB_B (0x38 << 22)
-#define FDI_ENABLE (1u << 31)
-#define FDI_RX_MISC 0xF0010
-#define FDI_RX_TP1_TO_TP2_48 (2 << 20)
-#define FDI_RX_FDI_DELAY_90 (0x90 << 0)
-#define FDI_RX_IIR 0xf0014
 #define TRANS_DP_CTL_BASE 0xE0300
 #define TRANS_DP_ENABLE (1u << 31)
 #define TRANS_DP_PORT_SEL_MASK (3u << 29)
@@ -82,9 +51,6 @@ using namespace regs::pch;
 #define PCH_VBLANK_BASE 0xE0010
 #define PCH_VSYNC_BASE 0xE0014
 #define PCH_M_1 0xE0030
-#define FDI_TX_ENHANCE_FRAME_ENABLE (1 << 18)
-#define FDI_RX_ENHANCE_FRAME_ENABLE (1 << 6)
-#define FDI_LINK_TRAIN_NORMAL_CPT (3 << 8)
 
 typedef struct PllParams {
 	int n, m1, m2, p1, p2;
@@ -490,13 +456,19 @@ void disable_pipe(GpuImpl<G> *gpu, uint32_t pipe) {
 
 // 10a: Disable the CPU FDI transmitter and the PCH FDI receiver of a pipe, clearing the auto
 // training bits in the same write as the enable bits.
-void disable_fdi(Gpu *gpu, uint32_t pipe) {
-	volatile uint32_t *fdi_tx_ctl = reg(gpu, FDI_TX_CTL_BASE + pipe * fdi_reg_off);
-	volatile uint32_t *fdi_rx_ctl = reg(gpu, FDI_RX_CTL_BASE + pipe * fdi_reg_off);
-	set_mask(fdi_tx_ctl, 0, FDI_ENABLE | FDI_LINK_TRAIN_AUTO);
-	(void)*fdi_tx_ctl;
-	set_mask(fdi_rx_ctl, 0, FDI_ENABLE | FDI_LINK_TRAIN_AUTO);
-	(void)*fdi_rx_ctl;
+template <Generation G>
+void disable_fdi(GpuImpl<G> *gpu, uint32_t pipe) {
+	auto mmio = gpu->mmio();
+	auto cpu_pipe = static_cast<regs::Pipe>(pipe);
+	auto transcoder = static_cast<regs::PchTranscoder>(pipe);
+	regs::modify<FDI_TX_CTL>(
+	    mmio, cpu_pipe, FDI_TX_CTL::Enable{false}, FDI_TX_CTL::AutoTrain{false}
+	);
+	regs::posting_read<FDI_TX_CTL>(mmio, cpu_pipe);
+	regs::modify<FDI_RX_CTL>(
+	    mmio, transcoder, FDI_RX_CTL::Enable{false}, FDI_RX_CTL::AutoTrain{false}
+	);
+	regs::posting_read<FDI_RX_CTL>(mmio, transcoder);
 }
 
 // 10c to 10e: Disable a PCH transcoder and wait for it to be off.
@@ -535,21 +507,22 @@ volatile uint32_t *dpll_ctl(Gpu *gpu, uint32_t dpll) {
 
 // 10h: Once no PCH transcoder is enabled anymore, switch the FDI receivers back to rawclk and
 // disable the FDI PLLs.
-void disable_fdi_plls(Gpu *gpu, uint32_t num_pipes) {
+template <Generation G>
+void disable_fdi_plls(GpuImpl<G> *gpu) {
 	for (uint32_t t = 0; t < num_pch_transcoders; t++) {
 		if (*reg(gpu, TRANS_CONF_BASE + t * trans_reg_off) & TRANS_ENABLE)
 			return;
 	}
 
-	for (uint32_t pipe = 0; pipe < num_pipes; pipe++) {
-		volatile uint32_t *fdi_tx_ctl = reg(gpu, FDI_TX_CTL_BASE + pipe * fdi_reg_off);
-		volatile uint32_t *fdi_rx_ctl = reg(gpu, FDI_RX_CTL_BASE + pipe * fdi_reg_off);
-		set_mask(fdi_rx_ctl, 0, FDI_PCDCLK);
-		(void)*fdi_rx_ctl;
-		set_mask(fdi_tx_ctl, 0, FDI_TX_PLL_ENABLE);
-		(void)*fdi_tx_ctl;
-		set_mask(fdi_rx_ctl, 0, FDI_RX_PLL_ENABLE);
-		(void)*fdi_rx_ctl;
+	auto mmio = gpu->mmio();
+	for (auto pipe : regs::all<regs::Pipe, G>) {
+		auto transcoder = static_cast<regs::PchTranscoder>(pipe);
+		regs::modify<FDI_RX_CTL>(mmio, transcoder, FDI_RX_CTL::PcdClk{false});
+		regs::posting_read<FDI_RX_CTL>(mmio, transcoder);
+		regs::modify<FDI_TX_CTL>(mmio, pipe, FDI_TX_CTL::PllEnable{false});
+		regs::posting_read<FDI_TX_CTL>(mmio, pipe);
+		regs::modify<FDI_RX_CTL>(mmio, transcoder, FDI_RX_CTL::PllEnable{false});
+		regs::posting_read<FDI_RX_CTL>(mmio, transcoder);
 	}
 }
 
@@ -741,7 +714,7 @@ void init_display(GpuImpl<G> *gpu) {
 	}
 	for (uint32_t dpll = 0; dpll < gpu->dplls.size(); dpll++)
 		set_mask(dpll_ctl(gpu, dpll), 0, DPLL_VCO_ENABLE);
-	disable_fdi_plls(gpu, num_pipes);
+	disable_fdi_plls(gpu);
 
 	update_lp_watermarks(gpu);
 
@@ -769,7 +742,6 @@ template <Generation G>
     requires GenIn<G, regs::SNB | regs::IVB>
 void CrtcOps<G>::disable(GpuImpl<G> *gpu) {
 	auto crtc = this;
-	constexpr uint32_t num_pipes = regs::all<regs::Pipe, G>.size();
 
 	// Without a pipe, nothing is enabled.
 	if (crtc->pipe_id == ivb::no_pipe)
@@ -805,7 +777,7 @@ void CrtcOps<G>::disable(GpuImpl<G> *gpu) {
 	disable_pch_transcoder(gpu, pipe);
 	deselect_dpll(gpu, pipe);
 	put_dpll(gpu, crtc);
-	disable_fdi_plls(gpu, num_pipes);
+	disable_fdi_plls(gpu);
 
 	regs::modify<PIPE_CONF>(
 	    gpu->mmio(), static_cast<regs::Pipe>(pipe), PIPE_CONF::FrameStartDelay{0}
@@ -857,6 +829,7 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	uint32_t dpll = binding->dpll;
 	auto mmio = gpu->mmio();
 	auto cpu_pipe = static_cast<regs::Pipe>(pipe);
+	auto transcoder = static_cast<regs::PchTranscoder>(pipe);
 
 	// The low power watermarks must be off before a second pipe is enabled, which takes a vblank
 	// of the pipe that is already running.
@@ -958,30 +931,28 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 
 	// 4: If enabling port on PCH:
 	// a: Enable PCH FDI Receiver PLL, wait for warmup plus DMI latency
-	volatile uint32_t *fdi_rx_ctl =
-	    (uint32_t *)(gpu->mmio_start + FDI_RX_CTL_BASE + 0x1000 * crtc->pipe_id);
-	volatile uint32_t *fdi_tx_ctl =
-	    (uint32_t *)(gpu->mmio_start + FDI_TX_CTL_BASE + 0x1000 * crtc->pipe_id);
 	volatile uint32_t *pch_trans_conf =
 	    (uint32_t *)(gpu->mmio_start + TRANS_CONF_BASE + 0x1000 * crtc->pipe_id);
 	// register used for different kinds of workarounds, the singular bits are unknown
 	volatile uint32_t *pch_trans_workaround =
 	    (uint32_t *)(gpu->mmio_start + TRANS_WORKAROUND_REG_BASE + 0x1000 * crtc->pipe_id);
 	volatile uint32_t *dpll_sel = reg(gpu, DPLL_SEL);
-	uint32_t val = *fdi_rx_ctl;
-	val &= ~((7 << 19) | (7 << 16));
-	val |= (lanes - 1) << 19;
-	val |= bpc_value(bpc) << 16;
-	*fdi_rx_ctl = val | FDI_RX_PLL_ENABLE;
-	(void)*fdi_rx_ctl;
+	regs::modify<FDI_RX_CTL>(
+	    mmio,
+	    transcoder,
+	    FDI_RX_CTL::PortWidth{static_cast<uint8_t>(lanes - 1)},
+	    FDI_RX_CTL::Bpc{static_cast<FDI_RX_CTL::BitsPerColor>(bpc_value(bpc))},
+	    FDI_RX_CTL::PllEnable{true}
+	);
+	regs::posting_read<FDI_RX_CTL>(mmio, transcoder);
 	lil_sleep(10);
 	// b: Switch from Rawclk to PCDclk in FDI Receiver
-	set_mask(fdi_rx_ctl, 1, FDI_PCDCLK);
-	(void)*fdi_rx_ctl;
+	regs::modify<FDI_RX_CTL>(mmio, transcoder, FDI_RX_CTL::PcdClk{true});
+	regs::posting_read<FDI_RX_CTL>(mmio, transcoder);
 	lil_sleep(10);
 	// c: Enable CPU FDI Transmitter PLL, wait for warmup
-	set_mask(fdi_tx_ctl, 1, FDI_TX_PLL_ENABLE);
-	(void)*fdi_tx_ctl;
+	regs::modify<FDI_TX_CTL>(mmio, cpu_pipe, FDI_TX_CTL::PllEnable{true});
+	regs::posting_read<FDI_TX_CTL>(mmio, cpu_pipe);
 	lil_sleep(10);
 	// 7: Enable CPU pipe
 	regs::modify<PIPE_CONF>(mmio, cpu_pipe, PIPE_CONF::PipeEnable{true});
@@ -1003,29 +974,23 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	// Written last, as it arms the registers above.
 	regs::write<PRI_SURF>(mmio, cpu_pipe, PRI_SURF::BaseAddress{surface & ~0xFFFu});
 
-	volatile uint32_t *fdi_rx_tu_size =
-	    (uint32_t *)(gpu->mmio_start + FDI_RX_TU_SIZE_BASE + 0x1000 * crtc->pipe_id);
-	volatile uint32_t *fdi_rx_imr =
-	    (uint32_t *)(gpu->mmio_start + FDI_RX_IMR_BASE + 0x1000 * crtc->pipe_id);
-	volatile uint32_t *fdi_rx_misc =
-	    (uint32_t *)(gpu->mmio_start + FDI_RX_MISC + 0x1000 * crtc->pipe_id);
-	volatile uint32_t *fdi_rx_iir =
-	    (uint32_t *)(gpu->mmio_start + FDI_RX_IIR + 0x1000 * crtc->pipe_id);
+	// Voltage swing and pre-emphasis for FDI training: 400 mV at 0 dB and 6 dB, 600 mV at 3.5 dB
+	// and 800 mV at 0 dB.
+	constexpr uint8_t snb_b_fdi_train_param[4] = {0x00, 0x3A, 0x39, 0x38};
 
-	const int snb_b_fdi_train_param[4] = {
-	    FDI_LINK_TRAIN_400MV_0DB_SNB_B,
-	    FDI_LINK_TRAIN_400MV_6DB_SNB_B,
-	    FDI_LINK_TRAIN_600MV_3_5DB_SNB_B,
-	    FDI_LINK_TRAIN_800MV_0DB_SNB_B,
+	// The transmitter and receiver values with the link enabled or disabled. Composite sync is
+	// only required with three pipes, which SNB does not have.
+	auto fdi_enabled = [&](bool enable) {
+		auto tx = regs::read<FDI_TX_CTL>(mmio, cpu_pipe).with(FDI_TX_CTL::Enable{enable});
+		auto rx = regs::read<FDI_RX_CTL>(mmio, transcoder).with(FDI_RX_CTL::Enable{enable});
+		if constexpr (G == Generation::IvyBridge) {
+			if (enable) {
+				tx.set(FDI_TX_CTL::CompositeSync{true});
+				rx.set(FDI_RX_CTL::CompositeSync{true});
+			}
+		}
+		return std::pair{tx, rx};
 	};
-
-	// the CPU FDI transmitter selects the training pattern with bits 29:28 on SNB and 9:8 on IVB
-	constexpr bool snb = G == Generation::SandyBridge;
-	constexpr uint32_t tx_train_1 = snb ? FDI_LINK_TRAIN_PATTERN_1 : FDI_LINK_TRAIN_PATTERN_1_IVB;
-	constexpr uint32_t tx_train_2 = snb ? FDI_LINK_TRAIN_PATTERN_2 : FDI_LINK_TRAIN_PATTERN_2_IVB;
-	constexpr uint32_t tx_train_none = snb ? FDI_LINK_TRAIN_NONE : FDI_LINK_TRAIN_NONE_IVB;
-	// composite sync is only required with three pipes, which SNB does not have
-	constexpr uint32_t composite_sync = snb ? 0 : FDI_COMPOSITE_SYNC;
 
 	if (!crtc->connector->on_pch) {
 	} else {
@@ -1034,57 +999,66 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 
 		// 9: If enabling port on PCH
 		// a: Program PCH FDI Receiver TU size same as Transmitter TU size for TU error checking
-		*fdi_rx_tu_size = regs::read<PIPE_DATA_M1>(mmio, cpu_pipe).raw() & (0x3f << 25);
+		auto tu_size = regs::get<PIPE_DATA_M1::TuSize>(regs::read<PIPE_DATA_M1>(mmio, cpu_pipe));
+		regs::write<FDI_RX_TUSIZE>(mmio, transcoder, FDI_RX_TUSIZE::TuSize{tu_size});
 		// b: if Auto Train FDI
 		// i: Set pre-emphasis and voltage (iterate if training steps fail)
 		// ii: Enable CPU FDI Transmitter and PCH FDI Receiver with auto training enabled
 		// iii: Wait for FDI auto training time
 		// iv: Read CPU FDI Transmitter register for auto train done
-		val = *fdi_rx_imr;
-		val &= ~FDI_RX_SYMBOL_LOCK;
-		val &= ~FDI_RX_BIT_LOCK;
-		*fdi_rx_imr = val;
-		*fdi_rx_imr;
-		(void)*fdi_rx_imr;
+		regs::modify<FDI_RX_IMR>(
+		    mmio, transcoder, FDI_RX_IMR::SymbolLock{false}, FDI_RX_IMR::BitLock{false}
+		);
+		regs::posting_read<FDI_RX_IMR>(mmio, transcoder);
 
 		lil_sleep(100);
 		bool trained = false;
 		for (i = 0; i < 8 && !trained; i++) {
-			/* disable first in case we need to retry */
-			uint32_t temp = *fdi_tx_ctl;
-			temp &= ~(FDI_LINK_TRAIN_AUTO | tx_train_none);
-			temp &= ~FDI_ENABLE;
-			*fdi_tx_ctl = temp;
+			// Disable first in case of a retry.
+			auto [tx_off, rx_off] = fdi_enabled(false);
+			regs::write<FDI_TX_CTL>(
+			    mmio,
+			    cpu_pipe,
+			    tx_off.with(
+			        FDI_TX_CTL::AutoTrain{false},
+			        FDI_TX_CTL::LinkTraining{FDI_TX_CTL::TrainingPattern::Pattern1}
+			    )
+			);
+			regs::write<FDI_RX_CTL>(
+			    mmio,
+			    transcoder,
+			    rx_off.with(
+			        FDI_RX_CTL::AutoTrain{false},
+			        FDI_RX_CTL::LinkTraining{FDI_RX_CTL::TrainingPattern::Pattern1}
+			    )
+			);
 
-			temp = *fdi_rx_ctl;
-			temp &= ~FDI_LINK_TRAIN_AUTO;
-			temp &= ~FDI_LINK_TRAIN_PATTERN_MASK_CPT;
-			temp &= ~FDI_ENABLE;
-			*fdi_rx_ctl = temp;
+			// Enable the CPU FDI transmitter and the PCH FDI receiver with training pattern 1.
+			auto [tx_on, rx_on] = fdi_enabled(true);
+			regs::write<FDI_TX_CTL>(
+			    mmio,
+			    cpu_pipe,
+			    tx_on.with(
+			        FDI_TX_CTL::PortWidth{static_cast<uint8_t>(lanes - 1)},
+			        FDI_TX_CTL::VswingPreemphasis{snb_b_fdi_train_param[i / 2]}
+			    )
+			);
 
-			/* enable CPU FDI TX and PCH FDI RX */
-			temp = *fdi_tx_ctl;
-			temp &= ~FDI_DP_PORT_WIDTH_MASK;
-			temp |= (lanes - 1) << 19;
-			temp |= tx_train_1;
-			temp &= ~FDI_LINK_TRAIN_VOL_EMP_MASK;
-			temp |= snb_b_fdi_train_param[i / 2];
-			temp |= composite_sync;
-			*fdi_tx_ctl = temp | FDI_ENABLE;
+			regs::write<FDI_RX_MISC>(
+			    mmio,
+			    transcoder,
+			    FDI_RX_MISC::Tp1ToTp2Time{FDI_RX_MISC::Tp1ToTp2Clocks::Clocks48},
+			    FDI_RX_MISC::FdiDelay{0x90}
+			);
 
-			*fdi_rx_misc = FDI_RX_TP1_TO_TP2_48 | FDI_RX_FDI_DELAY_90;
-
-			temp = *fdi_rx_ctl;
-			temp |= FDI_LINK_TRAIN_PATTERN_1_CPT;
-			temp |= composite_sync;
-			*fdi_rx_ctl = temp | FDI_ENABLE;
-			(void)*fdi_rx_ctl;
+			regs::write<FDI_RX_CTL>(mmio, transcoder, rx_on);
+			regs::posting_read<FDI_RX_CTL>(mmio, transcoder);
 			lil_usleep(1);
 
 			for (retry = 0; retry < 4; retry++) {
-				temp = *fdi_rx_iir;
-				if (temp & FDI_RX_BIT_LOCK) {
-					*fdi_rx_iir = temp | FDI_RX_BIT_LOCK;
+				auto iir = regs::read<FDI_RX_IIR>(mmio, transcoder);
+				if (regs::get<FDI_RX_IMR::BitLock>(iir)) {
+					regs::write<FDI_RX_IIR>(mmio, transcoder, iir);
 					break;
 				}
 				lil_usleep(1);
@@ -1092,23 +1066,20 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 			if (retry == 4) {
 				continue;
 			}
-			// train 2
-			temp = *fdi_tx_ctl;
-			temp &= ~tx_train_none;
-			temp |= tx_train_2;
-			*fdi_tx_ctl = temp;
-
-			temp = *fdi_rx_ctl;
-			temp &= ~FDI_LINK_TRAIN_PATTERN_MASK_CPT;
-			temp |= FDI_LINK_TRAIN_PATTERN_2_CPT;
-			*fdi_rx_ctl = temp;
-			(void)*fdi_rx_ctl;
+			// Training pattern 2
+			regs::modify<FDI_TX_CTL>(
+			    mmio, cpu_pipe, FDI_TX_CTL::LinkTraining{FDI_TX_CTL::TrainingPattern::Pattern2}
+			);
+			regs::modify<FDI_RX_CTL>(
+			    mmio, transcoder, FDI_RX_CTL::LinkTraining{FDI_RX_CTL::TrainingPattern::Pattern2}
+			);
+			regs::posting_read<FDI_RX_CTL>(mmio, transcoder);
 			lil_usleep(2);
 
 			for (retry = 0; retry < 4; retry++) {
-				temp = *fdi_rx_iir;
-				if (temp & FDI_RX_SYMBOL_LOCK) {
-					*fdi_rx_iir = temp | FDI_RX_SYMBOL_LOCK;
+				auto iir = regs::read<FDI_RX_IIR>(mmio, transcoder);
+				if (regs::get<FDI_RX_IMR::SymbolLock>(iir)) {
+					regs::write<FDI_RX_IIR>(mmio, transcoder, iir);
 					trained = true;
 					break;
 				}
@@ -1131,7 +1102,7 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 			(void)*pch_dpll_ctl;
 			lil_usleep(150);
 		}
-		val = *dpll_sel;
+		uint32_t val = *dpll_sel;
 		val &= ~dpll_sel_bits(pipe, 1);
 		val |= dpll_sel_bits(pipe, dpll);
 		*dpll_sel = val;
@@ -1161,20 +1132,29 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 		if (config.transcoder_m_n)
 			write_link_m_n(pch_pipe_m_1, *config.transcoder_m_n);
 		// the following procedure is not documented in the intel PRMs
-		uint32_t temp = *fdi_tx_ctl;
-		temp &= ~tx_train_none;
-		temp |= tx_train_none | FDI_TX_ENHANCE_FRAME_ENABLE;
-		*fdi_tx_ctl = temp;
-		(void)*fdi_tx_ctl;
-		temp = *fdi_rx_ctl;
-		temp &= ~FDI_LINK_TRAIN_PATTERN_MASK_CPT;
-		temp |= FDI_LINK_TRAIN_NORMAL_CPT;
-		*fdi_rx_ctl = temp | FDI_RX_ENHANCE_FRAME_ENABLE;
-		(void)*fdi_rx_ctl;
+		regs::modify<FDI_TX_CTL>(
+		    mmio,
+		    cpu_pipe,
+		    FDI_TX_CTL::LinkTraining{FDI_TX_CTL::TrainingPattern::Normal},
+		    FDI_TX_CTL::EnhancedFraming{true}
+		);
+		regs::posting_read<FDI_TX_CTL>(mmio, cpu_pipe);
+		regs::modify<FDI_RX_CTL>(
+		    mmio,
+		    transcoder,
+		    FDI_RX_CTL::LinkTraining{FDI_RX_CTL::TrainingPattern::Normal},
+		    FDI_RX_CTL::EnhancedFraming{true}
+		);
+		regs::posting_read<FDI_RX_CTL>(mmio, transcoder);
 		// wait for the idle pattern before enabling fill start/end error correction
 		lil_usleep(1000);
-		set_mask(fdi_rx_ctl, 1, (1 << 27) | (1 << 26));
-		(void)*fdi_rx_ctl;
+		regs::modify<FDI_RX_CTL>(
+		    mmio,
+		    transcoder,
+		    FDI_RX_CTL::FsErrorCorrection{true},
+		    FDI_RX_CTL::FeErrorCorrection{true}
+		);
+		regs::posting_read<FDI_RX_CTL>(mmio, transcoder);
 		lil_sleep(100);
 
 		if (config.dp_link) {
@@ -1191,7 +1171,7 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 			*reg(gpu, TRANS_DP_CTL_BASE + pipe * trans_reg_off) = trans_dp;
 		}
 		// h: Enable PCH transcoder
-		temp = *pch_trans_workaround;
+		uint32_t temp = *pch_trans_workaround;
 		temp |= (1u << 31);
 		temp &= ~(3 << 27);
 		*pch_trans_workaround = temp;
