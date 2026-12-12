@@ -16,15 +16,6 @@ namespace ivb::dp {
 
 namespace {
 
-// DP_AUX_CTL of port B; those of ports C and D follow 0x100 apart.
-constexpr uint32_t aux_ctl_base = 0xE4110;
-
-// The 400 us timeout and 10 us precharge, both the defaults.
-//
-// SNB: IHD-OS-V3 Pt3-05 11, 3.8.2 DP_AUX_CTL, pp. 89-90
-constexpr uint32_t aux_timeout_400us = 0b00u << 26;
-constexpr uint32_t aux_precharge_10us = 5u << 16;
-
 // The rawclk of CPT, for when RAWCLK_FREQ was left at 0.
 constexpr Hertz<Prefix::Kilo> cpt_rawclk = 125_MHz;
 
@@ -126,19 +117,29 @@ Hertz<Prefix::Kilo> rawclk(Gpu *gpu) {
 	return freq != 0_kHz ? freq : cpt_rawclk;
 }
 
+// The AUX logic runs at twice the 1 MHz bit clock, divided down from rawclk. The 400 us timeout
+// and 10 us precharge are the defaults.
+template <Generation G>
+dp_aux::Channel port_aux_channel(Gpu *gpu, regs::DigitalPort port) {
+	using regs::pch::DP_AUX_CTL;
+	uint32_t divider = (rawclk<G>(gpu) + 1_MHz) / 2_MHz;
+	auto bits = regs::Value<DP_AUX_CTL, G>{}.set(
+	    DP_AUX_CTL::TimeoutTimer{DP_AUX_CTL::Timeout::Us400},
+	    DP_AUX_CTL::PrechargeTime{5},
+	    DP_AUX_CTL::BitClockDivider{static_cast<uint16_t>(divider)}
+	);
+	return {
+	    .ctl = DP_AUX_CTL::addresses[std::to_underlying(port)],
+	    .ctl_bits = bits.raw(),
+	};
+}
+
 } // namespace
 
-// The AUX logic runs at twice the 1 MHz bit clock, divided down from rawclk.
 dp_aux::Channel aux_channel(Gpu *gpu, const LilConnector *connector) {
-	auto clock = gpu->is(regs::SNB) ? rawclk<Generation::SandyBridge>(gpu)
-	                                : rawclk<Generation::IvyBridge>(gpu);
-	uint32_t divider = (clock + 1_MHz) / 2_MHz;
-
-	auto port = std::to_underlying(ivb::digital_port(connector));
-	return {
-	    .ctl = aux_ctl_base + 0x100 * port,
-	    .ctl_bits = aux_timeout_400us | aux_precharge_10us | divider,
-	};
+	auto port = ivb::digital_port(connector);
+	return gpu->is(regs::SNB) ? port_aux_channel<Generation::SandyBridge>(gpu, port)
+	                          : port_aux_channel<Generation::IvyBridge>(gpu, port);
 }
 
 namespace {

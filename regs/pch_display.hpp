@@ -710,4 +710,49 @@ struct DP_CTL : Register<DP_CTL> {
 
 static_assert(check<DP_CTL>());
 
+// DisplayPort AUX channel control
+//
+// The five DP_AUX_DATA registers of the channel follow it, with up to 20 bytes in big-endian
+// order.
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 3.8.2 DP_AUX_CTL, pp. 89-90
+// IVB: IHD-OS-V3 Pt4-05 12, 3.8.2 DP_AUX_CTL, p. 78
+struct DP_AUX_CTL : Register<DP_AUX_CTL> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<DigitalPort>(0xE4110).stride(0x100);
+
+	enum class Timeout : uint8_t {
+		Us400 = 0b00,
+		Us600 = 0b01,
+		Us800 = 0b10,
+		Us1600 = 0b11,
+	};
+
+	// Starts a transaction, and reads 1 until it has completed or timed out.
+	struct SendBusy : Field<bool, bit(31)> {};
+	struct Done : Field<bool, bit(30)> {};
+	struct TimeoutError : Field<bool, bit(28)> {};
+	// How long to wait for the sink's reply.
+	struct TimeoutTimer : Field<Timeout, bits(27, 26)> {};
+	struct ReceiveError : Field<bool, bit(25)> {};
+	// The bytes sent, including the header, and those received once Done.
+	struct MessageSize : Field<uint8_t, bits(24, 20)> {};
+	// The precharge time in 2 us units; 5 is the default.
+	struct PrechargeTime : Field<uint8_t, bits(19, 16)> {};
+	// Divides rawclk down to the 2 MHz that the channel runs at.
+	struct BitClockDivider : Field<uint16_t, bits(10, 0)> {};
+
+	using fields = FieldList<
+	    SendBusy,
+	    Done,
+	    TimeoutError,
+	    TimeoutTimer,
+	    ReceiveError,
+	    MessageSize,
+	    PrechargeTime,
+	    BitClockDivider>;
+};
+
+static_assert(check<DP_AUX_CTL>());
+
 } // namespace regs::pch
