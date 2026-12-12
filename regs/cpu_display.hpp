@@ -105,6 +105,176 @@ struct VGA_CONTROL : Register<VGA_CONTROL> {
 
 static_assert(check<VGA_CONTROL>());
 
+#pragma mark - Pipe timings
+
+// Pipe horizontal total
+//
+// The timing registers of a pipe hold each count of pixels or lines minus 1. They are double
+// buffered while the pipe is enabled, until the start of vertical blank.
+//
+// SNB: IHD-OS-V3 Pt2-05 11, 3.1.1 HTOTAL_A, p. 93
+// IVB: IHD-OS-V3 Pt3-05 12, 4.1.1 HTOTAL, p. 66
+struct HTOTAL : Register<HTOTAL> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<Pipe>(0x60000).stride(0x1000);
+
+	// Active and blank pixels together.
+	struct Total : Field<uint16_t, bits(28, 16)> {};
+	struct Active : Field<uint16_t, bits(11, 0)> {};
+
+	using fields = FieldList<Total, Active>;
+};
+
+// Pipe horizontal blank, from the first blank pixel to the last.
+//
+// SNB: IHD-OS-V3 Pt2-05 11, 3.1.2 HBLANK_A, p. 94
+// IVB: IHD-OS-V3 Pt3-05 12, 4.1.2 HBLANK, p. 67
+struct HBLANK : Register<HBLANK> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<Pipe>(0x60004).stride(0x1000);
+
+	struct End : Field<uint16_t, bits(28, 16)> {};
+	struct Start : Field<uint16_t, bits(12, 0)> {};
+
+	using fields = FieldList<End, Start>;
+};
+
+// Pipe horizontal sync
+//
+// SNB: IHD-OS-V3 Pt2-05 11, 3.1.3 HSYNC_A, p. 95
+// IVB: IHD-OS-V3 Pt3-05 12, 4.1.3 HSYNC, p. 68
+struct HSYNC : Like<HSYNC, HBLANK> {
+	static constexpr auto addresses = per<Pipe>(0x60008).stride(0x1000);
+};
+
+// Pipe vertical total
+//
+// SNB: IHD-OS-V3 Pt2-05 11, 3.1.4 VTOTAL_A, p. 96
+// IVB: IHD-OS-V3 Pt3-05 12, 4.1.4 VTOTAL, p. 69
+struct VTOTAL : Like<VTOTAL, HTOTAL> {
+	static constexpr auto addresses = per<Pipe>(0x6000C).stride(0x1000);
+};
+
+// Pipe vertical blank
+//
+// SNB: IHD-OS-V3 Pt2-05 11, 3.1.5 VBLANK_A, p. 97
+// IVB: IHD-OS-V3 Pt3-05 12, 4.1.5 VBLANK, p. 70
+struct VBLANK : Like<VBLANK, HBLANK> {
+	static constexpr auto addresses = per<Pipe>(0x60010).stride(0x1000);
+};
+
+// Pipe vertical sync
+//
+// SNB: IHD-OS-V3 Pt2-05 11, 3.1.6 VSYNC_A, p. 98
+// IVB: IHD-OS-V3 Pt3-05 12, 4.1.6 VSYNC, p. 71
+struct VSYNC : Like<VSYNC, HBLANK> {
+	static constexpr auto addresses = per<Pipe>(0x60014).stride(0x1000);
+};
+
+// Pipe source image size, which the planes are scaled to fit.
+//
+// SNB: IHD-OS-V3 Pt2-05 11, 3.1.7 PIPEASRC, p. 99
+// IVB: IHD-OS-V3 Pt3-05 12, 4.1.7 SRCSZ, p. 72
+struct SRCSZ : Register<SRCSZ> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<Pipe>(0x6001C).stride(0x1000);
+
+	struct Width : Field<uint16_t, bits(27, 16)> {};
+	struct Height : Field<uint16_t, bits(11, 0)> {};
+
+	using fields = FieldList<Width, Height>;
+};
+
+static_assert(check<HTOTAL, HBLANK, HSYNC, VTOTAL, VBLANK, VSYNC, SRCSZ>());
+
+#pragma mark - Pipe M/N values
+
+// Pipe data M value 1
+//
+// The ratios of the pipe's link to the PCH transcoder (FDI) or to CPU eDP: data M/N is the share
+// of the link's bandwidth that the pixel data takes, link M/N the ratio of the pixel clock to the
+// link's symbol clock. Writing PIPE_LINK_N1 arms all four.
+//
+// SNB: IHD-OS-V3 Pt2-05 11, 3.1.9 Pipe A M/N Values, p. 100
+// IVB: IHD-OS-V3 Pt3-05 12, 4.2.1 DATAM, p. 74
+struct PIPE_DATA_M1 : Register<PIPE_DATA_M1> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<Pipe>(0x60030).stride(0x1000);
+
+	// The transfer unit size minus 1; 63 for the usual 64.
+	struct TuSize : Field<uint8_t, bits(30, 25)> {};
+	struct DataM : Field<uint32_t, bits(23, 0)> {};
+
+	using fields = FieldList<TuSize, DataM>;
+};
+
+// SNB: IHD-OS-V3 Pt2-05 11, 3.1.9 Pipe A M/N Values, p. 100
+// IVB: IHD-OS-V3 Pt3-05 12, 4.2.2 DATAN, p. 75
+struct PIPE_DATA_N1 : Register<PIPE_DATA_N1> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<Pipe>(0x60034).stride(0x1000);
+
+	struct DataN : Field<uint32_t, bits(23, 0)> {};
+
+	using fields = FieldList<DataN>;
+};
+
+// SNB: IHD-OS-V3 Pt2-05 11, 3.1.9 Pipe A M/N Values, p. 100
+// IVB: IHD-OS-V3 Pt3-05 12, 4.2.3 LINKM, p. 76
+struct PIPE_LINK_M1 : Register<PIPE_LINK_M1> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<Pipe>(0x60040).stride(0x1000);
+
+	struct LinkM : Field<uint32_t, bits(23, 0)> {};
+
+	using fields = FieldList<LinkM>;
+};
+
+// SNB: IHD-OS-V3 Pt2-05 11, 3.1.9 Pipe A M/N Values, p. 100
+// IVB: IHD-OS-V3 Pt3-05 12, 4.2.4 LINKN, p. 77
+struct PIPE_LINK_N1 : Register<PIPE_LINK_N1> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<Pipe>(0x60044).stride(0x1000);
+
+	struct LinkN : Field<uint32_t, bits(23, 0)> {};
+
+	using fields = FieldList<LinkN>;
+};
+
+static_assert(check<PIPE_DATA_M1, PIPE_DATA_N1, PIPE_LINK_M1, PIPE_LINK_N1>());
+
+#pragma mark - Pipes
+
+// Pipe configuration
+//
+// SNB: IHD-OS-V3 Pt2-05 11, 4.1.3 PIPEACONF, p. 139
+// IVB: IHD-OS-V3 Pt3-05 12, 5.1.3 PIPE_CONF, p. 100
+struct PIPE_CONF : Register<PIPE_CONF> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<Pipe>(0x70008).stride(0x1000);
+
+	enum class BitsPerColor : uint8_t {
+		Eight = 0b000,
+		Ten = 0b001,
+		Six = 0b010,
+		Twelve = 0b011,
+	};
+
+	struct PipeEnable : Field<bool, bit(31)> {};
+	// Whether the pipe actually runs, which lags PipeEnable until the pipe has stopped.
+	struct PipeState : RoField<bool, bit(30)> {};
+	// The PRMs list these bits as reserved; Linux programs the frame start delay into them before
+	// HSW, which lil keeps at 0.
+	struct FrameStartDelay : Field<uint8_t, bits(28, 27)> {};
+	struct Bpc : Field<BitsPerColor, bits(7, 5)> {};
+	// Dithers down to Bpc when the planes have more bits per color.
+	struct DitheringEnable : Field<bool, bit(4)> {};
+
+	using fields = FieldList<PipeEnable, PipeState, FrameStartDelay, Bpc, DitheringEnable>;
+};
+
+static_assert(check<PIPE_CONF>());
+
 #pragma mark - Cursors
 
 // Cursor control

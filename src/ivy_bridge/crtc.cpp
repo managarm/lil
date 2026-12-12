@@ -14,7 +14,6 @@ using namespace regs::cpu;
 using namespace regs::pch;
 
 #define BLC_PWM_CPU_CTL 0x48254
-#define PIPE_CONF_BASE 0x70008
 #define PF_CTRL_BASE 0x68080
 #define PF_WIN_SZ_BASE 0x68074
 #define PF_WIN_POS_BASE 0x68070
@@ -48,15 +47,6 @@ using namespace regs::pch;
 #define FDI_PCDCLK (1 << 4)
 #define FDI_TX_PLL_ENABLE (1 << 14)
 #define FDI_RX_PLL_ENABLE (1 << 13)
-#define HTOTAL_BASE 0x60000
-#define HBLANK_BASE 0x60004
-#define HSYNC_BASE 0x60008
-#define VTOTAL_BASE 0x6000C
-#define VBLANK_BASE 0x60010
-#define VSYNC_BASE 0x60014
-#define SRCSZ_BASE 0x6001C
-#define M_1_VALUE_BASE 0x60030
-#define PIPE_ENABLE (1u << 31)
 #define FDI_RX_TU_SIZE_BASE 0xF0030
 #define FDI_RX_IMR_BASE 0xf0018
 #define FDI_RX_SYMBOL_LOCK (1 << 9)
@@ -416,6 +406,18 @@ static void write_link_m_n(volatile uint32_t *data_m, const LinkMN &m_n) {
 	data_m[5] = m_n.link_n;
 }
 
+// Writes the M/N values of the pipe's link to the PCH transcoder, with a TU size of 64.
+template <Generation G>
+void write_pipe_m_n(regs::Mmio<G> mmio, regs::Pipe pipe, const LinkMN &m_n) {
+	regs::write<PIPE_DATA_M1>(
+	    mmio, pipe, PIPE_DATA_M1::TuSize{63}, PIPE_DATA_M1::DataM{m_n.data_m}
+	);
+	regs::write<PIPE_DATA_N1>(mmio, pipe, PIPE_DATA_N1::DataN{m_n.data_n});
+	regs::write<PIPE_LINK_M1>(mmio, pipe, PIPE_LINK_M1::LinkM{m_n.link_m});
+	// Written last, as it arms the others.
+	regs::write<PIPE_LINK_N1>(mmio, pipe, PIPE_LINK_N1::LinkN{m_n.link_n});
+}
+
 static void set_mask(volatile uint32_t *reg, bool set, uint32_t mask) {
 	if (set) {
 		*reg = *reg | mask;
@@ -485,9 +487,9 @@ void disable_pipe(GpuImpl<G> *gpu, uint32_t pipe) {
 	// Writing PRI_SURF arms the plane registers.
 	regs::write<PRI_SURF>(mmio, cpu_pipe, regs::read<PRI_SURF>(mmio, cpu_pipe));
 
-	volatile uint32_t *pipe_config = reg(gpu, PIPE_CONF_BASE + pipe * 0x1000);
-	set_mask(pipe_config, 0, PIPE_ENABLE);
-	wait_mask(pipe_config, 0, (1 << 30));
+	regs::modify<PIPE_CONF>(mmio, cpu_pipe, PIPE_CONF::PipeEnable{false});
+	if (!regs::wait<PIPE_CONF>(mmio, cpu_pipe, PIPE_CONF::PipeState{false}, 100'000))
+		lil_log(ERROR, "ivb: pipe %c did not stop\n", 'A' + pipe);
 
 	*reg(gpu, PF_WIN_POS_BASE + pipe * panel_fitter_reg_off) = 0;
 	*reg(gpu, PF_CTRL_BASE + pipe * panel_fitter_reg_off) = 0;
@@ -721,8 +723,9 @@ void init_display(GpuImpl<G> *gpu) {
 	// The firmware's low power watermarks are kept for the LVDS panel if they were computed for
 	// it, i.e. if the panel was the only display that the firmware lit.
 	uint32_t firmware_pipes = 0;
-	for (uint32_t pipe = 0; pipe < num_pipes; pipe++)
-		firmware_pipes += (*reg(gpu, PIPE_CONF_BASE + pipe * 0x1000) & PIPE_ENABLE) != 0;
+	for (auto pipe : regs::all<regs::Pipe, G>)
+		firmware_pipes +=
+		    regs::get<PIPE_CONF::PipeEnable>(regs::read<PIPE_CONF>(gpu->mmio(), pipe));
 	bool firmware_lvds = (*reg(gpu, LVDS_CTL) & LVDS_PORT_EN) && firmware_pipes == 1;
 	for (uint32_t i = 0; i < num_lp_wm; i++)
 		gpu->firmware_lp_wm[i] = firmware_lvds ? *reg(gpu, WM_LP_BASE + 4 * i) : 0;
@@ -811,7 +814,9 @@ void CrtcOps<G>::disable(GpuImpl<G> *gpu) {
 	put_dpll(gpu, crtc);
 	disable_fdi_plls(gpu, num_pipes);
 
-	*reg(gpu, PIPE_CONF_BASE + pipe * 0x1000) &= ~(3u << 27);
+	regs::modify<PIPE_CONF>(
+	    gpu->mmio(), static_cast<regs::Pipe>(pipe), PIPE_CONF::FrameStartDelay{0}
+	);
 	*reg(gpu, TRANS_WORKAROUND_REG_BASE + pipe * trans_workwaround_off) &= ~(3u << 27);
 
 	unbind(gpu, crtc);
@@ -907,35 +912,56 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	}
 
 	// this step is reordered due to the way linux does it
-	// 6: Configure CPU pipe timings, M/N/TU, and other pipe settings
-	volatile uint32_t *htotal =
-	    (uint32_t *)(gpu->mmio_start + HTOTAL_BASE + 0x1000 * crtc->pipe_id);
-	volatile uint32_t *hblank =
-	    (uint32_t *)(gpu->mmio_start + HBLANK_BASE + 0x1000 * crtc->pipe_id);
-	volatile uint32_t *hsync = (uint32_t *)(gpu->mmio_start + HSYNC_BASE + 0x1000 * crtc->pipe_id);
-	volatile uint32_t *vtotal =
-	    (uint32_t *)(gpu->mmio_start + VTOTAL_BASE + 0x1000 * crtc->pipe_id);
-	volatile uint32_t *vblank =
-	    (uint32_t *)(gpu->mmio_start + VBLANK_BASE + 0x1000 * crtc->pipe_id);
-	volatile uint32_t *vsync = (uint32_t *)(gpu->mmio_start + VSYNC_BASE + 0x1000 * crtc->pipe_id);
-	volatile uint32_t *srcsz = (uint32_t *)(gpu->mmio_start + SRCSZ_BASE + 0x1000 * crtc->pipe_id);
-	*htotal = ((mode.htotal - 1) << 16) | (mode.hactive - 1);
-	*hblank = ((mode.htotal - 1) << 16) | (mode.hactive - 1);
-	*hsync = ((mode.hsyncEnd - 1) << 16) | (mode.hsyncStart - 1);
-	*vtotal = ((mode.vtotal - 1) << 16) | (mode.vactive - 1);
-	*vblank = ((mode.vtotal - 1) << 16) | (mode.vactive - 1);
-	*vsync = ((mode.vsyncEnd - 1) << 16) | (mode.vsyncStart - 1);
-	*srcsz = ((mode.hactive - 1) << 16) | (mode.vactive - 1);
+	// 6: Configure CPU pipe timings, M/N/TU, and other pipe settings. The timing registers hold
+	// each count minus 1; blank starts with the first pixel or line after the active ones.
+	auto minus_one = [](int count) { return static_cast<uint16_t>(count - 1); };
+	regs::write<HTOTAL>(
+	    mmio,
+	    cpu_pipe,
+	    HTOTAL::Total{minus_one(mode.htotal)},
+	    HTOTAL::Active{minus_one(mode.hactive)}
+	);
+	regs::write<HBLANK>(
+	    mmio, cpu_pipe, HBLANK::End{minus_one(mode.htotal)}, HBLANK::Start{minus_one(mode.hactive)}
+	);
+	regs::write<HSYNC>(
+	    mmio,
+	    cpu_pipe,
+	    HSYNC::End{minus_one(mode.hsyncEnd)},
+	    HSYNC::Start{minus_one(mode.hsyncStart)}
+	);
+	regs::write<VTOTAL>(
+	    mmio,
+	    cpu_pipe,
+	    VTOTAL::Total{minus_one(mode.vtotal)},
+	    VTOTAL::Active{minus_one(mode.vactive)}
+	);
+	regs::write<VBLANK>(
+	    mmio, cpu_pipe, VBLANK::End{minus_one(mode.vtotal)}, VBLANK::Start{minus_one(mode.vactive)}
+	);
+	regs::write<VSYNC>(
+	    mmio,
+	    cpu_pipe,
+	    VSYNC::End{minus_one(mode.vsyncEnd)},
+	    VSYNC::Start{minus_one(mode.vsyncStart)}
+	);
+	regs::write<SRCSZ>(
+	    mmio,
+	    cpu_pipe,
+	    SRCSZ::Width{minus_one(mode.hactive)},
+	    SRCSZ::Height{minus_one(mode.vactive)}
+	);
 
-	volatile uint32_t *pipe_m_1 =
-	    (uint32_t *)(gpu->mmio_start + M_1_VALUE_BASE + 0x1000 * crtc->pipe_id);
-	write_link_m_n(pipe_m_1, config.fdi_m_n);
+	write_pipe_m_n(mmio, cpu_pipe, config.fdi_m_n);
 
 	// Dither down to the 6 bpc of LVDS panels; don't inherit anything else (e.g. the gamma mode)
 	// from the firmware.
-	volatile uint32_t *pipe_config =
-	    (uint32_t *)(gpu->mmio_start + PIPE_CONF_BASE + crtc->pipe_id * 0x1000);
-	*pipe_config = (bpc_value(bpc) << 5) | (bpc < 8 ? (1u << 4) : 0);
+	regs::write<PIPE_CONF>(
+	    mmio,
+	    cpu_pipe,
+	    PIPE_CONF::Bpc{static_cast<PIPE_CONF::BitsPerColor>(bpc_value(bpc))},
+	    PIPE_CONF::DitheringEnable{bpc < 8}
+	);
 
 	// 4: If enabling port on PCH:
 	// a: Enable PCH FDI Receiver PLL, wait for warmup plus DMI latency
@@ -965,8 +991,8 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	(void)*fdi_tx_ctl;
 	lil_sleep(10);
 	// 7: Enable CPU pipe
-	set_mask(pipe_config, 1, PIPE_ENABLE);
-	(void)*pipe_config;
+	regs::modify<PIPE_CONF>(mmio, cpu_pipe, PIPE_CONF::PipeEnable{true});
+	regs::posting_read<PIPE_CONF>(mmio, cpu_pipe);
 	// 8: Configure and enable CPU planes TODO do this based on planes
 
 	GpuAddr surface = crtc->planes[0].surface_address;
@@ -1015,7 +1041,7 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 
 		// 9: If enabling port on PCH
 		// a: Program PCH FDI Receiver TU size same as Transmitter TU size for TU error checking
-		*fdi_rx_tu_size = *pipe_m_1 & (0x3f << 25);
+		*fdi_rx_tu_size = regs::read<PIPE_DATA_M1>(mmio, cpu_pipe).raw() & (0x3f << 25);
 		// b: if Auto Train FDI
 		// i: Set pre-emphasis and voltage (iterate if training steps fail)
 		// ii: Enable CPU FDI Transmitter and PCH FDI Receiver with auto training enabled
