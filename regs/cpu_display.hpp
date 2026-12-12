@@ -10,6 +10,18 @@
 
 #include "regs/base.hpp"
 
+namespace regs {
+
+// The low power watermarks WM1 to WM3 of SNB and IVB.
+enum class LpWatermark : uint8_t { WM1, WM2, WM3 };
+
+template <>
+struct IndexValues<LpWatermark> {
+	static constexpr IndexValue values[] = {{"WM1"}, {"WM2"}, {"WM3"}};
+};
+
+} // namespace regs
+
 namespace regs::cpu {
 
 #pragma mark - Interrupts

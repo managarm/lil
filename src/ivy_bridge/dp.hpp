@@ -3,7 +3,7 @@
 #include <lil/intel.h>
 #include <optional>
 
-#include "regs/base.hpp"
+#include "regs/pch_display.hpp"
 #include "src/base.hpp"
 #include "src/dp-aux.hpp"
 

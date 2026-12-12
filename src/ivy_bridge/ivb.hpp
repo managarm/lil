@@ -5,6 +5,7 @@
 #include <span>
 #include <stdint.h>
 
+#include "regs/cpu_display.hpp"
 #include "src/base.hpp"
 
 template <Generation G>

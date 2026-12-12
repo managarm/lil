@@ -9,6 +9,36 @@
 
 #include "regs/base.hpp"
 
+namespace regs {
+
+// The transcoders of the PCH on SNB and IVB. CPT has three, also when paired with SNB, which only
+// has pipes A and B.
+enum class PchTranscoder : uint8_t { A, B, C };
+
+template <>
+struct IndexValues<PchTranscoder> {
+	static constexpr IndexValue values[] = {{"A"}, {"B"}, {"C"}};
+};
+
+// The DPLLs of the PCH on SNB and IVB, which clock its transcoders.
+enum class PchDpll : uint8_t { A, B };
+
+template <>
+struct IndexValues<PchDpll> {
+	static constexpr IndexValue values[] = {{"A"}, {"B"}};
+};
+
+// The digital ports of the PCH on SNB and IVB. Each of them is used either for HDMI/DVI or for
+// DisplayPort, as both share the port's pins.
+enum class DigitalPort : uint8_t { B, C, D };
+
+template <>
+struct IndexValues<DigitalPort> {
+	static constexpr IndexValue values[] = {{"B"}, {"C"}, {"D"}};
+};
+
+} // namespace regs
+
 namespace regs::pch {
 
 #pragma mark - Interrupts
