@@ -339,6 +339,133 @@ static_assert(check<FDI_RX_CTL, FDI_RX_MISC, FDI_RX_IMR, FDI_RX_IIR, FDI_RX_TUSI
 
 #pragma mark - Clocks
 
+// DPLL control
+//
+// The VCO runs at 120 MHz * M / N, and the DPLL outputs it divided by P1 and P2; DPLL_FP0 and
+// DPLL_FP1 hold M and N. Writes of the P1 fields take effect immediately while the DPLL is
+// disabled.
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 2.3.1 DPLL_CTL, pp. 34-36
+// IVB: IHD-OS-V3 Pt4-05 12, 2.3.1 DPLL_CTL, p. 27
+struct DPLL_CTL : Register<DPLL_CTL> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<PchDpll>(0xC6014).stride(4);
+
+	enum class Mode : uint8_t {
+		// DAC, HDMI and DisplayPort
+		NonLvds = 0b01,
+		Lvds = 0b10,
+	};
+
+	enum class P2Divider : uint8_t {
+		// /14 for single channel LVDS; /10 for DisplayPort, and for DAC and HDMI up to 225 MHz.
+		Div14Or10 = 0b00,
+		// /7 for dual channel LVDS; /5 for DAC and HDMI above 225 MHz.
+		Div7Or5 = 0b01,
+	};
+
+	enum class Reference : uint8_t {
+		// 120 MHz, for DAC, HDMI and DisplayPort
+		DrefClk = 0b000,
+		SuperSsc = 0b001,
+		// Spread spectrum, for LVDS and DisplayPort
+		Ssc = 0b011,
+	};
+
+	struct VcoEnable : Field<bool, bit(31)> {};
+	// Required for HDMI and DisplayPort.
+	struct HighSpeedIoClock : Field<bool, bit(30)> {};
+	struct ModeSelect : Field<Mode, bits(27, 26)> {};
+	struct P2 : Field<P2Divider, bits(25, 24)> {};
+	// P1 for DPLL_FP0 and DPLL_FP1, as one-hot divisors: bit n - 1 divides by n.
+	struct Fp0P1 : Field<uint8_t, bits(23, 16)> {};
+	struct ReferenceInput : Field<Reference, bits(15, 13)> {};
+	// The multiplication factor minus 1.
+	struct HdmiMultiplier : Field<uint8_t, bits(11, 9)> {};
+	struct Fp1P1 : Field<uint8_t, bits(7, 0)> {};
+
+	using fields = FieldList<
+	    VcoEnable,
+	    HighSpeedIoClock,
+	    ModeSelect,
+	    P2,
+	    Fp0P1,
+	    ReferenceInput,
+	    HdmiMultiplier,
+	    Fp1P1>;
+};
+
+// DPLL divisor 0
+//
+// N, M1 and M2 hold the divisors minus 2; M = 5 * (M1 + 2) + (M2 + 2).
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 2.3.2 DPLL_FP0, pp. 37-38
+// IVB: IHD-OS-V3 Pt4-05 12, 2.3.2 DPLL_FP0, p. 30
+struct DPLL_FP0 : Register<DPLL_FP0> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<PchDpll>(0xC6040).stride(8);
+
+	enum class CbTune : uint8_t {
+		Off = 0b000,
+		// Improves jitter and VCO headroom; needed below an M/N ratio of 21 for HDMI and single
+		// channel LVDS from 120 MHz, and of 25 otherwise.
+		On = 0b011,
+	};
+
+	struct CbTuning : Field<CbTune, bits(24, 22)> {};
+	struct N : Field<uint8_t, bits(21, 16)> {};
+	struct M1 : Field<uint8_t, bits(13, 8)> {};
+	struct M2 : Field<uint8_t, bits(5, 0)> {};
+
+	using fields = FieldList<CbTuning, N, M1, M2>;
+};
+
+// DPLL divisor 1
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 2.3.3 DPLL_FP1, p. 39
+// IVB: IHD-OS-V3 Pt4-05 12, 2.3.3 DPLL_FP1, p. 31
+struct DPLL_FP1 : Like<DPLL_FP1, DPLL_FP0> {
+	static constexpr auto addresses = per<PchDpll>(0xC6044).stride(8);
+};
+
+// Display reference clock control
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 2.3.4 DREF_CONTROL, p. 40
+// IVB: IHD-OS-V3 Pt4-05 12, 2.3.4 DREF_CTL, p. 32
+struct DREF_CONTROL : Register<DREF_CONTROL> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = at(0xC6200);
+
+	enum class Source : uint8_t {
+		Disabled = 0b00,
+		Integrated = 0b10,
+	};
+
+	// The 120 MHz spread spectrum source, with the SSC1 modulator.
+	struct SscSource : Field<Source, bits(12, 11)> {};
+	// The 120 MHz source without spread spectrum.
+	struct NonSpreadSource : Field<Source, bits(10, 9)> {};
+	struct Ssc1Enable : Field<bool, bit(1)> {};
+
+	using fields = FieldList<SscSource, NonSpreadSource, Ssc1Enable>;
+};
+
+// DPLL select: which DPLL clocks each transcoder.
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 2.3.7 DPLL_SEL, p. 45
+// IVB: IHD-OS-V3 Pt4-05 12, 2.3.7 DPLL_SEL, p. 37
+struct DPLL_SEL : Register<DPLL_SEL> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = at(0xC7000);
+
+	struct TransDpllSelect : FieldArray<PchTranscoder, PchDpll, bit(0).stride(4)> {};
+	struct TransDpllEnable : FieldArray<PchTranscoder, bool, bit(3).stride(4)> {};
+
+	using fields = FieldList<TransDpllSelect, TransDpllEnable>;
+};
+
+static_assert(check<DPLL_CTL, DPLL_FP0, DPLL_FP1, DREF_CONTROL, DPLL_SEL>());
+
 // Rawclk frequency
 //
 // SNB: IHD-OS-V3 Pt3-05 11, 2.3.5 RAWCLK_FREQ, p. 43

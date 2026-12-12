@@ -147,6 +147,14 @@ struct IndexValues<PchTranscoder> {
 	static constexpr IndexValue values[] = {{"A"}, {"B"}, {"C"}};
 };
 
+// The DPLLs of the PCH on SNB and IVB, which clock its transcoders.
+enum class PchDpll : uint8_t { A, B };
+
+template <>
+struct IndexValues<PchDpll> {
+	static constexpr IndexValue values[] = {{"A"}, {"B"}};
+};
+
 // The low power watermarks WM1 to WM3 of SNB and IVB.
 enum class LpWatermark : uint8_t { WM1, WM2, WM3 };
 
