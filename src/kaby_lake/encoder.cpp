@@ -1,82 +1,160 @@
-#include <algorithm>
-
 #include <lil/imports.h>
 #include <lil/intel.h>
-#include <lil/vbt-types.h>
 
 #include "src/base.hpp"
 #include "src/kaby_lake/encoder.hpp"
-#include "src/vbt/vbt.hpp"
+#include "src/vbt/blocks.hpp"
+
+using vbt::ChildDevice;
+using vbt::Edp;
+using vbt::GeneralFeatures;
+using vbt::LfpBacklight;
+using vbt::LfpOptions;
 
 namespace kbl::encoder {
 
+namespace {
+
+// Balance leg values for the iboost levels of child devices.
+uint8_t iboost_balance_leg(uint8_t level) {
+	switch (level) {
+		case 0:
+			return 1;
+		case 1:
+			return 3;
+		case 2:
+			return 7;
+		default:
+			return 0;
+	}
+}
+
+// lil's link rate codes, in units of 270 MHz, for link rates in kHz.
+uint8_t link_rate_code(uint32_t khz) {
+	switch (khz) {
+		case 162000:
+			return 6;
+		case 270000:
+			return 10;
+		case 540000:
+			return 20;
+		default:
+			lil_log(ERROR, "unhandled eDP fast link rate %u kHz\n", khz);
+			lil_panic("unhandled fast_link_rate");
+	}
+}
+
+} // namespace
+
 void edp_init(Gpu *gpu, LilEncoder *enc) {
-	auto lvds_options = vbt::get_bdb_block<bdb_lvds_options>(gpu->vbt_header);
-	auto edp = vbt::get_bdb_block<bdb_edp>(gpu->vbt_header);
+	auto lfp_options = gpu->bdb->block<LfpOptions>();
+	if (!lfp_options)
+		lil_panic("BDB LFP options not found");
+
+	auto edp = gpu->bdb->block<Edp>();
 	if (!edp)
 		lil_panic("BDB eDP not found");
 
-	uint8_t panel_type = lvds_options->panel_type;
-	auto lfp_blc = vbt::get_bdb_block<bdb_lfp_blc>(gpu->vbt_header);
+	auto lfp_blc = gpu->bdb->block<LfpBacklight>();
+	if (!lfp_blc)
+		lil_panic("BDB LFP backlight not found");
 
-	enc->edp.backlight_control_method_type = lfp_blc->backlight_control[panel_type].type & 0xF;
-	enc->edp.backlight_inverter_type = lfp_blc->panel[panel_type].type & 3;
-	enc->edp.backlight_inverter_polarity = lfp_blc->panel[panel_type].active_low_pwm;
-	enc->edp.pwm_inv_freq = lfp_blc->panel[panel_type].pwm_freq_hz;
-	enc->edp.initial_brightness = lfp_blc->level[panel_type];
-	enc->edp.min_brightness = lfp_blc->panel[panel_type].min_brightness;
+	vbt::Panel panel = lfp_options->get<LfpOptions::PanelType>();
+	if (std::to_underlying(panel) >= vbt::index_count<vbt::Panel>) {
+		lil_log(ERROR, "VBT panel type %#x is not supported\n", std::to_underlying(panel));
+		lil_panic("unsupported VBT panel type");
+	}
 
-	enc->edp.ssc_bits = (lvds_options->ssc_bits >> panel_type) & 1;
+	// Without a control type in the VBT, the display's DDI drives the backlight (type 2).
+	enc->edp.backlight_control_method_type =
+	    lfp_blc->get_if<LfpBacklight::ControlType>(panel).value_or(2);
+	enc->edp.backlight_inverter_type = lfp_blc->get<LfpBacklight::Type>(panel);
+	enc->edp.backlight_inverter_polarity = lfp_blc->get<LfpBacklight::ActiveLowPwm>(panel);
+	enc->edp.pwm_inv_freq = lfp_blc->get<LfpBacklight::PwmFreq>(panel).count;
 
-	auto general_defs = vbt::get_bdb_block<bdb_general_definitions>(gpu->vbt_header);
+	// The brightness levels moved in version 234; they are 16 bits wide since. The minimum is then
+	// scaled up by 255 if the levels use 16 bits.
+	if (auto blc = lfp_blc->at_least<234>()) {
+		uint16_t level = blc->get<LfpBacklight::BrightnessLevel>(panel);
+		uint16_t min_level = blc->get<LfpBacklight::BrightnessMinLevel>(panel);
+
+		bool scale = level > 255;
+		if (auto precise = blc->at_least<236>())
+			scale = precise->get<LfpBacklight::BrightnessPrecisionBits>(panel) == 16;
+		if (scale)
+			min_level /= 255;
+
+		enc->edp.initial_brightness = level;
+		enc->edp.min_brightness = min_level > 255 ? 255 : min_level;
+	} else if (auto old_blc = lfp_blc->in<vbt::min_version, 233>()) {
+		// VBTs before version 162 have no level; take 0, as from a zero-padded block.
+		enc->edp.initial_brightness = old_blc->get_if<LfpBacklight::Level>(panel).value_or(0);
+		enc->edp.min_brightness = old_blc->get<LfpBacklight::MinBrightness>(panel);
+	}
+
+	enc->edp.ssc_bits = lfp_options->get<LfpOptions::Ssc>(panel);
+
+	auto general_defs = gpu->bdb->block<vbt::GeneralDefinitions>();
+	auto children = vbt::child_devices(*general_defs);
+	lil_assert(children.size());
 
 	if (gpu->connectors[0].ddi_id) {
 		enc->edp.edp_max_lanes = 4;
 	} else {
 		uint8_t max_lanes = 4;
 
-		if (std::ranges::any_of(*general_defs, [](auto &dev) {
-			    return dev.device_type && (dev.dvo_port == 12 || dev.dvo_port == 11);
-		    }))
-			max_lanes = 2;
+		// DDI A has two lanes if DDI E, which shares its pins, is in use.
+		for (auto dev : children) {
+			uint8_t dvo_port = dev.get<ChildDevice::DvoPort>();
+			if (dev.get<ChildDevice::DeviceType>() && (dvo_port == 12 || dvo_port == 11))
+				max_lanes = 2;
+		}
 
 		enc->edp.edp_max_lanes = max_lanes;
 	}
 
-	enc->edp.edp_vswing_preemph = (edp->edp_vswing_preemph >> (4 * panel_type)) & 0xF;
-	enc->edp.t3_optimization = edp->edp_t3_optimization & 1;
-	enc->edp.t1_t3 = edp->power_seqs[panel_type].t3;
-	enc->edp.t8 = edp->power_seqs[panel_type].t8;
-	enc->edp.t9 = edp->power_seqs[panel_type].t9;
-	enc->edp.t10 = edp->power_seqs[panel_type].t10;
-	enc->edp.t11_12 = (edp->power_seqs[panel_type].t12 / 1000 + 1);
-	enc->edp.edp_fast_link_training = (edp->fast_link_training >> panel_type) & 1;
-	enc->edp.edp_fast_link_lanes = edp->fast_link_params[panel_type].lanes;
-	enc->edp.edp_iboost = general_defs->child_dev[0].iboost;
-	enc->edp.edp_port_reversal = general_defs->child_dev[0].lane_reversal;
-	enc->edp.pwm_on_to_backlight_enable = edp->pwm_delays[panel_type].pwm_on_to_backlight_enable;
+	// VBTs before version 173 do not choose the vswing tables; take the normal (not low) ones.
+	enc->edp.edp_vswing_preemph = edp->get_if<Edp::VswingPreemph>(panel).value_or(1);
+	enc->edp.t3_optimization = edp->get_if<Edp::T3Optimization>(panel).value_or(false);
+	enc->edp.t1_t3 = edp->get<Edp::PowerSeqT1T3>(panel);
+	enc->edp.t8 = edp->get<Edp::PowerSeqT8>(panel);
+	enc->edp.t9 = edp->get<Edp::PowerSeqT9>(panel);
+	enc->edp.t10 = edp->get<Edp::PowerSeqT10>(panel);
+	enc->edp.t11_12 = (edp->get<Edp::PowerSeqT11T12>(panel) / 1000 + 1);
+	enc->edp.edp_fast_link_training = edp->get_if<Edp::FastLinkTraining>(panel).value_or(false);
+	enc->edp.edp_fast_link_lanes = edp->get<Edp::FastLinkLanes>(panel);
+	enc->edp.pwm_on_to_backlight_enable =
+	    edp->get_if<Edp::PwmOnToBacklightEnable>(panel).value_or(0);
 	enc->edp.edp_full_link_params_provided =
-	    ((edp->full_link_params_provided >> panel_type) & 1) != 0;
+	    edp->get_if<Edp::FullLinkParamsProvided>(panel).value_or(false);
 
-	uint32_t fast_link_rate = edp->fast_link_params[panel_type].rate;
+	auto edp_dev = children[0];
+	enc->edp.edp_iboost = edp_dev.get_if<ChildDevice::Iboost>().value_or(false);
+	enc->edp.edp_port_reversal = edp_dev.get_if<ChildDevice::LaneReversal>().value_or(false);
+	enc->edp.edp_balance_leg_val =
+	    iboost_balance_leg(edp_dev.get_if<ChildDevice::DpIboostLevel>().value_or(0));
 
-	switch (fast_link_rate) {
-		case 0:
-			enc->edp.edp_fast_link_rate = 6;
-			break;
-		case 1:
-			enc->edp.edp_fast_link_rate = 10;
-			break;
-		case 2:
-			enc->edp.edp_fast_link_rate = 20;
-			break;
-		default:
-			lil_panic("unhandled fast_link_rate");
+	// The fast link rate became a link rate in version 224.
+	if (auto old = edp->in<vbt::min_version, 223>()) {
+		switch (old->get<Edp::FastLinkRate>(panel)) {
+			case 0:
+				enc->edp.edp_fast_link_rate = 6;
+				break;
+			case 1:
+				enc->edp.edp_fast_link_rate = 10;
+				break;
+			case 2:
+				enc->edp.edp_fast_link_rate = 20;
+				break;
+			default:
+				lil_panic("unhandled fast_link_rate");
+		}
+	} else if (auto current = edp->at_least<224>()) {
+		enc->edp.edp_fast_link_rate =
+		    link_rate_code(uint32_t{current->get<Edp::FastLinkTrainingRate>(panel)} * 20);
 	}
 
-	uint32_t color_depth = (edp->color_depth >> (2 * panel_type)) & 3;
-
-	switch (color_depth) {
+	switch (edp->get<Edp::ColorDepth>(panel)) {
 		case 0:
 			enc->edp.edp_color_depth = 18;
 			break;
@@ -91,66 +169,47 @@ void edp_init(Gpu *gpu, LilEncoder *enc) {
 			break;
 	}
 
-	switch (general_defs->child_dev[0].dp_iboost_level) {
-		case 0:
-			enc->edp.edp_balance_leg_val = 1;
-			break;
-		case 1:
-			enc->edp.edp_balance_leg_val = 3;
-			break;
-		case 2:
-			enc->edp.edp_balance_leg_val = 7;
-			break;
-		default:
-			enc->edp.edp_balance_leg_val = 0;
-			break;
-	}
-
-	auto general_features = vbt::get_bdb_block<bdb_general_features>(gpu->vbt_header);
+	auto general_features = gpu->bdb->block<GeneralFeatures>();
 	if (!general_features)
 		lil_panic("BDB general features not found");
 
-	enc->edp.edp_vbios_hotplug_support = general_features->vbios_hotplug_support;
-	enc->edp.dynamic_cdclk_supported = general_features->display_clock_mode;
+	enc->edp.edp_vbios_hotplug_support =
+	    general_features->get<GeneralFeatures::VbiosHotplugSupport>();
+	enc->edp.dynamic_cdclk_supported = general_features->get<GeneralFeatures::DisplayClockMode>();
 }
 
-void dp_init(Gpu *gpu, LilEncoder *enc, struct child_device *dev) {
-	auto general_features = vbt::get_bdb_block<bdb_general_features>(gpu->vbt_header);
+void dp_init(Gpu *gpu, LilEncoder *enc, const vbt::ChildDeviceView &dev) {
+	auto general_features = gpu->bdb->block<GeneralFeatures>();
 	if (!general_features)
 		lil_panic("BDB general features not found");
 
-	enc->dp.vbios_hotplug_support = general_features->vbios_hotplug_support;
+	enc->dp.vbios_hotplug_support = general_features->get<GeneralFeatures::VbiosHotplugSupport>();
+	enc->dp.ddc_pin = dev.get<ChildDevice::DdcPin>();
+	enc->dp.aux_ch = dev.get<ChildDevice::AuxChannel>();
 
-	auto general_defs = vbt::get_bdb_block<bdb_general_definitions>(gpu->vbt_header);
-	enc->dp.ddc_pin = dev->ddc_pin;
-	enc->dp.aux_ch = dev->aux_channel;
-	enc->dp.onboard_redriver_emph_vswing = dev->onboard_redriver & 0x3f;
+	// Pre-emphasis in bits 2:0, vswing in bits 5:3.
+	enc->dp.onboard_redriver_emph_vswing = 0;
+	if (auto redriver = dev.at_least<158>()) {
+		enc->dp.onboard_redriver_emph_vswing =
+		    redriver->get<ChildDevice::DpOnboardRedriverPreemph>()
+		    | (redriver->get<ChildDevice::DpOnboardRedriverVswing>() << 3);
+	}
+
 	enc->dp.dp_max_link_rate = 0;
 	enc->dp.dp_lane_count = 0;
 }
 
-void hdmi_init(Gpu *gpu, LilEncoder *enc, struct child_device *dev) {
-	auto general_defs = vbt::get_bdb_block<bdb_general_definitions>(gpu->vbt_header);
+void hdmi_init(Gpu *gpu, LilEncoder *enc, const vbt::ChildDeviceView &dev) {
+	uint8_t level = dev.get_if<ChildDevice::HdmiIboostLevel>().value_or(0);
+	uint8_t iboost_level = iboost_balance_leg(level);
+	if (!iboost_level)
+		lil_panic("unhandled HDMI iboost level");
 
-	uint8_t iboost_level = 0;
-	switch (dev->hdmi_iboost_level) {
-		case 0:
-			iboost_level = 1;
-			break;
-		case 1:
-			iboost_level = 3;
-			break;
-		case 2:
-			iboost_level = 7;
-			break;
-		default:
-			lil_panic("unhandled HDMI iboost level");
-	}
-	enc->hdmi.ddc_pin = dev->ddc_pin;
-	enc->hdmi.aux_ch = dev->aux_channel;
+	enc->hdmi.ddc_pin = dev.get<ChildDevice::DdcPin>();
+	enc->hdmi.aux_ch = dev.get<ChildDevice::AuxChannel>();
 	enc->hdmi.iboost_level = iboost_level;
-	enc->hdmi.iboost = dev->iboost;
-	enc->hdmi.hdmi_level_shift = dev->hdmi_level_shifter_value;
+	enc->hdmi.iboost = dev.get_if<ChildDevice::Iboost>().value_or(false);
+	enc->hdmi.hdmi_level_shift = dev.get_if<ChildDevice::HdmiLevelShifterValue>().value_or(0);
 }
 
 } // namespace kbl::encoder

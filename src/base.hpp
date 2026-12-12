@@ -2,6 +2,7 @@
 
 #include <concepts>
 #include <lil/imports.h>
+#include <optional>
 #include <stddef.h>
 #include <stdint.h>
 #include <utility>
@@ -9,6 +10,7 @@
 #include "regs/base.hpp"
 #include "src/pch.hpp"
 #include "src/units.hpp"
+#include "src/vbt/bdb.hpp"
 
 struct Base {
 	static void *operator new(size_t size) { return lil_malloc(size); }
@@ -88,7 +90,8 @@ struct Gpu : LilGpu, public Base {
 	bool is(regs::Gens gens) const { return gens.has(generation()); }
 
 	uint16_t pch_dev;
-	const struct vbt_header *vbt_header;
+	// The BDB of the VBT, set by vbt::init() on generations that read the VBT.
+	std::optional<vbt::Bdb> bdb;
 
 	LilGpuVariant variant;
 	LilPchGen pch_gen;

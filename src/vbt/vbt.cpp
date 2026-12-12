@@ -1,6 +1,5 @@
 #include <lil/imports.h>
 #include <lil/intel.h>
-#include <lil/vbt-types.h>
 #include <lil/vbt.h>
 
 #include "src/base.hpp"
@@ -10,6 +9,7 @@
 #include "src/kaby_lake/hdmi.hpp"
 #include "src/kaby_lake/kbl.hpp"
 #include "src/pci.hpp"
+#include "src/vbt/blocks.hpp"
 #include "src/vbt/opregion.hpp"
 #include "src/vbt/vbt.hpp"
 
@@ -91,19 +91,17 @@ const struct vbt_header *lil_vbt_locate(LilGpu *lil_gpu) {
 namespace vbt {
 
 void init(Gpu *gpu) {
-	gpu->vbt_header = lil_vbt_locate(gpu);
-	lil_log(VERBOSE, "lil: gpu->vbt_header addr 0x%lx\n", (uintptr_t)gpu->vbt_header);
+	const struct vbt_header *header = lil_vbt_locate(gpu);
+	lil_log(VERBOSE, "lil: VBT header addr 0x%lx\n", (uintptr_t)header);
 
-	const struct bdb_header *bdb_hdr = get_bdb_header(gpu->vbt_header);
-	if (!bdb_hdr)
-		lil_panic("BDB header not found");
+	gpu->bdb = Bdb::parse(header);
+	if (!gpu->bdb)
+		lil_panic("no usable BDB in the VBT");
 
-	auto driver_features_block = get_bdb_block<bdb_driver_features>(gpu->vbt_header);
-	if (!driver_features_block)
+	if (!gpu->bdb->block<DriverFeatures>())
 		lil_panic("BDB driver features not found");
 
-	auto general_defs = get_bdb_block<bdb_general_definitions>(gpu->vbt_header);
-	if (!general_defs)
+	if (!gpu->bdb->block<GeneralDefinitions>())
 		lil_panic("BDB general definitions not found");
 }
 
@@ -167,25 +165,27 @@ create_crtc(LilConnector *con, uint32_t pipe_id, LilTranscoder transcoder, bool 
 void setup_children(Gpu *gpu) {
 	size_t con_id = 0;
 
-	const struct bdb_driver_features *driver_features =
-	    get_bdb_block<bdb_driver_features>(gpu->vbt_header);
-	const struct bdb_general_definitions *general_defs =
-	    get_bdb_block<bdb_general_definitions>(gpu->vbt_header);
+	auto driver_features = gpu->bdb->block<DriverFeatures>();
+	auto general_defs = gpu->bdb->block<GeneralDefinitions>();
+	auto children = child_devices(*general_defs);
 
-	if (driver_features->lvds_config != LVDS_CONFIG_NONE && !skipEmbeddedDisplayPort) {
-		auto dev = reinterpret_cast<const child_device *>(&general_defs->child_dev);
+	if (driver_features->get<DriverFeatures::Lvds>() != DriverFeatures::LvdsConfig::None
+	    && !skipEmbeddedDisplayPort) {
+		lil_assert(children.size());
+		auto dev = children[0];
 		LilConnector *con = &gpu->connectors[0];
 
 		lil_assert(
-		    (dev->device_type & (DEVICE_TYPE_DISPLAYPORT_OUTPUT | DEVICE_TYPE_INTERNAL_CONNECTOR))
+		    dev.get<ChildDevice::DeviceType>()
+		    & (ChildDevice::TypeDisplayPortOutput | ChildDevice::TypeInternalConnector)
 		);
 
 		con->id = 0;
 		con->type = EDP;
 		con->on_pch = true;
-		con->ddi_id = dvo_to_ddi(dev->dvo_port);
+		con->ddi_id = dvo_to_ddi(dev.get<ChildDevice::DvoPort>());
 		lil_assert(con->ddi_id == 0 || con->ddi_id == 3);
-		con->aux_ch = parse_aux_channel(dev->aux_channel);
+		con->aux_ch = parse_aux_channel(dev.get<ChildDevice::AuxChannel>());
 
 		con->encoder = reinterpret_cast<LilEncoder *>(lil_malloc(sizeof(LilEncoder)));
 
@@ -197,26 +197,21 @@ void setup_children(Gpu *gpu) {
 		con_id++;
 	}
 
-	size_t children = (general_defs->size - sizeof(*general_defs) + sizeof(struct bdb_block_header))
-	                  / general_defs->child_dev_size;
-
-	for (size_t child = con_id; child < children; child++) {
-		auto dev = reinterpret_cast<struct child_device *>(
-		    uintptr_t(&general_defs->child_dev) + (child * general_defs->child_dev_size)
-		);
-		uint32_t device_type = dev->device_type;
+	for (size_t child = con_id; child < children.size(); child++) {
+		auto dev = children[child];
+		uint16_t device_type = dev.get<ChildDevice::DeviceType>();
 
 		switch (device_type) {
 			case 0: {
 				continue;
 			}
-			case DEVICE_TYPE_DP: {
+			case ChildDevice::TypeDp: {
 				LilConnector *con = &gpu->connectors[con_id];
 
-				con->id = handle_to_port(dev->handle);
+				con->id = handle_to_port(dev.get<ChildDevice::Handle>());
 				con->type = DISPLAYPORT;
-				con->ddi_id = dvo_to_ddi(dev->dvo_port);
-				con->aux_ch = parse_aux_channel(dev->aux_channel);
+				con->ddi_id = dvo_to_ddi(dev.get<ChildDevice::DvoPort>());
+				con->aux_ch = parse_aux_channel(dev.get<ChildDevice::AuxChannel>());
 
 				con->encoder = reinterpret_cast<LilEncoder *>(lil_malloc(sizeof(LilEncoder)));
 
@@ -230,13 +225,13 @@ void setup_children(Gpu *gpu) {
 				break;
 			}
 
-			case DEVICE_TYPE_HDMI: {
+			case ChildDevice::TypeHdmi: {
 				LilConnector *con = &gpu->connectors[con_id];
 
-				con->id = handle_to_port(dev->handle);
+				con->id = handle_to_port(dev.get<ChildDevice::Handle>());
 				con->type = HDMI;
-				con->ddi_id = dvo_to_ddi(dev->dvo_port);
-				con->aux_ch = parse_aux_channel(dev->aux_channel);
+				con->ddi_id = dvo_to_ddi(dev.get<ChildDevice::DvoPort>());
+				con->aux_ch = parse_aux_channel(dev.get<ChildDevice::AuxChannel>());
 
 				con->encoder = reinterpret_cast<LilEncoder *>(lil_malloc(sizeof(LilEncoder)));
 
@@ -248,14 +243,14 @@ void setup_children(Gpu *gpu) {
 				break;
 			}
 
-			case DEVICE_TYPE_DP_DUAL_MODE: {
+			case ChildDevice::TypeDpDualMode: {
 				LilConnector *con = &gpu->connectors[con_id];
 
-				con->id = handle_to_port(dev->handle);
+				con->id = handle_to_port(dev.get<ChildDevice::Handle>());
 				// TODO: don't hardcode this to HDMI
 				con->type = HDMI;
-				con->ddi_id = dvo_to_ddi(dev->dvo_port);
-				con->aux_ch = parse_aux_channel(dev->aux_channel);
+				con->ddi_id = dvo_to_ddi(dev.get<ChildDevice::DvoPort>());
+				con->aux_ch = parse_aux_channel(dev.get<ChildDevice::AuxChannel>());
 
 				con->encoder = reinterpret_cast<LilEncoder *>(lil_malloc(sizeof(LilEncoder)));
 
