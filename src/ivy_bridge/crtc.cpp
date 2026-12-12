@@ -21,36 +21,13 @@ using namespace regs::pch;
 #define PP_STATUS_ON 1 << 31
 #define LVDS_CTL 0xE1180
 #define LVDS_PORT_EN (1u << 31)
-#define TRANS_CONF_BASE 0xF0008
-#define trans_reg_off 0x1000
-#define TRANS_ENABLE (1u << 31)
-#define TRANS_STATE_ENABLE (1 << 30)
-#define TRANS_WORKAROUND_REG_BASE 0xf0064
-#define trans_workwaround_off 0x1000
-#define TRANS_WORKAROUND_TIMING_OVERRIDE (1u << 31)
 #define DPLL_SEL 0xC7000
-#define TRANS_DP_CTL_BASE 0xE0300
-#define TRANS_DP_ENABLE (1u << 31)
-#define TRANS_DP_PORT_SEL_MASK (3u << 29)
-#define TRANS_DP_PORT_SEL_NONE (3u << 29)
-#define TRANS_DP_PORT_SEL_SHIFT 29
-#define TRANS_DP_ENH_FRAMING (1u << 18)
-#define TRANS_DP_BPC_SHIFT 9
-#define TRANS_DP_VSYNC_ACTIVE_HIGH (1u << 4)
-#define TRANS_DP_HSYNC_ACTIVE_HIGH (1u << 3)
 #define DPLL_VCO_ENABLE (1u << 31)
 #define DPLLA_CTL 0xC6014
 #define DPLLB_CTL 0xC6018
 #define PCH_FP0_BASE 0xC6040
 #define PCH_FP1_BASE 0xC6044
 #define pch_fp_off 0x8
-#define PCH_HTOTAL_BASE 0xE0000
-#define PCH_HBLANK_BASE 0xE0004
-#define PCH_HSYNC_BASE 0xE0008
-#define PCH_VTOTAL_BASE 0xE000C
-#define PCH_VBLANK_BASE 0xE0010
-#define PCH_VSYNC_BASE 0xE0014
-#define PCH_M_1 0xE0030
 
 typedef struct PllParams {
 	int n, m1, m2, p1, p2;
@@ -352,18 +329,6 @@ static void program_dref(Gpu *gpu, bool ssc) {
 	}
 }
 
-// Writes M/N values to a DATAM register and the DATAN, LINKM and LINKN registers after it, with a
-// TU size of 64.
-//
-// SNB: IHD-OS-V3 Pt3-05 11, 3.2 Transcoder M/N Values, pp. 62-64
-static void write_link_m_n(volatile uint32_t *data_m, const LinkMN &m_n) {
-	data_m[0] = (0b111111 << 25) | m_n.data_m;
-	data_m[1] = m_n.data_n;
-	data_m[4] = m_n.link_m;
-	// Written last, as it arms the others.
-	data_m[5] = m_n.link_n;
-}
-
 // Writes the M/N values of the pipe's link to the PCH transcoder, with a TU size of 64.
 template <Generation G>
 void write_pipe_m_n(regs::Mmio<G> mmio, regs::Pipe pipe, const LinkMN &m_n) {
@@ -374,6 +339,18 @@ void write_pipe_m_n(regs::Mmio<G> mmio, regs::Pipe pipe, const LinkMN &m_n) {
 	regs::write<PIPE_LINK_M1>(mmio, pipe, PIPE_LINK_M1::LinkM{m_n.link_m});
 	// Written last, as it arms the others.
 	regs::write<PIPE_LINK_N1>(mmio, pipe, PIPE_LINK_N1::LinkN{m_n.link_n});
+}
+
+// Writes the M/N values of a PCH transcoder's DisplayPort link, with a TU size of 64.
+template <Generation G>
+void write_trans_m_n(regs::Mmio<G> mmio, regs::PchTranscoder transcoder, const LinkMN &m_n) {
+	regs::write<TRANS_DATA_M1>(
+	    mmio, transcoder, TRANS_DATA_M1::TuSize{63}, TRANS_DATA_M1::DataM{m_n.data_m}
+	);
+	regs::write<TRANS_DATA_N1>(mmio, transcoder, TRANS_DATA_N1::DataN{m_n.data_n});
+	regs::write<TRANS_LINK_M1>(mmio, transcoder, TRANS_LINK_M1::LinkM{m_n.link_m});
+	// Written last, as it arms the others.
+	regs::write<TRANS_LINK_N1>(mmio, transcoder, TRANS_LINK_N1::LinkN{m_n.link_n});
 }
 
 static void set_mask(volatile uint32_t *reg, bool set, uint32_t mask) {
@@ -399,9 +376,6 @@ namespace {
 volatile uint32_t *reg(Gpu *gpu, uint32_t offset) {
 	return (volatile uint32_t *)(gpu->mmio_start + offset);
 }
-
-// CPT has PCH transcoders A, B and C, also when paired with SNB, which only has two pipes.
-constexpr uint32_t num_pch_transcoders = 3;
 
 // The PCH ports, each of which is enabled by bit 31: DAC_CTL, HDMI_CTL B to D, LVDS_CTL and
 // DP_CTL B to D.
@@ -472,21 +446,22 @@ void disable_fdi(GpuImpl<G> *gpu, uint32_t pipe) {
 }
 
 // 10c to 10e: Disable a PCH transcoder and wait for it to be off.
-void disable_pch_transcoder(Gpu *gpu, uint32_t transcoder) {
-	volatile uint32_t *trans_conf = reg(gpu, TRANS_CONF_BASE + transcoder * trans_reg_off);
-	*trans_conf = 0;
-	wait_mask(trans_conf, 0, TRANS_STATE_ENABLE);
-	set_mask(
-	    reg(gpu, TRANS_WORKAROUND_REG_BASE + transcoder * trans_workwaround_off),
-	    0,
-	    TRANS_WORKAROUND_TIMING_OVERRIDE
-	);
+template <Generation G>
+void disable_pch_transcoder(GpuImpl<G> *gpu, regs::PchTranscoder transcoder) {
+	auto mmio = gpu->mmio();
+	regs::write<TRANS_CONF>(mmio, transcoder, TRANS_CONF::Enable{false});
+	if (!regs::wait<TRANS_CONF>(mmio, transcoder, TRANS_CONF::State{false}, 100'000))
+		lil_log(
+		    ERROR, "ivb: PCH transcoder %c did not stop\n", 'A' + std::to_underlying(transcoder)
+		);
+	regs::modify<TRANS_CHICKEN2>(mmio, transcoder, TRANS_CHICKEN2::TimingOverride{false});
 	// The port select must be None whenever the DisplayPort output is disabled.
-	//
-	// SNB: IHD-OS-V3 Pt3-05 11, 3.4.1 TRANS_DP_CTL, p. 72
-	volatile uint32_t *trans_dp_ctl = reg(gpu, TRANS_DP_CTL_BASE + transcoder * trans_reg_off);
-	*trans_dp_ctl =
-	    (*trans_dp_ctl & ~(TRANS_DP_ENABLE | TRANS_DP_PORT_SEL_MASK)) | TRANS_DP_PORT_SEL_NONE;
+	regs::modify<TRANS_DP_CTL>(
+	    mmio,
+	    transcoder,
+	    TRANS_DP_CTL::OutputEnable{false},
+	    TRANS_DP_CTL::PortSelect{TRANS_DP_CTL::Port::None}
+	);
 }
 
 // DPLL_SEL, per transcoder: enable bit 3/7/11 and DPLL select bit 0/4/8 (0 = DPLL A, 1 = DPLL B).
@@ -509,12 +484,12 @@ volatile uint32_t *dpll_ctl(Gpu *gpu, uint32_t dpll) {
 // disable the FDI PLLs.
 template <Generation G>
 void disable_fdi_plls(GpuImpl<G> *gpu) {
-	for (uint32_t t = 0; t < num_pch_transcoders; t++) {
-		if (*reg(gpu, TRANS_CONF_BASE + t * trans_reg_off) & TRANS_ENABLE)
+	auto mmio = gpu->mmio();
+	for (auto transcoder : regs::all<regs::PchTranscoder, G>) {
+		if (regs::get<TRANS_CONF::Enable>(regs::read<TRANS_CONF>(mmio, transcoder)))
 			return;
 	}
 
-	auto mmio = gpu->mmio();
 	for (auto pipe : regs::all<regs::Pipe, G>) {
 		auto transcoder = static_cast<regs::PchTranscoder>(pipe);
 		regs::modify<FDI_RX_CTL>(mmio, transcoder, FDI_RX_CTL::PcdClk{false});
@@ -708,9 +683,9 @@ void init_display(GpuImpl<G> *gpu) {
 	for (uint32_t port : pch_port_ctl)
 		set_mask(reg(gpu, port), 0, (1u << 31));
 	lil_sleep(1);
-	for (uint32_t transcoder = 0; transcoder < num_pch_transcoders; transcoder++) {
+	for (auto transcoder : regs::all<regs::PchTranscoder, G>) {
 		disable_pch_transcoder(gpu, transcoder);
-		deselect_dpll(gpu, transcoder);
+		deselect_dpll(gpu, std::to_underlying(transcoder));
 	}
 	for (uint32_t dpll = 0; dpll < gpu->dplls.size(); dpll++)
 		set_mask(dpll_ctl(gpu, dpll), 0, DPLL_VCO_ENABLE);
@@ -774,7 +749,7 @@ void CrtcOps<G>::disable(GpuImpl<G> *gpu) {
 		);
 	}
 	lil_sleep(1);
-	disable_pch_transcoder(gpu, pipe);
+	disable_pch_transcoder(gpu, static_cast<regs::PchTranscoder>(pipe));
 	deselect_dpll(gpu, pipe);
 	put_dpll(gpu, crtc);
 	disable_fdi_plls(gpu);
@@ -782,7 +757,9 @@ void CrtcOps<G>::disable(GpuImpl<G> *gpu) {
 	regs::modify<PIPE_CONF>(
 	    gpu->mmio(), static_cast<regs::Pipe>(pipe), PIPE_CONF::FrameStartDelay{0}
 	);
-	*reg(gpu, TRANS_WORKAROUND_REG_BASE + pipe * trans_workwaround_off) &= ~(3u << 27);
+	regs::modify<TRANS_CHICKEN2>(
+	    gpu->mmio(), static_cast<regs::PchTranscoder>(pipe), TRANS_CHICKEN2::FrameStartDelay{0}
+	);
 
 	unbind(gpu, crtc);
 	update_lp_watermarks(gpu);
@@ -931,11 +908,6 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 
 	// 4: If enabling port on PCH:
 	// a: Enable PCH FDI Receiver PLL, wait for warmup plus DMI latency
-	volatile uint32_t *pch_trans_conf =
-	    (uint32_t *)(gpu->mmio_start + TRANS_CONF_BASE + 0x1000 * crtc->pipe_id);
-	// register used for different kinds of workarounds, the singular bits are unknown
-	volatile uint32_t *pch_trans_workaround =
-	    (uint32_t *)(gpu->mmio_start + TRANS_WORKAROUND_REG_BASE + 0x1000 * crtc->pipe_id);
 	volatile uint32_t *dpll_sel = reg(gpu, DPLL_SEL);
 	regs::modify<FDI_RX_CTL>(
 	    mmio,
@@ -1108,29 +1080,45 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 		*dpll_sel = val;
 		(void)*dpll_sel;
 		// f: Configure PCH transcoder timings, M/N/TU, and other transcoder settings
-		volatile uint32_t *pch_htotal =
-		    (uint32_t *)(gpu->mmio_start + PCH_HTOTAL_BASE + 0x1000 * crtc->pipe_id);
-		volatile uint32_t *pch_hblank =
-		    (uint32_t *)(gpu->mmio_start + PCH_HBLANK_BASE + 0x1000 * crtc->pipe_id);
-		volatile uint32_t *pch_hsync =
-		    (uint32_t *)(gpu->mmio_start + PCH_HSYNC_BASE + 0x1000 * crtc->pipe_id);
-		volatile uint32_t *pch_vtotal =
-		    (uint32_t *)(gpu->mmio_start + PCH_VTOTAL_BASE + 0x1000 * crtc->pipe_id);
-		volatile uint32_t *pch_vblank =
-		    (uint32_t *)(gpu->mmio_start + PCH_VBLANK_BASE + 0x1000 * crtc->pipe_id);
-		volatile uint32_t *pch_vsync =
-		    (uint32_t *)(gpu->mmio_start + PCH_VSYNC_BASE + 0x1000 * crtc->pipe_id);
-		*pch_htotal = ((mode.htotal - 1) << 16) | (mode.hactive - 1);
-		*pch_hblank = ((mode.htotal - 1) << 16) | (mode.hactive - 1);
-		*pch_hsync = ((mode.hsyncEnd - 1) << 16) | (mode.hsyncStart - 1);
-		*pch_vtotal = ((mode.vtotal - 1) << 16) | (mode.vactive - 1);
-		*pch_vblank = ((mode.vtotal - 1) << 16) | (mode.vactive - 1);
-		*pch_vsync = ((mode.vsyncEnd - 1) << 16) | (mode.vsyncStart - 1);
+		regs::write<TRANS_HTOTAL>(
+		    mmio,
+		    transcoder,
+		    TRANS_HTOTAL::Total{minus_one(mode.htotal)},
+		    TRANS_HTOTAL::Active{minus_one(mode.hactive)}
+		);
+		regs::write<TRANS_HBLANK>(
+		    mmio,
+		    transcoder,
+		    TRANS_HBLANK::End{minus_one(mode.htotal)},
+		    TRANS_HBLANK::Start{minus_one(mode.hactive)}
+		);
+		regs::write<TRANS_HSYNC>(
+		    mmio,
+		    transcoder,
+		    TRANS_HSYNC::End{minus_one(mode.hsyncEnd)},
+		    TRANS_HSYNC::Start{minus_one(mode.hsyncStart)}
+		);
+		regs::write<TRANS_VTOTAL>(
+		    mmio,
+		    transcoder,
+		    TRANS_VTOTAL::Total{minus_one(mode.vtotal)},
+		    TRANS_VTOTAL::Active{minus_one(mode.vactive)}
+		);
+		regs::write<TRANS_VBLANK>(
+		    mmio,
+		    transcoder,
+		    TRANS_VBLANK::End{minus_one(mode.vtotal)},
+		    TRANS_VBLANK::Start{minus_one(mode.vactive)}
+		);
+		regs::write<TRANS_VSYNC>(
+		    mmio,
+		    transcoder,
+		    TRANS_VSYNC::End{minus_one(mode.vsyncEnd)},
+		    TRANS_VSYNC::Start{minus_one(mode.vsyncStart)}
+		);
 
-		volatile uint32_t *pch_pipe_m_1 =
-		    (uint32_t *)(gpu->mmio_start + PCH_M_1 + 0x1000 * crtc->pipe_id);
 		if (config.transcoder_m_n)
-			write_link_m_n(pch_pipe_m_1, *config.transcoder_m_n);
+			write_trans_m_n(mmio, transcoder, *config.transcoder_m_n);
 		// the following procedure is not documented in the intel PRMs
 		regs::modify<FDI_TX_CTL>(
 		    mmio,
@@ -1158,26 +1146,29 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 		lil_sleep(100);
 
 		if (config.dp_link) {
-			uint32_t port = std::to_underlying(ivb::digital_port(crtc->connector));
-			uint32_t trans_dp = TRANS_DP_ENABLE | (port << TRANS_DP_PORT_SEL_SHIFT)
-			                    | (bpc_value(bpc) << TRANS_DP_BPC_SHIFT);
-			if (config.dp_link->enhanced_framing)
-				trans_dp |= TRANS_DP_ENH_FRAMING;
+			auto port = std::to_underlying(ivb::digital_port(crtc->connector));
 			// EDID sync polarity: 0 unspecified, 1 negative, 2 positive
-			if (mode.hsyncPolarity == 2)
-				trans_dp |= TRANS_DP_HSYNC_ACTIVE_HIGH;
-			if (mode.vsyncPolarity == 2)
-				trans_dp |= TRANS_DP_VSYNC_ACTIVE_HIGH;
-			*reg(gpu, TRANS_DP_CTL_BASE + pipe * trans_reg_off) = trans_dp;
+			regs::write<TRANS_DP_CTL>(
+			    mmio,
+			    transcoder,
+			    TRANS_DP_CTL::OutputEnable{true},
+			    TRANS_DP_CTL::PortSelect{static_cast<TRANS_DP_CTL::Port>(port)},
+			    TRANS_DP_CTL::EnhancedFraming{config.dp_link->enhanced_framing},
+			    TRANS_DP_CTL::Bpc{static_cast<TRANS_DP_CTL::BitsPerColor>(bpc_value(bpc))},
+			    TRANS_DP_CTL::VsyncActiveHigh{mode.vsyncPolarity == 2},
+			    TRANS_DP_CTL::HsyncActiveHigh{mode.hsyncPolarity == 2}
+			);
 		}
 		// h: Enable PCH transcoder
-		uint32_t temp = *pch_trans_workaround;
-		temp |= (1u << 31);
-		temp &= ~(3 << 27);
-		*pch_trans_workaround = temp;
-		set_mask(pch_trans_conf, 1, (1u << 31));
-		wait_mask(pch_trans_conf, 1, (1 << 30));
-		(void)*pch_trans_conf;
+		regs::modify<TRANS_CHICKEN2>(
+		    mmio,
+		    transcoder,
+		    TRANS_CHICKEN2::TimingOverride{true},
+		    TRANS_CHICKEN2::FrameStartDelay{0}
+		);
+		regs::modify<TRANS_CONF>(mmio, transcoder, TRANS_CONF::Enable{true});
+		if (!regs::wait<TRANS_CONF>(mmio, transcoder, TRANS_CONF::State{true}, 100'000))
+			lil_log(ERROR, "ivb: PCH transcoder %c did not start\n", 'A' + pipe);
 		lil_sleep(100);
 	}
 
