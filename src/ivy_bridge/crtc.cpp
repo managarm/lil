@@ -9,17 +9,12 @@
 #include "src/ivy_bridge/dp.hpp"
 #include "src/ivy_bridge/ivb.hpp"
 
-#define BLC_PWM_CTL 0x48250
-#define BLM_PWM_ENABLE (1u << 31)
-#define SBLC_BLM_CTL1 0xC8250
-#define BLM_PCH_PWM_ENABLE (1u << 31)
 #define BLC_PWM_CPU_CTL 0x48254
 #define CUR_CTL_BASE 0x70080
 #define PRI_CTL_BASE 0x70180
 #define PRI_LINOFF_BASE 0x70184
 #define PRI_STRIDE_BASE 0x70188
 #define PRI_SURF_BASE 0x7019C
-#define plane_ctl_off 0x1000
 #define PIPE_CONF_BASE 0x70008
 #define VGA_CONTROL 0x41000
 #define PF_CTRL_BASE 0x68080
@@ -32,14 +27,12 @@
 #define FDI_LINK_TRAIN_NONE (3 << 28)
 #define FDI_LINK_TRAIN_PATTERN_1 (0 << 28)
 #define FDI_LINK_TRAIN_PATTERN_2 (1 << 28)
-#define FDI_LINK_TRAIN_PATTERN_IDLE (2 << 28)
 #define FDI_LINK_TRAIN_NONE_IVB (3 << 8)
 #define FDI_LINK_TRAIN_PATTERN_1_IVB (0 << 8)
 #define FDI_LINK_TRAIN_PATTERN_2_IVB (1 << 8)
 #define FDI_LINK_TRAIN_PATTERN_MASK_CPT (3 << 8)
 #define FDI_LINK_TRAIN_PATTERN_1_CPT (0 << 8)
 #define FDI_LINK_TRAIN_PATTERN_2_CPT (1 << 8)
-#define PIPECONF_BPC_MASK (0x7 << 5)
 #define PP_CONTROL 0xC7204
 #define PP_STATUS 0xC7200
 #define PP_ON 1 << 0
@@ -65,9 +58,6 @@
 #define VSYNC_BASE 0x60014
 #define SRCSZ_BASE 0x6001C
 #define M_1_VALUE_BASE 0x60030
-#define N_1_VALUE_BASE 0x60034
-#define LINK_M_1_VALUE_BASE 0x60040
-#define LINK_N_1_VALUE_BASE 0x60044
 #define PIPE_ENABLE (1u << 31)
 #define PLANE_ENABLE (1u << 31)
 #define FDI_RX_TU_SIZE_BASE 0xF0030
@@ -117,52 +107,9 @@
 #define PCH_VBLANK_BASE 0xE0010
 #define PCH_VSYNC_BASE 0xE0014
 #define PCH_M_1 0xE0030
-#define PCH_N_1 0xE0034
-#define PCH_LINK_M_1 0xE0040
-#define PCH_LINK_N_1 0xE0044
 #define FDI_TX_ENHANCE_FRAME_ENABLE (1 << 18)
 #define FDI_RX_ENHANCE_FRAME_ENABLE (1 << 6)
 #define FDI_LINK_TRAIN_NORMAL_CPT (3 << 8)
-#define GMBUS_SELECT 0xC5100
-#define GMBUS_COMMAND_STATUS 0xC5104
-#define GMBUS_STATUS 0xC5108
-#define GMBUS_DATA 0xC510C
-#define GMBUS_IRMASK 0xC5110
-#define GMBUS_2BYTEINDEX 0xC5120
-#define GMBUS_AKSV_SELECT (1 << 11)
-#define GMBUS_RATE_100KHZ (0 << 8)
-#define GMBUS_RATE_50KHZ (1 << 8)
-#define GMBUS_RATE_400KHZ (2 << 8) /* reserved on Pineview */
-#define GMBUS_RATE_1MHZ (3 << 8)   /* reserved on Pineview */
-#define GMBUS_HOLD_EXT (1 << 7)    /* 300ns hold time, rsvd on Pineview */
-#define GMBUS_BYTE_CNT_OVERRIDE (1 << 6)
-#define GMBUS_SW_CLR_INT (1u << 31)
-#define GMBUS_SW_RDY (1 << 30)
-#define GMBUS_ENT (1 << 29) /* enable timeout */
-#define GMBUS_CYCLE_NONE (0 << 25)
-#define GMBUS_CYCLE_WAIT (1 << 25)
-#define GMBUS_CYCLE_INDEX (2 << 25)
-#define GMBUS_CYCLE_STOP (4 << 25)
-#define GMBUS_BYTE_COUNT_SHIFT 16
-#define GMBUS_BYTE_COUNT_MAX 256U
-#define GEN9_GMBUS_BYTE_COUNT_MAX 511U
-#define GMBUS_SLAVE_INDEX_SHIFT 8
-#define GMBUS_SLAVE_ADDR_SHIFT 1
-#define GMBUS_SLAVE_READ (1 << 0)
-#define GMBUS_SLAVE_WRITE (0 << 0)
-#define GMBUS_INUSE (1 << 15)
-#define GMBUS_HW_WAIT_PHASE (1 << 14)
-#define GMBUS_STALL_TIMEOUT (1 << 13)
-#define GMBUS_INT (1 << 12)
-#define GMBUS_HW_RDY (1 << 11)
-#define GMBUS_SATOER (1 << 10)
-#define GMBUS_ACTIVE (1 << 9)
-#define GMBUS_SLAVE_TIMEOUT_EN (1 << 4)
-#define GMBUS_NAK_EN (1 << 3)
-#define GMBUS_IDLE_EN (1 << 2)
-#define GMBUS_HW_WAIT_EN (1 << 1)
-#define GMBUS_HW_RDY_EN (1 << 0)
-#define GMBUS_2BYTE_INDEX_EN (1u << 31)
 
 typedef struct PllParams {
 	int n, m1, m2, p1, p2;
