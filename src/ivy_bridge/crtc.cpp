@@ -14,14 +14,6 @@
 using namespace regs::cpu;
 using namespace regs::pch;
 
-#define BLC_PWM_CPU_CTL 0x48254
-#define PP_CONTROL 0xC7204
-#define PP_STATUS 0xC7200
-#define PP_ON 1 << 0
-#define PP_STATUS_ON 1 << 31
-#define LVDS_CTL 0xE1180
-#define LVDS_PORT_EN (1u << 31)
-
 typedef struct PllParams {
 	int n, m1, m2, p1, p2;
 } PllParams;
@@ -371,47 +363,24 @@ void write_trans_m_n(regs::Mmio<G> mmio, regs::PchTranscoder transcoder, const L
 	regs::write<TRANS_LINK_N1>(mmio, transcoder, TRANS_LINK_N1::LinkN{m_n.link_n});
 }
 
-static void set_mask(volatile uint32_t *reg, bool set, uint32_t mask) {
-	if (set) {
-		*reg = *reg | mask;
-	} else {
-		*reg = *reg & ~mask;
-	}
-}
-
-static void wait_mask(volatile uint32_t *reg, bool set, uint32_t mask) {
-	if (set) {
-		while (!(*reg & mask)) {
-		}
-	} else {
-		while ((*reg & mask)) {
-		}
-	}
-}
-
 namespace {
 
-volatile uint32_t *reg(Gpu *gpu, uint32_t offset) {
-	return (volatile uint32_t *)(gpu->mmio_start + offset);
-}
-
-// The PCH ports, each of which is enabled by bit 31: DAC_CTL, HDMI_CTL B to D, LVDS_CTL and
-// DP_CTL B to D.
-constexpr uint32_t pch_port_ctl[] = {
-    0xE1100, 0xE1140, 0xE1150, 0xE1160, 0xE1180, 0xE4100, 0xE4200, 0xE4300
-};
+// How long panel power sequencing may take, including the power cycle delay.
+constexpr uint64_t panel_power_timeout_us = 5'000'000;
 
 // The steps below follow the display disable sequence of the PRM.
 //
 // SNB: IHD-OS-V3 Pt2-05 11, 1.1.2 Display Mode Set Sequence, pp. 9-10
 
 // 1, 2: Disable the backlight, then the panel power through panel power sequencing.
-void disable_panel(Gpu *gpu) {
-	volatile uint32_t *pp_control = reg(gpu, PP_CONTROL);
-	*pp_control |= 0xABCD0000; // unlock the panel power sequencer registers
-	*reg(gpu, BLC_PWM_CPU_CTL) = 0;
-	set_mask(pp_control, 0, PP_ON);
-	wait_mask(reg(gpu, PP_STATUS), 0, PP_STATUS_ON);
+template <Generation G>
+void disable_panel(GpuImpl<G> *gpu) {
+	auto mmio = gpu->mmio();
+	regs::modify<PP_CONTROL>(mmio, PP_CONTROL::WriteProtectKey{PP_CONTROL::unlock_key});
+	regs::write<BLC_PWM_CPU_CTL>(mmio, BLC_PWM_CPU_CTL::DutyCycle{0});
+	regs::modify<PP_CONTROL>(mmio, PP_CONTROL::PowerStateTarget{false});
+	if (!regs::wait(mmio, PP_STATUS::PanelPowerOn{false}, panel_power_timeout_us))
+		lil_log(ERROR, "ivb: the panel did not power down\n");
 }
 
 template <Generation G>
@@ -680,7 +649,8 @@ void init_display(GpuImpl<G> *gpu) {
 	for (auto pipe : regs::all<regs::Pipe, G>)
 		firmware_pipes +=
 		    regs::get<PIPE_CONF::PipeEnable>(regs::read<PIPE_CONF>(gpu->mmio(), pipe));
-	bool firmware_lvds = (*reg(gpu, LVDS_CTL) & LVDS_PORT_EN) && firmware_pipes == 1;
+	bool firmware_lvds =
+	    regs::get<LVDS_CTL::PortEnable>(regs::read<LVDS_CTL>(gpu->mmio())) && firmware_pipes == 1;
 	for (auto level : regs::all<regs::LpWatermark, G>) {
 		auto value = firmware_lvds ? regs::read<WM_LP>(gpu->mmio(), level).raw() : 0;
 		gpu->firmware_lp_wm[std::to_underlying(level)] = value;
@@ -695,8 +665,12 @@ void init_display(GpuImpl<G> *gpu) {
 	for (uint32_t pipe = 0; pipe < num_pipes; pipe++)
 		disable_fdi(gpu, pipe);
 	lil_sleep(1);
-	for (uint32_t port : pch_port_ctl)
-		set_mask(reg(gpu, port), 0, (1u << 31));
+	regs::modify<DAC_CTL>(gpu->mmio(), DAC_CTL::PortEnable{false});
+	for (auto port : regs::all<regs::DigitalPort, G>)
+		regs::modify<HDMI_CTL>(gpu->mmio(), port, HDMI_CTL::PortEnable{false});
+	regs::modify<LVDS_CTL>(gpu->mmio(), LVDS_CTL::PortEnable{false});
+	for (auto port : regs::all<regs::DigitalPort, G>)
+		regs::modify<DP_CTL>(gpu->mmio(), port, DP_CTL::PortEnable{false});
 	lil_sleep(1);
 	for (auto transcoder : regs::all<regs::PchTranscoder, G>) {
 		disable_pch_transcoder(gpu, transcoder);
@@ -829,21 +803,21 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 		lil_sleep(20);
 	set_default_watermarks(mmio, cpu_pipe);
 
-	volatile uint32_t *pp_control = (uint32_t *)(gpu->mmio_start + PP_CONTROL);
-	volatile uint32_t *pp_status = (uint32_t *)(gpu->mmio_start + PP_STATUS);
-
 	// Configure the port, which is enabled once the transcoder is.
 	if (lvds) {
-		*pp_control |= 0xABCD0000; // unlock the panel power sequencer registers
+		regs::modify<PP_CONTROL>(mmio, PP_CONTROL::WriteProtectKey{PP_CONTROL::unlock_key});
 
 		// LVDS port on the pipe's transcoder with active-low syncs
 		// TODO: take sync polarity, 18/24 bit and channel count from the mode/VBT
-		volatile uint32_t *lvds_ctl = (uint32_t *)(gpu->mmio_start + LVDS_CTL);
-		*lvds_ctl = (*lvds_ctl & ~(3u << 29)) | (pipe << 29) | (1 << 21) | (1 << 20);
+		regs::modify<LVDS_CTL>(
+		    mmio,
+		    LVDS_CTL::TranscoderSelect{static_cast<LVDS_CTL::Transcoder>(pipe)},
+		    LVDS_CTL::VsyncPolarity{true},
+		    LVDS_CTL::HsyncPolarity{true}
+		);
 	} else if (crtc->connector->type == HDMI) {
 		// DVI, as the HDMI mode only makes sense with infoframes or audio.
 		// TODO: HDMI mode with an AVI infoframe for sinks that support it.
-		using regs::pch::HDMI_CTL;
 		regs::write<HDMI_CTL>(
 		    gpu->mmio(),
 		    ivb::digital_port(crtc->connector),
@@ -1211,14 +1185,13 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 
 	if (lvds) {
 		// 11: Enable panel power through panel power sequencing
-		set_mask(pp_control, 1, PP_ON);
+		regs::modify<PP_CONTROL>(mmio, PP_CONTROL::PowerStateTarget{true});
 		// 12: Wait for panel power sequencing to reach enabled steady state
-		wait_mask(pp_status, 1, PP_STATUS_ON);
+		if (!regs::wait(mmio, PP_STATUS::PanelPowerOn{true}, panel_power_timeout_us))
+			lil_log(ERROR, "ivb: the panel did not power up\n");
 		// 15: Enable panel backlight
-		// set_mask(backlight_pwm_data, 1, 0xffff);
-		volatile uint32_t *cpu_backlight_ctl = (uint32_t *)(gpu->mmio_start + BLC_PWM_CPU_CTL);
-		*cpu_backlight_ctl = 0xffff;
-		set_mask(pp_control, 1, (1 << 2));
+		regs::write<BLC_PWM_CPU_CTL>(mmio, BLC_PWM_CPU_CTL::DutyCycle{0xFFFF});
+		regs::modify<PP_CONTROL>(mmio, PP_CONTROL::BacklightEnable{true});
 	}
 
 	report_underruns(gpu, pipe);

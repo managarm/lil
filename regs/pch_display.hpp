@@ -481,6 +481,91 @@ struct RAWCLK_FREQ : Register<RAWCLK_FREQ> {
 
 static_assert(check<RAWCLK_FREQ>());
 
+#pragma mark - Panel power sequencing
+
+// Panel power status
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 2.4.1 PP_STATUS, p. 47
+// IVB: IHD-OS-V3 Pt4-05 12, 2.4.1 PP_STATUS, p. 38
+struct PP_STATUS : Register<PP_STATUS> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = at(0xC7200);
+	static constexpr Access access = Access::RO;
+
+	struct PanelPowerOn : Field<bool, bit(31)> {};
+
+	using fields = FieldList<PanelPowerOn>;
+};
+
+// Panel power control
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 2.4.2 PP_CONTROL, p. 49
+// IVB: IHD-OS-V3 Pt4-05 12, 2.4.2 PP_CONTROL, p. 39
+struct PP_CONTROL : Register<PP_CONTROL> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = at(0xC7204);
+
+	// The panel power sequencing registers are write protected unless this holds unlock_key.
+	struct WriteProtectKey : Field<uint16_t, bits(31, 16)> {};
+	struct BacklightEnable : Field<bool, bit(2)> {};
+	// Powers the panel up through the panel power sequence, or down.
+	struct PowerStateTarget : Field<bool, bit(0)> {};
+
+	using fields = FieldList<WriteProtectKey, BacklightEnable, PowerStateTarget>;
+
+	static constexpr uint16_t unlock_key = 0xABCD;
+};
+
+static_assert(check<PP_STATUS, PP_CONTROL>());
+
+#pragma mark - Analog port
+
+// CRT DAC control
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 3.5.1 DAC_CTL, p. 74
+// IVB: IHD-OS-V3 Pt4-05 12, 3.5.1 DAC_CTL, p. 65
+struct DAC_CTL : Register<DAC_CTL> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = at(0xE1100);
+
+	struct PortEnable : Field<bool, bit(31)> {};
+
+	using fields = FieldList<PortEnable>;
+};
+
+static_assert(check<DAC_CTL>());
+
+#pragma mark - LVDS port
+
+// LVDS port control
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 3.7.1 LVDS, p. 81
+// IVB: IHD-OS-V3 Pt4-05 12, 3.7.1 LVDS_CTL, p. 72
+struct LVDS_CTL : Register<LVDS_CTL> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = at(0xE1180);
+
+	enum class Transcoder : uint8_t {
+		A = 0b00,
+		B = 0b01,
+		C = 0b10,
+	};
+
+	struct PortEnable : Field<bool, bit(31)> {};
+	// The PCH transcoder the port takes its data from.
+	struct TranscoderSelect : Field<Transcoder, bits(30, 29)> {};
+	// Inverts the sync signals sent to the panel, making them active low.
+	struct VsyncPolarity : Field<bool, bit(21)> {};
+	struct HsyncPolarity : Field<bool, bit(20)> {};
+	// Whether an LVDS panel was detected at boot.
+	struct PortDetected : RoField<bool, bit(1)> {};
+
+	using fields =
+	    FieldList<PortEnable, TranscoderSelect, VsyncPolarity, HsyncPolarity, PortDetected>;
+};
+
+static_assert(check<LVDS_CTL>());
+
 #pragma mark - HDMI ports
 
 // HDMI port control

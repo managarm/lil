@@ -105,6 +105,23 @@ struct VGA_CONTROL : Register<VGA_CONTROL> {
 
 static_assert(check<VGA_CONTROL>());
 
+#pragma mark - Backlight
+
+// CPU backlight PWM duty cycle
+//
+// SNB: IHD-OS-V3 Pt2-05 11, 2.9.2 BLC_PWM_CTL, p. 57
+// IVB: IHD-OS-V3 Pt3-05 12, 3.9.2 BLC_PWM_DATA, p. 37
+struct BLC_PWM_CPU_CTL : Register<BLC_PWM_CPU_CTL> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = at(0x48254);
+
+	struct DutyCycle : Field<uint16_t, bits(15, 0)> {};
+
+	using fields = FieldList<DutyCycle>;
+};
+
+static_assert(check<BLC_PWM_CPU_CTL>());
+
 #pragma mark - Watermarks
 
 // Pipe main watermarks
