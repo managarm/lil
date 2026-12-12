@@ -11,6 +11,23 @@
 
 namespace regs::pch {
 
+#pragma mark - Interrupts
+
+// South error interrupts, set while an error occurs and cleared by writing 1.
+//
+// IVB: IHD-OS-V3 Pt4-05 12, 2.1.7 SERR_INT, p. 13
+struct SERR_INT : Register<SERR_INT> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = at(0xC4040);
+	static constexpr Access access = Access::W1C;
+
+	struct TranscoderFifoUnderrun : FieldArray<PchTranscoder, bool, bit(0).stride(3)> {};
+
+	using fields = FieldList<TranscoderFifoUnderrun>;
+};
+
+static_assert(check<SERR_INT>());
+
 #pragma mark - Clocks
 
 // Rawclk frequency

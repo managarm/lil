@@ -138,6 +138,15 @@ struct IndexValues<Pipe> {
 	static constexpr IndexValue values[] = {{"A"}, {"B"}, {"C", ~SNB}};
 };
 
+// The transcoders of the PCH on SNB and IVB. CPT has three, also when paired with SNB, which only
+// has pipes A and B.
+enum class PchTranscoder : uint8_t { A, B, C };
+
+template <>
+struct IndexValues<PchTranscoder> {
+	static constexpr IndexValue values[] = {{"A"}, {"B"}, {"C"}};
+};
+
 // The digital ports of the PCH on SNB and IVB. Each of them is used either for HDMI/DVI or for
 // DisplayPort, as both share the port's pins.
 enum class DigitalPort : uint8_t { B, C, D };

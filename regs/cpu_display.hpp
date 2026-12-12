@@ -12,6 +12,81 @@
 
 namespace regs::cpu {
 
+#pragma mark - Interrupts
+
+// Display engine interrupt status
+//
+// The live state of the display engine's interrupt events. DEIMR, DEIIR and DEIER share its bit
+// layout: an event latches into DEIIR while it is unmasked in DEIMR, and raises the CPU interrupt
+// while it is also enabled in DEIER and the master interrupt control is set.
+//
+// SNB: IHD-OS-V3 Pt2-05 11, 2.5.1 Display Engine Interrupt Registers Bit Definition, p. 24;
+//      2.5.2 DEISR, p. 26
+// IVB: IHD-OS-V3 Pt3-05 12, 3.3.1 Display Engine Interrupt Bit Definition, p. 17; 3.3.4 ISR,
+//      p. 20
+struct DEISR : Register<DEISR> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = at(0x44000);
+	static constexpr Access access = Access::RO;
+
+	// High for the duration of the pipe's vertical blank and vertical sync.
+	struct PipeVblank : FieldArray<Pipe, bool, bit(7).stride(8).on(SNB), bit(0).stride(5).on(IVB)> {
+	};
+	struct PipeVsync : FieldArray<Pipe, bool, bit(3).stride(8).on(SNB), bit(1).stride(5).on(IVB)> {
+	};
+	// High for the duration of a FIFO underrun of the pipe. IVB reports these in ERR_INT.
+	struct PipeFifoUnderrun : FieldArray<Pipe, bool, bit(0).stride(8).on(SNB)> {};
+
+	using fields = FieldList<PipeVblank, PipeVsync, PipeFifoUnderrun>;
+};
+
+// Display engine interrupt mask; a set bit keeps the event out of DEIIR.
+//
+// SNB: IHD-OS-V3 Pt2-05 11, 2.5.3 DEIMR, p. 27
+// IVB: IHD-OS-V3 Pt3-05 12, 3.4 IMR, p. 21
+struct DEIMR : Like<DEIMR, DEISR> {
+	static constexpr auto addresses = at(0x44004);
+	static constexpr Access access = Access::RW;
+};
+
+// Display engine interrupt identity: the unmasked events since they were last cleared.
+//
+// SNB: IHD-OS-V3 Pt2-05 11, 2.5.4 DEIIR, p. 28
+// IVB: IHD-OS-V3 Pt3-05 12, 3.4.1 IIR, p. 22
+struct DEIIR : Like<DEIIR, DEISR> {
+	static constexpr auto addresses = at(0x44008);
+	static constexpr Access access = Access::W1C;
+};
+
+// Display engine interrupt enable
+//
+// SNB: IHD-OS-V3 Pt2-05 11, 2.5.5 DEIER, p. 29
+// IVB: IHD-OS-V3 Pt3-05 12, 3.4.2 IER, p. 23
+struct DEIER : Like<DEIER, DEISR> {
+	static constexpr auto addresses = at(0x4400C);
+	static constexpr Access access = Access::RW;
+
+	// No display interrupt reaches the CPU without it. Only DEIER has this bit.
+	struct MasterInterruptControl : Field<bool, bit(31)> {};
+
+	using fields = FieldList<DEISR::fields, MasterInterruptControl>;
+};
+
+// Error interrupts, set while an error occurs and cleared by writing 1.
+//
+// IVB: IHD-OS-V3 Pt3-05 12, 3.4.4 ERR_INT, p. 24
+struct ERR_INT : Register<ERR_INT> {
+	static constexpr Gens gens = IVB;
+	static constexpr auto addresses = at(0x44040);
+	static constexpr Access access = Access::W1C;
+
+	struct PipeFifoUnderrun : FieldArray<Pipe, bool, bit(0).stride(3)> {};
+
+	using fields = FieldList<PipeFifoUnderrun>;
+};
+
+static_assert(check<DEISR, DEIMR, DEIIR, DEIER, ERR_INT>());
+
 #pragma mark - Primary planes
 
 // Primary plane linear offset

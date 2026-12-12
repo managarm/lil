@@ -3,6 +3,7 @@
 #include <optional>
 #include <stdbool.h>
 
+#include "regs/cpu_display.hpp"
 #include "regs/pch_display.hpp"
 #include "src/gpu.hpp"
 #include "src/ivy_bridge/digital-port.hpp"
@@ -93,10 +94,6 @@
 #define WM0_PIPE_C 0x45200
 #define WM_LP_BASE 0x45108
 #define WM_LP_ENABLE (1u << 31)
-#define DE_IMR 0x44004
-#define DE_IIR 0x44008
-#define ERR_INT 0x44040
-#define SERR_INT 0xC4040
 #define PCH_FP0_BASE 0xC6040
 #define PCH_FP1_BASE 0xC6044
 #define pch_fp_off 0x8
@@ -666,37 +663,44 @@ bool update_lp_watermarks(GpuImpl<G> *gpu) {
 	return disabled;
 }
 
-// The FIFO underrun status bits of a CPU pipe and of a PCH transcoder. SNB reports pipe underruns
-// in DEIIR, which only latches them while they are unmasked in DEIMR; IVB reports them in ERR_INT.
-//
-// SNB: IHD-OS-V3 Pt2-05 11, 2.5.1 Display Engine Interrupt Registers Bit Definition, pp. 24-25
-// IVB: IHD-OS-V3 Pt3-05 12, 3.4.4 ERR_INT, p. 24; IHD-OS-V3 Pt4-05 12, 2.1.7 SERR_INT, p. 13
+// SNB reports pipe FIFO underruns in DEIIR, which only latches them while they are unmasked in
+// DEIMR; IVB reports them in ERR_INT.
 template <Generation G>
-uint32_t pipe_underrun_reg() {
-	return G == Generation::SandyBridge ? DE_IIR : ERR_INT;
+void clear_pipe_underrun(regs::Mmio<G> mmio, regs::Pipe pipe) {
+	if constexpr (G == Generation::SandyBridge)
+		regs::write<regs::cpu::DEIIR>(mmio, regs::cpu::DEISR::PipeFifoUnderrun{pipe, true});
+	else
+		regs::write<regs::cpu::ERR_INT>(mmio, regs::cpu::ERR_INT::PipeFifoUnderrun{pipe, true});
 }
 
 template <Generation G>
-uint32_t pipe_underrun_bit(uint32_t pipe) {
-	return G == Generation::SandyBridge ? 1u << (8 * pipe) : 1u << (3 * pipe);
+bool pipe_underrun(regs::Mmio<G> mmio, regs::Pipe pipe) {
+	if constexpr (G == Generation::SandyBridge)
+		return regs::get<regs::cpu::DEISR::PipeFifoUnderrun>(
+		    regs::read<regs::cpu::DEIIR>(mmio), pipe
+		);
+	else
+		return regs::get<regs::cpu::ERR_INT::PipeFifoUnderrun>(
+		    regs::read<regs::cpu::ERR_INT>(mmio), pipe
+		);
 }
-
-uint32_t transcoder_underrun_bit(uint32_t transcoder) { return 1u << (3 * transcoder); }
 
 // Logs FIFO underruns of the pipe or its PCH transcoder in the frames after a modeset, which leave
 // the display partly or entirely black.
 template <Generation G>
 void report_underruns(GpuImpl<G> *gpu, uint32_t pipe) {
-	volatile uint32_t *pipe_status = reg(gpu, pipe_underrun_reg<G>());
-	volatile uint32_t *pch_status = reg(gpu, SERR_INT);
+	using regs::pch::SERR_INT;
+	auto mmio = gpu->mmio();
+	auto cpu_pipe = static_cast<regs::Pipe>(pipe);
+	auto transcoder = static_cast<regs::PchTranscoder>(pipe);
 	// Underruns while the pipe comes up are expected, so only the following frames count.
-	*pipe_status = pipe_underrun_bit<G>(pipe);
-	*pch_status = transcoder_underrun_bit(pipe);
+	clear_pipe_underrun(mmio, cpu_pipe);
+	regs::write<SERR_INT>(mmio, SERR_INT::TranscoderFifoUnderrun{transcoder, true});
 	lil_sleep(50);
 
-	if (*pipe_status & pipe_underrun_bit<G>(pipe))
+	if (pipe_underrun(mmio, cpu_pipe))
 		lil_log(WARNING, "ivb: FIFO underrun on pipe %c\n", 'A' + pipe);
-	if (*pch_status & transcoder_underrun_bit(pipe))
+	if (regs::get<SERR_INT::TranscoderFifoUnderrun>(regs::read<SERR_INT>(mmio), transcoder))
 		lil_log(WARNING, "ivb: FIFO underrun on PCH transcoder %c\n", 'A' + pipe);
 }
 
@@ -753,8 +757,10 @@ void init_display(GpuImpl<G> *gpu) {
 	// SNB only latches pipe FIFO underruns in DEIIR while they are unmasked. They stay disabled in
 	// DEIER, so they don't raise interrupts.
 	if constexpr (G == Generation::SandyBridge) {
-		for (uint32_t pipe = 0; pipe < num_pipes; pipe++)
-			set_mask(reg(gpu, DE_IMR), 0, pipe_underrun_bit<G>(pipe));
+		for (auto pipe : regs::all<regs::Pipe, G>)
+			regs::modify<regs::cpu::DEIMR>(
+			    gpu->mmio(), regs::cpu::DEISR::PipeFifoUnderrun{pipe, false}
+			);
 	}
 
 	// 11, 12 of the disable sequence and 2 of the enable sequence: the PCH reference clocks are
