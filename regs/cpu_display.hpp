@@ -87,7 +87,49 @@ struct ERR_INT : Register<ERR_INT> {
 
 static_assert(check<DEISR, DEIMR, DEIIR, DEIER, ERR_INT>());
 
+#pragma mark - VGA
+
+// VGA display plane control
+//
+// SNB: IHD-OS-V3 Pt2-05 11, 2.1 VGACNTRL, p. 11
+// IVB: IHD-OS-V3 Pt3-05 12, 3.1.1 VGA_CONTROL, p. 12
+struct VGA_CONTROL : Register<VGA_CONTROL> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = at(0x41000);
+
+	// Turns the VGA plane off. The screen should be turned off through SR01 first.
+	struct VgaDisplayDisable : Field<bool, bit(31)> {};
+
+	using fields = FieldList<VgaDisplayDisable>;
+};
+
+static_assert(check<VGA_CONTROL>());
+
 #pragma mark - Primary planes
+
+// Primary plane control
+//
+// The pixel format may only change while the plane is disabled. Enabling the plane takes effect
+// once PRI_SURF is written.
+//
+// SNB: IHD-OS-V3 Pt2-05 11, 4.8.1 DSPACNTR, p. 167
+// IVB: IHD-OS-V3 Pt3-05 12, 5.3.1 PRI_CTL, p. 115
+struct PRI_CTL : Register<PRI_CTL> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = per<Pipe>(0x70180).stride(0x1000);
+
+	enum class PixelFormat : uint8_t {
+		// 32 bits per pixel: X, R, G, B from the most significant byte; DRM's XRGB8888.
+		Bgrx8888 = 0b0110,
+	};
+
+	struct PlaneEnable : Field<bool, bit(31)> {};
+	struct SourcePixelFormat : Field<PixelFormat, bits(29, 26)> {};
+	// Requests data in bursts instead of whenever there is space in the display data buffer.
+	struct TrickleFeedDisable : Field<bool, bit(14)> {};
+
+	using fields = FieldList<PlaneEnable, SourcePixelFormat, TrickleFeedDisable>;
+};
 
 // Primary plane linear offset
 //
@@ -205,6 +247,6 @@ struct PRI_TILEOFF : Register<PRI_TILEOFF> {
 	using fields = FieldList<StartY, StartX>;
 };
 
-static_assert(check<PRI_LINOFF, PRI_STRIDE, PRI_SURF, PRI_TILEOFF>());
+static_assert(check<PRI_CTL, PRI_LINOFF, PRI_STRIDE, PRI_SURF, PRI_TILEOFF>());
 
 } // namespace regs::cpu

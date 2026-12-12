@@ -10,14 +10,12 @@
 #include "src/ivy_bridge/dp.hpp"
 #include "src/ivy_bridge/ivb.hpp"
 
+using namespace regs::cpu;
+using namespace regs::pch;
+
 #define BLC_PWM_CPU_CTL 0x48254
 #define CUR_CTL_BASE 0x70080
-#define PRI_CTL_BASE 0x70180
-#define PRI_LINOFF_BASE 0x70184
-#define PRI_STRIDE_BASE 0x70188
-#define PRI_SURF_BASE 0x7019C
 #define PIPE_CONF_BASE 0x70008
-#define VGA_CONTROL 0x41000
 #define PF_CTRL_BASE 0x68080
 #define PF_WIN_SZ_BASE 0x68074
 #define PF_WIN_POS_BASE 0x68070
@@ -60,7 +58,6 @@
 #define SRCSZ_BASE 0x6001C
 #define M_1_VALUE_BASE 0x60030
 #define PIPE_ENABLE (1u << 31)
-#define PLANE_ENABLE (1u << 31)
 #define FDI_RX_TU_SIZE_BASE 0xF0030
 #define FDI_RX_IMR_BASE 0xf0018
 #define FDI_RX_SYMBOL_LOCK (1 << 9)
@@ -466,24 +463,27 @@ void disable_panel(Gpu *gpu) {
 	wait_mask(reg(gpu, PP_STATUS), 0, PP_STATUS_ON);
 }
 
-void disable_vga(Gpu *gpu) {
+template <Generation G>
+void disable_vga(GpuImpl<G> *gpu) {
 	// Turn the screen off through SR01 first, then disable the VGA plane.
 	if (lil_outb && lil_inb) {
 		lil_outb(0x3C4, 1);
 		lil_outb(0x3C5, lil_inb(0x3C5) | (1 << 5));
 		lil_usleep(100);
 	}
-	volatile uint32_t *vga_control = reg(gpu, VGA_CONTROL);
-	set_mask(vga_control, 1, (1u << 31));
-	(void)*vga_control;
+	regs::modify<VGA_CONTROL>(gpu->mmio(), VGA_CONTROL::VgaDisplayDisable{true});
+	regs::posting_read<VGA_CONTROL>(gpu->mmio());
 }
 
 // 3 to 8: Disable the planes, the pipe and the panel fitter of a pipe.
-void disable_pipe(Gpu *gpu, uint32_t pipe) {
-	volatile uint32_t *pri_surf = reg(gpu, PRI_SURF_BASE + pipe * 0x1000);
-	set_mask(reg(gpu, PRI_CTL_BASE + pipe * 0x1000), 0, PLANE_ENABLE);
+template <Generation G>
+void disable_pipe(GpuImpl<G> *gpu, uint32_t pipe) {
+	auto mmio = gpu->mmio();
+	auto cpu_pipe = static_cast<regs::Pipe>(pipe);
+	regs::modify<PRI_CTL>(mmio, cpu_pipe, PRI_CTL::PlaneEnable{false});
 	set_mask(reg(gpu, CUR_CTL_BASE + pipe * 0x1000), 0, (1u << 31));
-	*pri_surf = *pri_surf;
+	// Writing PRI_SURF arms the plane registers.
+	regs::write<PRI_SURF>(mmio, cpu_pipe, regs::read<PRI_SURF>(mmio, cpu_pipe));
 
 	volatile uint32_t *pipe_config = reg(gpu, PIPE_CONF_BASE + pipe * 0x1000);
 	set_mask(pipe_config, 0, PIPE_ENABLE);
@@ -668,28 +668,23 @@ bool update_lp_watermarks(GpuImpl<G> *gpu) {
 template <Generation G>
 void clear_pipe_underrun(regs::Mmio<G> mmio, regs::Pipe pipe) {
 	if constexpr (G == Generation::SandyBridge)
-		regs::write<regs::cpu::DEIIR>(mmio, regs::cpu::DEISR::PipeFifoUnderrun{pipe, true});
+		regs::write<DEIIR>(mmio, DEISR::PipeFifoUnderrun{pipe, true});
 	else
-		regs::write<regs::cpu::ERR_INT>(mmio, regs::cpu::ERR_INT::PipeFifoUnderrun{pipe, true});
+		regs::write<ERR_INT>(mmio, ERR_INT::PipeFifoUnderrun{pipe, true});
 }
 
 template <Generation G>
 bool pipe_underrun(regs::Mmio<G> mmio, regs::Pipe pipe) {
 	if constexpr (G == Generation::SandyBridge)
-		return regs::get<regs::cpu::DEISR::PipeFifoUnderrun>(
-		    regs::read<regs::cpu::DEIIR>(mmio), pipe
-		);
+		return regs::get<DEISR::PipeFifoUnderrun>(regs::read<DEIIR>(mmio), pipe);
 	else
-		return regs::get<regs::cpu::ERR_INT::PipeFifoUnderrun>(
-		    regs::read<regs::cpu::ERR_INT>(mmio), pipe
-		);
+		return regs::get<ERR_INT::PipeFifoUnderrun>(regs::read<ERR_INT>(mmio), pipe);
 }
 
 // Logs FIFO underruns of the pipe or its PCH transcoder in the frames after a modeset, which leave
 // the display partly or entirely black.
 template <Generation G>
 void report_underruns(GpuImpl<G> *gpu, uint32_t pipe) {
-	using regs::pch::SERR_INT;
 	auto mmio = gpu->mmio();
 	auto cpu_pipe = static_cast<regs::Pipe>(pipe);
 	auto transcoder = static_cast<regs::PchTranscoder>(pipe);
@@ -758,9 +753,7 @@ void init_display(GpuImpl<G> *gpu) {
 	// DEIER, so they don't raise interrupts.
 	if constexpr (G == Generation::SandyBridge) {
 		for (auto pipe : regs::all<regs::Pipe, G>)
-			regs::modify<regs::cpu::DEIMR>(
-			    gpu->mmio(), regs::cpu::DEISR::PipeFifoUnderrun{pipe, false}
-			);
+			regs::modify<DEIMR>(gpu->mmio(), DEISR::PipeFifoUnderrun{pipe, false});
 	}
 
 	// 11, 12 of the disable sequence and 2 of the enable sequence: the PCH reference clocks are
@@ -864,6 +857,8 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	}
 	uint32_t pipe = binding->pipe;
 	uint32_t dpll = binding->dpll;
+	auto mmio = gpu->mmio();
+	auto cpu_pipe = static_cast<regs::Pipe>(pipe);
 
 	// The low power watermarks must be off before a second pipe is enabled, which takes a vblank
 	// of the pipe that is already running.
@@ -973,20 +968,21 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	set_mask(pipe_config, 1, PIPE_ENABLE);
 	(void)*pipe_config;
 	// 8: Configure and enable CPU planes TODO do this based on planes
-	volatile uint32_t *pri_surf =
-	    (uint32_t *)(gpu->mmio_start + PRI_SURF_BASE + 0x1000 * crtc->pipe_id);
-	volatile uint32_t *pri_stride =
-	    (uint32_t *)(gpu->mmio_start + PRI_STRIDE_BASE + 0x1000 * crtc->pipe_id);
-	volatile uint32_t *pri_linoff =
-	    (uint32_t *)(gpu->mmio_start + PRI_LINOFF_BASE + 0x1000 * crtc->pipe_id);
-	volatile uint32_t *primary_plane_control =
-	    (uint32_t *)(gpu->mmio_start + PRI_CTL_BASE + crtc->pipe_id * 0x1000);
 
-	// XRGB8888, trickle feed disabled
-	*primary_plane_control = PLANE_ENABLE | (0b0110 << 26) | (1 << 14);
-	*pri_stride = (mode.hactive * 4 + 63) & ~63u;
-	*pri_linoff = crtc->planes[0].surface_address & 0xfff;
-	*pri_surf = crtc->planes[0].surface_address & ~0xfff;
+	GpuAddr surface = crtc->planes[0].surface_address;
+	regs::write<PRI_CTL>(
+	    mmio,
+	    cpu_pipe,
+	    PRI_CTL::PlaneEnable{true},
+	    PRI_CTL::SourcePixelFormat{PRI_CTL::PixelFormat::Bgrx8888},
+	    PRI_CTL::TrickleFeedDisable{true}
+	);
+	regs::write<PRI_STRIDE>(
+	    mmio, cpu_pipe, PRI_STRIDE::Stride{static_cast<uint16_t>((mode.hactive * 4 + 63) & ~63)}
+	);
+	regs::write<PRI_LINOFF>(mmio, cpu_pipe, PRI_LINOFF::Offset{surface & 0xFFF});
+	// Written last, as it arms the registers above.
+	regs::write<PRI_SURF>(mmio, cpu_pipe, PRI_SURF::BaseAddress{surface & ~0xFFFu});
 
 	volatile uint32_t *fdi_rx_tu_size =
 	    (uint32_t *)(gpu->mmio_start + FDI_RX_TU_SIZE_BASE + 0x1000 * crtc->pipe_id);
