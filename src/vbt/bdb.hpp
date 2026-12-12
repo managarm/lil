@@ -1,0 +1,71 @@
+#pragma once
+
+#include <optional>
+#include <stddef.h>
+#include <stdint.h>
+
+#include <lil/imports.h>
+#include <lil/vbt-types.h>
+
+#include "src/vbt/layout.hpp"
+
+namespace vbt {
+
+// The BIOS data block (BDB) of a VBT: a header with the BDB version, followed by blocks of a 1-byte
+// ID and a 2-byte size each. Blocks are found by walking the BDB on every lookup.
+class Bdb {
+public:
+	// A block as found in the BDB, without a layout.
+	struct RawBlock {
+		// The block's data, after its header.
+		const uint8_t *data;
+		size_t size;
+	};
+
+	// The BDB of a VBT; std::nullopt if it is invalid or older than min_version.
+	static std::optional<Bdb> parse(const struct vbt_header *vbt);
+
+	Version version() const { return version_; }
+
+	// Block B, if the BDB has it and B exists on the BDB's version.
+	template <typename B>
+	std::optional<BlockView<B>> block() const {
+		if (!BlockView<B>::versions.has(version_))
+			return std::nullopt;
+		auto raw = find(B::id);
+		if (!raw)
+			return std::nullopt;
+
+		size_t required = required_size<B>(version_);
+		if (raw->size < required) {
+			lil_log(
+			    WARNING,
+			    "VBT: block %u has %zu bytes, %zu expected on BDB version %u; reading the rest as "
+			    "0\n",
+			    static_cast<unsigned>(B::id),
+			    raw->size,
+			    required,
+			    static_cast<unsigned>(version_)
+			);
+		}
+
+		return BlockView<B>{raw->data, raw->size, version_};
+	}
+
+	// The first block with the given ID.
+	std::optional<RawBlock> find(BlockId id) const;
+
+private:
+	Bdb(const uint8_t *blocks, size_t size, Version version)
+	: blocks_{blocks},
+	  size_{size},
+	  version_{version} {}
+
+	// The first block header, after the BDB header.
+	const uint8_t *blocks_;
+	// Bytes from the first block header to the end of the BDB.
+	size_t size_;
+	Version version_;
+};
+
+} // namespace vbt
