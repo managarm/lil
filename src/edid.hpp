@@ -4,6 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "src/units.hpp"
+
 typedef struct EdidTiming {
 	uint8_t resolution;
 	uint8_t frequency;
@@ -61,15 +63,15 @@ constexpr uint8_t cta_extension_tag = 0x02;
 
 void timing_to_mode(DisplayData *edid, DetailTiming timing, LilModeInfo *mode);
 
-// Fills out with up to max modes whose pixel clock is within [min_clock, max_clock] kHz, in order
+// Fills out with up to max modes whose pixel clock is within [min_clock, max_clock], in order
 // of preference: the detailed timings of the base block, then those of the CTA-861 extension block
 // cta (if not nullptr), then the modes of its short video descriptors and of the standard and
 // established timings that lil knows the timings of. Returns the number of modes.
 size_t collect_modes(
     DisplayData *edid,
     const uint8_t *cta,
-    uint32_t min_clock,
-    uint32_t max_clock,
+    Hertz<Prefix::Kilo> min_clock,
+    Hertz<Prefix::Kilo> max_clock,
     LilModeInfo *out,
     size_t max
 );

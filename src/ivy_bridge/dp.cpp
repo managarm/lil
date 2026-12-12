@@ -24,14 +24,11 @@ constexpr uint32_t aux_ctl_base = 0xE4110;
 constexpr uint32_t aux_timeout_400us = 0b00u << 26;
 constexpr uint32_t aux_precharge_10us = 5u << 16;
 
-// RAWCLK_FREQ holds the frequency in MHz in bits 9:0; CPT runs it at 125 MHz.
-//
-// SNB: IHD-OS-V3 Pt3-05 11, 2.3.5 RAWCLK_FREQ, p. 43
-constexpr uint32_t rawclk_freq = 0xC6204;
-constexpr uint32_t cpt_rawclk_mhz = 125;
+// The rawclk of CPT, for when RAWCLK_FREQ was left at 0.
+constexpr Hertz<Prefix::Kilo> cpt_rawclk = 125_MHz;
 
 // The ports carry 1, 2 or 4 lanes at 1.62 or 2.7 Gbps, i.e. symbol clocks of 162 and 270 MHz.
-constexpr uint32_t link_clocks[] = {162000, 270000};
+constexpr Hertz<Prefix::Kilo> link_clocks[] = {162_MHz, 270_MHz};
 constexpr uint32_t lane_counts[] = {1, 2, 4};
 
 // The modes reported per connector, as many as managarm looks at.
@@ -42,7 +39,7 @@ constexpr size_t max_modes = 4;
 constexpr uint32_t min_bpp = 18;
 
 // LINK_BW_SET and MAX_LINK_RATE count the link rate in 0.27 Gbps, i.e. the symbol clock in 27 MHz.
-constexpr uint32_t link_rate_unit = 27000;
+constexpr Hertz<Prefix::Kilo> link_rate_unit = 27_MHz;
 
 // DPCD fields that src/dpcd.hpp does not name.
 constexpr uint32_t dpcd_downspread_ctrl = 0x107;
@@ -279,12 +276,23 @@ LilEncoder *create_encoder(regs::DigitalPort port) {
 	return encoder;
 }
 
+namespace {
+
+template <Generation G>
+Hertz<Prefix::Kilo> rawclk(Gpu *gpu) {
+	regs::Mmio<G> mmio{gpu->mmio_start};
+	Hertz<Prefix::Kilo> freq =
+	    regs::get<regs::pch::RAWCLK_FREQ::Frequency>(regs::read<regs::pch::RAWCLK_FREQ>(mmio));
+	return freq != 0_kHz ? freq : cpt_rawclk;
+}
+
+} // namespace
+
 // The AUX logic runs at twice the 1 MHz bit clock, divided down from rawclk.
 dp_aux::Channel aux_channel(Gpu *gpu, const LilConnector *connector) {
-	uint32_t rawclk = *reinterpret_cast<volatile uint32_t *>(gpu->mmio_start + rawclk_freq) & 0x3FF;
-	if (!rawclk)
-		rawclk = cpt_rawclk_mhz;
-	uint32_t divider = (rawclk + 1) / 2;
+	auto clock = gpu->is(regs::SNB) ? rawclk<Generation::SandyBridge>(gpu)
+	                                : rawclk<Generation::IvyBridge>(gpu);
+	uint32_t divider = (clock + 1_MHz) / 2_MHz;
 
 	auto port = std::to_underlying(ivb::digital_port(connector));
 	return {
@@ -305,10 +313,10 @@ LilError read_dpcd_caps(Gpu *gpu, const LilConnector *connector, SinkCaps *caps)
 		return LIL_UNSUPPORTED;
 
 	// The fastest link rate and the most lanes that both the port and the sink support.
-	uint32_t sink_clock = uint32_t{dpcd[MAX_LINK_RATE]} * link_rate_unit;
+	Hertz<Prefix::Kilo> sink_clock = link_rate_unit * dpcd[MAX_LINK_RATE];
 	uint32_t sink_lanes = dpcd[MAX_LANE_COUNT] & MAX_LANE_COUNT_MASK;
-	uint32_t link_clock = 0;
-	for (uint32_t clock : link_clocks) {
+	Hertz<Prefix::Kilo> link_clock = 0_kHz;
+	for (auto clock : link_clocks) {
 		if (clock <= sink_clock)
 			link_clock = clock;
 	}
@@ -317,7 +325,7 @@ LilError read_dpcd_caps(Gpu *gpu, const LilConnector *connector, SinkCaps *caps)
 		if (count <= sink_lanes)
 			lanes = count;
 	}
-	if (!link_clock || !lanes)
+	if (link_clock == 0_kHz || !lanes)
 		return LIL_UNSUPPORTED;
 
 	*caps = {
@@ -338,7 +346,7 @@ LilError read_sink_caps(Gpu *gpu, const LilConnector *connector, SinkCaps *caps)
 	if (auto err = read_dpcd_caps(gpu, connector, caps); err != LIL_SUCCESS)
 		return err;
 
-	uint32_t link_clock = caps->link_clock;
+	Hertz<Prefix::Kilo> link_clock = caps->link_clock;
 	uint32_t lanes = caps->lanes;
 	cache.dp_max_link_rate = static_cast<uint8_t>(link_clock / link_rate_unit);
 	cache.dp_lane_count = static_cast<uint8_t>(lanes);
@@ -354,7 +362,7 @@ LilError sink_caps(Gpu *gpu, const LilConnector *connector, SinkCaps *caps) {
 
 	*caps = {
 	    .dpcd_rev = 0,
-	    .link_clock = uint32_t{cache.dp_max_link_rate} * link_rate_unit,
+	    .link_clock = link_rate_unit * cache.dp_max_link_rate,
 	    .lanes = cache.dp_lane_count,
 	    .enhanced_framing = cache.support_enhanced_frame_caps,
 	    .training_aux_rd_interval = 0,
@@ -365,8 +373,8 @@ LilError sink_caps(Gpu *gpu, const LilConnector *connector, SinkCaps *caps) {
 bool lower_link_limits(Gpu *gpu, const LilConnector *connector, const Link &failed) {
 	auto &cache = connector->encoder->dp;
 	if (failed.link_clock > link_clocks[0]) {
-		uint32_t lower = link_clocks[0];
-		for (uint32_t clock : link_clocks) {
+		Hertz<Prefix::Kilo> lower = link_clocks[0];
+		for (auto clock : link_clocks) {
 			if (clock < failed.link_clock)
 				lower = clock;
 		}
@@ -386,13 +394,14 @@ bool lower_link_limits(Gpu *gpu, const LilConnector *connector, const Link &fail
 	return false;
 }
 
-std::optional<Link> choose_link(const SinkCaps &caps, uint32_t pixel_clock, uint32_t bpp) {
-	for (uint32_t clock : link_clocks) {
+std::optional<Link>
+choose_link(const SinkCaps &caps, Hertz<Prefix::Kilo> pixel_clock, uint32_t bpp) {
+	for (auto clock : link_clocks) {
 		for (uint32_t lanes : lane_counts) {
 			if (clock > caps.link_clock || lanes > caps.lanes)
 				continue;
 			// Each lane carries 8 bits per symbol.
-			if (uint64_t{pixel_clock} * bpp <= uint64_t{clock} * lanes * 8)
+			if (pixel_clock.kHz<uint64_t>() * bpp <= clock.kHz<uint64_t>() * lanes * 8)
 				return Link{
 				    .link_clock = clock,
 				    .lanes = lanes,
@@ -514,13 +523,13 @@ LilConnectorInfo get_connector_info(Gpu *gpu, LilConnector *connector) {
 		cta = extension;
 
 	// Each lane carries 8 bits per symbol.
-	auto link_max = static_cast<uint32_t>(uint64_t{caps.link_clock} * caps.lanes * 8 / min_bpp);
-	uint32_t max_clock =
+	Hertz<Prefix::Kilo> link_max = caps.link_clock * (caps.lanes * 8) / min_bpp;
+	Hertz<Prefix::Kilo> max_clock =
 	    std::min({link_max, ivb::max_fdi_pixel_clock(min_bpp), ivb::max_pipe_pixel_clock});
 
-	size_t count = edid::collect_modes(&edid, cta, 0, max_clock, modes, max_modes);
+	size_t count = edid::collect_modes(&edid, cta, 0_kHz, max_clock, modes, max_modes);
 	if (!count)
-		lil_log(WARNING, "dp: the sink has no mode up to %u kHz\n", max_clock);
+		lil_log(WARNING, "dp: the sink has no mode up to %u kHz\n", max_clock.kHz());
 	return {.num_modes = static_cast<uint32_t>(count), .modes = modes};
 }
 

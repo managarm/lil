@@ -172,19 +172,29 @@ static int compute_m(PllParams params) { return 5 * (params.m1 + 2) + (params.m2
 
 static int compute_p(PllParams params) { return params.p1 * params.p2; }
 
-static int compute_vco(PllParams params, int refclock) {
-	int m = compute_m(params);
-	return (refclock * m + (params.n + 2) / 2) / (params.n + 2);
+// The VCO and dot clocks, rounded to the nearest kHz.
+static Hertz<Prefix::Kilo> compute_vco(PllParams params, Hertz<Prefix::Kilo> refclock) {
+	auto m = static_cast<uint32_t>(compute_m(params));
+	auto n = static_cast<uint32_t>(params.n + 2);
+	return Hertz<Prefix::Kilo>{(refclock.kHz() * m + n / 2) / n};
 }
 
-static int compute_dot(PllParams params, int refclock) {
-	int p = compute_p(params);
-	return (compute_vco(params, refclock) + p / 2) / p;
+static Hertz<Prefix::Kilo> compute_dot(PllParams params, Hertz<Prefix::Kilo> refclock) {
+	auto p = static_cast<uint32_t>(compute_p(params));
+	return Hertz<Prefix::Kilo>{(compute_vco(params, refclock).kHz() + p / 2) / p};
 }
 
-static int abs(int i) { return i < 0 ? -i : i; }
+// PllLilLimits counts clocks in kHz.
+static Hertz<Prefix::Kilo> limit_clock(int khz) {
+	lil_assert(khz >= 0);
+	return Hertz<Prefix::Kilo>{static_cast<uint32_t>(khz)};
+}
 
-static bool check_params(PllParams params, int refclock, PllLilLimits limits) {
+static bool clock_within(Hertz<Prefix::Kilo> clock, LilMinMax limits) {
+	return clock >= limit_clock(limits.min) && clock <= limit_clock(limits.max);
+}
+
+static bool check_params(PllParams params, Hertz<Prefix::Kilo> refclock, PllLilLimits limits) {
 	if (params.n < limits.n.min || params.n > limits.n.max)
 		return false;
 	if (params.m1 < limits.m1.min || params.m1 > limits.m1.max)
@@ -205,34 +215,26 @@ static bool check_params(PllParams params, int refclock, PllLilLimits limits) {
 	if (p < limits.p.min || p > limits.p.max)
 		return false;
 
-	int dot = compute_dot(params, refclock);
-	int vco = compute_vco(params, refclock);
-
-	if (dot < limits.dot.min || dot > limits.dot.max)
-		return false;
-	if (vco < limits.vco.min || vco > limits.vco.max)
-		return false;
-	return true;
+	return clock_within(compute_dot(params, refclock), limits.dot)
+	       && clock_within(compute_vco(params, refclock), limits.vco);
 }
 
 // PCH DPLL reference: the 120 MHz SSC output for LVDS and the 120 MHz non-spread output otherwise
 // (see program_dref()).
-static constexpr int PCH_DPLL_REFCLK = 120000;
+static constexpr Hertz<Prefix::Kilo> PCH_DPLL_REFCLK = 120_MHz;
 
 /*
  * Returns the closest set of divisors for the desired target clock with the given
  * refclk, or FALSE.  The returned values represent the clock equation:
  * reflck * (5 * (m1 + 2) + (m2 + 2)) / (n + 2) / p1 / p2.
  * n, m1 and m2 are register encodings; p1 and p2 are the actual dividers.
- *
- * Target and reference clocks are specified in kHz.
  */
 static bool find_params(const PllLilLimits *limits, const LilModeInfo *mode, PllParams *params) {
 	bool found = false;
+	Hertz<Prefix::Kilo> target{mode->clock};
 	/* approximately equals target * 0.00585 */
-	int target = mode->clock;
-	int best_err = (target >> 8) + (target >> 9) + 1;
-	int p2 = target <= limits->p2.dot_limit ? limits->p2.slow : limits->p2.fast;
+	Hertz<Prefix::Kilo> best_err = target / 256 + target / 512 + 1_kHz;
+	int p2 = target <= limit_clock(limits->p2.dot_limit) ? limits->p2.slow : limits->p2.fast;
 
 	for (int n = limits->n.min; n <= limits->n.max; ++n) {
 		for (int m1 = limits->m1.max; m1 >= limits->m1.min; --m1) {
@@ -243,7 +245,8 @@ static bool find_params(const PllLilLimits *limits, const LilModeInfo *mode, Pll
 					if (!check_params(clock, PCH_DPLL_REFCLK, *limits)) {
 						continue;
 					}
-					int error = abs(compute_dot(clock, PCH_DPLL_REFCLK) - target);
+					Hertz<Prefix::Kilo> error =
+					    abs_diff(compute_dot(clock, PCH_DPLL_REFCLK), target);
 					if (error < best_err) {
 						*params = clock;
 						best_err = error;
@@ -295,21 +298,19 @@ static uint32_t bpc_value(uint32_t bpc) {
 }
 
 // FDI runs at 2.7 GHz per lane, 270 MHz in symbols of 8 bits.
-static constexpr uint32_t fdi_link_clock = 270000;
+static constexpr Hertz<Prefix::Kilo> fdi_link_clock = 270_MHz;
 static constexpr uint32_t fdi_max_lanes = 4;
 
-// The FDI lanes needed for the pixel clock in kHz at bpp, with 5% headroom for spread spectrum.
-static uint32_t fdi_lanes(uint32_t pixel_clock, uint32_t bpp) {
-	uint64_t bps = uint64_t{pixel_clock} * bpp * 21 / 20;
-	uint64_t lane_bps = uint64_t{fdi_link_clock} * 8;
+// The FDI lanes needed for the pixel clock at bpp, with 5% headroom for spread spectrum.
+static uint32_t fdi_lanes(Hertz<Prefix::Kilo> pixel_clock, uint32_t bpp) {
+	uint64_t bps = pixel_clock.kHz<uint64_t>() * bpp * 21 / 20;
+	uint64_t lane_bps = fdi_link_clock.kHz<uint64_t>() * 8;
 	return static_cast<uint32_t>((bps + lane_bps - 1) / lane_bps);
 }
 
-uint32_t ivb::max_fdi_pixel_clock(uint32_t bpp) {
+Hertz<Prefix::Kilo> ivb::max_fdi_pixel_clock(uint32_t bpp) {
 	// The inverse of fdi_lanes() at fdi_max_lanes.
-	return static_cast<uint32_t>(
-	    uint64_t{fdi_link_clock} * 8 * fdi_max_lanes * 20 / (uint64_t{bpp} * 21)
-	);
+	return fdi_link_clock * (8 * fdi_max_lanes * 20) / (bpp * 21);
 }
 
 // The data and link M/N values of a link: data M/N is the share of the link's bandwidth that the
@@ -321,17 +322,19 @@ struct LinkMN {
 	uint32_t link_n;
 };
 
-// M/N for pixels of bpp at pixel_clock over lanes lanes with a symbol clock of link_clock, all
-// clocks in kHz. N is fixed, as the hardware needs no reduced fractions.
-static LinkMN
-compute_link_m_n(uint32_t pixel_clock, uint32_t bpp, uint32_t link_clock, uint32_t lanes) {
+// M/N for pixels of bpp at pixel_clock over lanes lanes with a symbol clock of link_clock. N is
+// fixed, as the hardware needs no reduced fractions.
+static LinkMN compute_link_m_n(
+    Hertz<Prefix::Kilo> pixel_clock, uint32_t bpp, Hertz<Prefix::Kilo> link_clock, uint32_t lanes
+) {
 	constexpr uint32_t data_n = 0x800000;
 	constexpr uint32_t link_n = 0x100000;
-	uint64_t link_bits = uint64_t{link_clock} * lanes * 8;
+	uint64_t pixel_khz = pixel_clock.kHz<uint64_t>();
+	uint64_t link_bits = link_clock.kHz<uint64_t>() * lanes * 8;
 	return {
-	    .data_m = static_cast<uint32_t>(uint64_t{pixel_clock} * bpp * data_n / link_bits),
+	    .data_m = static_cast<uint32_t>(pixel_khz * bpp * data_n / link_bits),
 	    .data_n = data_n,
-	    .link_m = static_cast<uint32_t>(uint64_t{pixel_clock} * link_n / link_clock),
+	    .link_m = static_cast<uint32_t>(pixel_khz * link_n / link_clock.kHz()),
 	    .link_n = link_n,
 	};
 }
@@ -390,9 +393,10 @@ compute_dp_config(Gpu *gpu, const LilConnector *con, const LilModeInfo &mode, Mo
 		return err;
 
 	// 8 bpc, or 6 bpc with dithering where the link is too slow for 8.
+	Hertz<Prefix::Kilo> clock{mode.clock};
 	std::optional<ivb::dp::Link> link;
 	for (uint32_t bpc : {8u, 6u}) {
-		link = ivb::dp::choose_link(caps, mode.clock, 3 * bpc);
+		link = ivb::dp::choose_link(caps, clock, 3 * bpc);
 		if (link) {
 			config->bpc = bpc;
 			break;
@@ -402,17 +406,18 @@ compute_dp_config(Gpu *gpu, const LilConnector *con, const LilModeInfo &mode, Mo
 		return LIL_NO_RESOURCES;
 	uint32_t bpp = 3 * config->bpc;
 
-	PllParams params = link->link_clock == 162000 ? dp_dpll_162 : dp_dpll_270;
+	PllParams params = link->link_clock == 162_MHz ? dp_dpll_162 : dp_dpll_270;
 	config->fp = pch_fp_value(params);
 	config->dpll = pch_dpll_value(params, DISPLAYPORT);
 	config->dp_link = *link;
-	config->transcoder_m_n = compute_link_m_n(mode.clock, bpp, link->link_clock, link->lanes);
+	config->transcoder_m_n = compute_link_m_n(clock, bpp, link->link_clock, link->lanes);
 	return LIL_SUCCESS;
 }
 
 static LilError
 compute_config(Gpu *gpu, const LilConnector *con, const LilModeInfo &mode, ModeConfig *out) {
-	if (mode.clock > ivb::max_pipe_pixel_clock)
+	Hertz<Prefix::Kilo> clock{mode.clock};
+	if (clock > ivb::max_pipe_pixel_clock)
 		return LIL_NO_RESOURCES;
 
 	ModeConfig config = {};
@@ -435,10 +440,10 @@ compute_config(Gpu *gpu, const LilConnector *con, const LilModeInfo &mode, ModeC
 
 	// Every port is on the PCH, so the pixels cross FDI.
 	config.bpp = 3 * config.bpc;
-	config.fdi_lanes = fdi_lanes(mode.clock, config.bpp);
+	config.fdi_lanes = fdi_lanes(clock, config.bpp);
 	if (config.fdi_lanes > fdi_max_lanes)
 		return LIL_NO_RESOURCES;
-	config.fdi_m_n = compute_link_m_n(mode.clock, config.bpp, fdi_link_clock, config.fdi_lanes);
+	config.fdi_m_n = compute_link_m_n(clock, config.bpp, fdi_link_clock, config.fdi_lanes);
 
 	*out = config;
 	return LIL_SUCCESS;

@@ -102,7 +102,7 @@ struct KnownMode {
 
 constexpr KnownMode known_mode(
     uint8_t vic,
-    uint32_t clock,
+    Hertz<Prefix::Kilo> clock,
     int hactive,
     int hsync_start,
     int hsync_end,
@@ -117,7 +117,7 @@ constexpr KnownMode known_mode(
 	return {
 	    .vic = vic,
 	    .mode = {
-	        .clock = clock,
+	        .clock = clock.kHz(),
 	        .vactive = vactive,
 	        .vsyncStart = vsync_start,
 	        .vsyncEnd = vsync_end,
@@ -140,17 +140,17 @@ constexpr KnownMode known_mode(
 // among them have the same timings. 1600x900 and 1920x1200 use reduced blanking, which digital
 // sinks support.
 constexpr KnownMode known_modes[] = {
-    known_mode(1, 25175, 640, 656, 752, 800, negative, 480, 490, 492, 525, negative),
-    known_mode(0, 40000, 800, 840, 968, 1056, positive, 600, 601, 605, 628, positive),
-    known_mode(0, 65000, 1024, 1048, 1184, 1344, negative, 768, 771, 777, 806, negative),
-    known_mode(4, 74250, 1280, 1390, 1430, 1650, positive, 720, 725, 730, 750, positive),
-    known_mode(0, 83500, 1280, 1352, 1480, 1680, negative, 800, 803, 809, 831, positive),
-    known_mode(0, 108000, 1280, 1328, 1440, 1688, positive, 1024, 1025, 1028, 1066, positive),
-    known_mode(0, 106500, 1440, 1520, 1672, 1904, negative, 900, 903, 909, 934, positive),
-    known_mode(0, 108000, 1600, 1624, 1704, 1800, positive, 900, 901, 904, 1000, positive),
-    known_mode(0, 146250, 1680, 1784, 1960, 2240, negative, 1050, 1053, 1059, 1089, positive),
-    known_mode(16, 148500, 1920, 2008, 2052, 2200, positive, 1080, 1084, 1089, 1125, positive),
-    known_mode(0, 154000, 1920, 1968, 2000, 2080, positive, 1200, 1203, 1209, 1235, negative),
+    known_mode(1, 25'175_kHz, 640, 656, 752, 800, negative, 480, 490, 492, 525, negative),
+    known_mode(0, 40'000_kHz, 800, 840, 968, 1056, positive, 600, 601, 605, 628, positive),
+    known_mode(0, 65'000_kHz, 1024, 1048, 1184, 1344, negative, 768, 771, 777, 806, negative),
+    known_mode(4, 74'250_kHz, 1280, 1390, 1430, 1650, positive, 720, 725, 730, 750, positive),
+    known_mode(0, 83'500_kHz, 1280, 1352, 1480, 1680, negative, 800, 803, 809, 831, positive),
+    known_mode(0, 108'000_kHz, 1280, 1328, 1440, 1688, positive, 1024, 1025, 1028, 1066, positive),
+    known_mode(0, 106'500_kHz, 1440, 1520, 1672, 1904, negative, 900, 903, 909, 934, positive),
+    known_mode(0, 108'000_kHz, 1600, 1624, 1704, 1800, positive, 900, 901, 904, 1000, positive),
+    known_mode(0, 146'250_kHz, 1680, 1784, 1960, 2240, negative, 1050, 1053, 1059, 1089, positive),
+    known_mode(16, 148'500_kHz, 1920, 2008, 2052, 2200, positive, 1080, 1084, 1089, 1125, positive),
+    known_mode(0, 154'000_kHz, 1920, 1968, 2000, 2080, positive, 1200, 1203, 1209, 1235, negative),
 };
 
 const LilModeInfo *find_known_mode(int hactive, int vactive) {
@@ -169,16 +169,20 @@ const LilModeInfo *find_known_mode(uint8_t vic) {
 	return nullptr;
 }
 
-uint32_t refresh_rate(const LilModeInfo &mode) {
+// Rounded to the nearest Hz.
+Hertz<Prefix::None> refresh_rate(const LilModeInfo &mode) {
 	uint64_t pixels = uint64_t(mode.htotal) * mode.vtotal;
-	return pixels ? static_cast<uint32_t>((uint64_t{mode.clock} * 1000 + pixels / 2) / pixels) : 0;
+	if (!pixels)
+		return 0_Hz;
+	uint64_t clock = Hertz<Prefix::Kilo>{mode.clock}.Hz<uint64_t>();
+	return Hertz<Prefix::None, uint64_t>{(clock + pixels / 2) / pixels};
 }
 
 struct ModeList {
 	LilModeInfo *out;
 	size_t max;
-	uint32_t min_clock;
-	uint32_t max_clock;
+	Hertz<Prefix::Kilo> min_clock;
+	Hertz<Prefix::Kilo> max_clock;
 	size_t count = 0;
 
 	bool full() const { return count == max; }
@@ -186,7 +190,8 @@ struct ModeList {
 	// Adds the mode unless it is out of range or a mode of the same size and refresh rate was
 	// added already.
 	void add(const LilModeInfo &mode) {
-		if (full() || mode.clock < min_clock || mode.clock > max_clock)
+		Hertz<Prefix::Kilo> clock{mode.clock};
+		if (full() || clock < min_clock || clock > max_clock)
 			return;
 		for (size_t i = 0; i < count; i++) {
 			if (out[i].hactive == mode.hactive && out[i].vactive == mode.vactive
@@ -207,8 +212,8 @@ struct ModeList {
 size_t collect_modes(
     DisplayData *edid,
     const uint8_t *cta,
-    uint32_t min_clock,
-    uint32_t max_clock,
+    Hertz<Prefix::Kilo> min_clock,
+    Hertz<Prefix::Kilo> max_clock,
     LilModeInfo *out,
     size_t max
 ) {

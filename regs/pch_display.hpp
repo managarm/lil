@@ -11,6 +11,23 @@
 
 namespace regs::pch {
 
+#pragma mark - Clocks
+
+// Rawclk frequency
+//
+// SNB: IHD-OS-V3 Pt3-05 11, 2.3.5 RAWCLK_FREQ, p. 43
+// IVB: IHD-OS-V3 Pt4-05 12, 2.3.5 RAWCLK_FREQ, p. 35
+struct RAWCLK_FREQ : Register<RAWCLK_FREQ> {
+	static constexpr Gens gens = SNB | IVB;
+	static constexpr auto addresses = at(0xC6204);
+
+	struct Frequency : Field<Hertz<Prefix::Mega, uint16_t>, bits(9, 0)> {};
+
+	using fields = FieldList<Frequency>;
+};
+
+static_assert(check<RAWCLK_FREQ>());
+
 #pragma mark - HDMI ports
 
 // HDMI port control

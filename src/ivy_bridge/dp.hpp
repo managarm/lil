@@ -19,8 +19,8 @@ dp_aux::Channel aux_channel(Gpu *gpu, const LilConnector *connector);
 // What the sink supports, from the start of its DPCD.
 struct SinkCaps {
 	uint8_t dpcd_rev;
-	// The highest link rate as the symbol clock in kHz, limited to what the port supports.
-	uint32_t link_clock;
+	// The highest link rate as the symbol clock, limited to what the port supports.
+	Hertz<Prefix::Kilo> link_clock;
 	// The most lanes, limited to what the port supports.
 	uint32_t lanes;
 	bool enhanced_framing;
@@ -35,17 +35,17 @@ LilError read_sink_caps(Gpu *gpu, const LilConnector *connector, SinkCaps *caps)
 // there are none.
 LilError sink_caps(Gpu *gpu, const LilConnector *connector, SinkCaps *caps);
 
-// A link configuration: the symbol clock in kHz, the lane count and whether enhanced framing is
-// used.
+// A link configuration: the symbol clock, the lane count and whether enhanced framing is used.
 struct Link {
-	uint32_t link_clock;
+	Hertz<Prefix::Kilo> link_clock;
 	uint32_t lanes;
 	bool enhanced_framing;
 };
 
 // The slowest link within the sink's capabilities that carries pixel_clock at bpp, preferring the
 // lower link rate as Linux does.
-std::optional<Link> choose_link(const SinkCaps &caps, uint32_t pixel_clock, uint32_t bpp);
+std::optional<Link>
+choose_link(const SinkCaps &caps, Hertz<Prefix::Kilo> pixel_clock, uint32_t bpp);
 
 // Lowers the kept link limits below a link that failed to train, as Linux does: first the link
 // rate, then the lane count, with the link rate back at its highest. Returns false if there is no
