@@ -6,6 +6,7 @@
 #include <lil/imports.h>
 #include <lil/vbt.h>
 
+#include "src/vbt/vbt-types.hpp"
 #include "src/vbt/vbt.hpp"
 
 const struct vbt_header *vbt_get_header(const void *vbt, size_t size) {
@@ -23,16 +24,6 @@ const struct vbt_header *vbt_get_header(const void *vbt, size_t size) {
 }
 
 namespace vbt {
-
-const struct bdb_header *get_bdb_header(const struct vbt_header *hdr) {
-	auto bdb = reinterpret_cast<struct bdb_header *>(uintptr_t(hdr) + hdr->bdb_offset);
-
-	if (std::string_view{reinterpret_cast<const char *>(bdb->signature), 16}
-	    != BDB_HEADER_SIGNATURE)
-		return nullptr;
-
-	return bdb;
-}
 
 LilDdiId dvo_to_ddi(uint8_t dvo_id) {
 	switch (dvo_id) {
