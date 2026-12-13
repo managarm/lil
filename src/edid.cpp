@@ -4,7 +4,7 @@
 
 namespace edid {
 
-void timing_to_mode(DisplayData *edid, DetailTiming timing, LilModeInfo *mode) {
+void detail_timing_to_mode(const DetailTiming &timing, LilModeInfo *mode) {
 	mode->clock = timing.pixelClock * 10;
 
 	uint32_t horz_active = timing.horzActive | ((uint32_t)(timing.horzActiveBlankMsb >> 4) << 8);
@@ -26,6 +26,27 @@ void timing_to_mode(DisplayData *edid, DetailTiming timing, LilModeInfo *mode) {
 	mode->vsyncStart = vert_active + vert_sync_offset;
 	mode->vsyncEnd = vert_active + vert_sync_offset + vert_sync_pulse;
 	mode->vtotal = vert_active + vert_blank;
+
+	mode->hsyncPolarity = 0;
+	mode->vsyncPolarity = 0;
+
+	if ((timing.features & 0x10) && (timing.features & 8)) {
+		mode->hsyncPolarity = 1;
+		mode->vsyncPolarity = 1;
+
+		if (timing.features & 2)
+			mode->hsyncPolarity = 2;
+
+		if (timing.features & 4)
+			mode->vsyncPolarity = 2;
+	}
+
+	mode->verticalMm = timing.dimensionHeight | ((timing.dimensionMsb & 0x0F) << 8);
+	mode->horizontalMm = timing.dimensionWidth | ((timing.dimensionMsb & 0xF0) << 4);
+}
+
+void timing_to_mode(DisplayData *edid, DetailTiming timing, LilModeInfo *mode) {
+	detail_timing_to_mode(timing, mode);
 
 	if (edid->structRevision < 4 || !(edid->inputParameters & (1 << 7))
 	    || (((edid->inputParameters >> 4) & 0x7) == 0)
@@ -66,23 +87,6 @@ void timing_to_mode(DisplayData *edid, DetailTiming timing, LilModeInfo *mode) {
 	} else {
 		mode->bpp = 24;
 	}
-
-	mode->hsyncPolarity = 0;
-	mode->vsyncPolarity = 0;
-
-	if ((timing.features & 0x10) && (timing.features & 8)) {
-		mode->hsyncPolarity = 1;
-		mode->vsyncPolarity = 1;
-
-		if (timing.features & 2)
-			mode->hsyncPolarity = 2;
-
-		if (timing.features & 4)
-			mode->vsyncPolarity = 2;
-	}
-
-	mode->verticalMm = timing.dimensionHeight | ((timing.dimensionMsb & 0x0F) << 8);
-	mode->horizontalMm = timing.dimensionWidth | ((timing.dimensionMsb & 0xF0) << 4);
 }
 
 namespace {
