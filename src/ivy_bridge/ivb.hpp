@@ -14,6 +14,22 @@ namespace vbt {
 class Bdb;
 } // namespace vbt
 
+namespace ivb {
+
+// The LVDS panel, as the firmware set up its port and as the VBT describes it.
+struct LvdsPanel {
+	// The port sends the odd and even pixels over two channels, at half the pixel clock each.
+	bool dual_channel = false;
+	// 6 for 18-bit panels, 8 for 24-bit ones.
+	uint32_t bpc = 6;
+	// The PCH DPLL takes the 120 MHz SSC reference instead of the non-spread one.
+	bool ssc = true;
+	// The panel's mode from the VBT, for panels without an EDID.
+	std::optional<LilModeInfo> vbt_mode;
+};
+
+} // namespace ivb
+
 template <Generation G>
     requires GenIn<G, regs::SNB | regs::IVB>
 struct GpuOps<G> : Gpu {
@@ -39,6 +55,9 @@ struct GpuOps<G> : Gpu {
 
 	// WM1 to WM3 as the firmware left them, or 0 unless they were computed for the LVDS panel.
 	std::array<uint32_t, regs::index_count<regs::LpWatermark>> firmware_lp_wm{};
+
+	// Valid if the GPU has an LVDS connector.
+	ivb::LvdsPanel lvds_panel{};
 
 	void gtt_clear();
 	void gtt_map(uint64_t host, GpuAddr gpu_addr);
@@ -105,6 +124,11 @@ struct VbtOutputs {
 
 // The outputs that the VBT describes; std::nullopt if it has no child devices.
 std::optional<VbtOutputs> vbt_outputs(const vbt::Bdb &bdb);
+
+// The LVDS panel, from the LVDS port as the firmware left it and from the VBT, if there is one.
+template <Generation G>
+    requires GenIn<G, regs::SNB | regs::IVB>
+LvdsPanel lvds_panel(regs::Value<regs::pch::LVDS_CTL, G> port, const vbt::Bdb *bdb);
 
 template <Generation G>
     requires GenIn<G, regs::SNB | regs::IVB>
