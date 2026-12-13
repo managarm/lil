@@ -60,7 +60,7 @@ std::optional<Bdb> Bdb::parse(const struct vbt_header *vbt) {
 
 	lil_log(VERBOSE, "VBT: BDB version %u\n", static_cast<unsigned>(version));
 
-	return Bdb{bdb + header_size, bdb_size - header_size, version};
+	return Bdb{bdb, header_size, bdb_size - header_size, version};
 }
 
 std::optional<Bdb::RawBlock> Bdb::find(BlockId id) const {

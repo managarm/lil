@@ -72,6 +72,7 @@ sources = files(
 	'src/kaby_lake/transcoder.cpp',
 	'src/kaby_lake/watermarks.cpp',
 	'src/vbt/bdb.cpp',
+	'src/vbt/lfp.cpp',
 	'src/vbt/parsing.cpp',
 	'src/vbt/vbt.cpp',
 	'src/avi.cpp',
