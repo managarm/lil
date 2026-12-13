@@ -8,7 +8,10 @@ struct Gpu;
 
 namespace vbt {
 
-// Locates the VBT and parses its BDB into gpu->bdb; panics without a usable one.
+// Locates the VBT and parses its BDB into gpu->bdb; false without a usable one.
+bool parse(Gpu *gpu);
+
+// parse(), and checks for the blocks that every generation reads; panics without them.
 void init(Gpu *gpu);
 void setup_children(Gpu *gpu);
 

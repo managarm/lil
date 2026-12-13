@@ -581,17 +581,38 @@ struct LVDS_CTL : Register<LVDS_CTL> {
 		C = 0b10,
 	};
 
+	enum class Power : uint8_t {
+		Down = 0b00,
+		Up = 0b11,
+	};
+
 	struct PortEnable : Field<bool, bit(31)> {};
 	// The PCH transcoder the port takes its data from.
 	struct TranscoderSelect : Field<Transcoder, bits(30, 29)> {};
 	// Inverts the sync signals sent to the panel, making them active low.
 	struct VsyncPolarity : Field<bool, bit(21)> {};
 	struct HsyncPolarity : Field<bool, bit(20)> {};
+	// The A0-A2 data pairs and the clock A pair, which carry 18-bit pixels on the first channel.
+	struct A0A2ClkAPower : Field<Power, bits(9, 8)> {};
+	// The A3 data pair, which carries the remaining bits of 24-bit pixels.
+	struct A3Power : Field<Power, bits(7, 6)> {};
+	// The clock B pair of the second channel, powered up together with the B0-B3 pairs.
+	struct ClkBPower : Field<Power, bits(5, 4)> {};
+	// The B0-B2 data pairs of the second channel; B3 is only used with A3.
+	struct B0B2Power : Field<Power, bits(3, 2)> {};
 	// Whether an LVDS panel was detected at boot.
 	struct PortDetected : RoField<bool, bit(1)> {};
 
-	using fields =
-	    FieldList<PortEnable, TranscoderSelect, VsyncPolarity, HsyncPolarity, PortDetected>;
+	using fields = FieldList<
+	    PortEnable,
+	    TranscoderSelect,
+	    VsyncPolarity,
+	    HsyncPolarity,
+	    A0A2ClkAPower,
+	    A3Power,
+	    ClkBPower,
+	    B0B2Power,
+	    PortDetected>;
 };
 
 static_assert(check<LVDS_CTL>());

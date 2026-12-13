@@ -29,11 +29,15 @@ bool is_connected(Gpu *gpu, LilConnector *connector) {
 	});
 }
 
-LilConnectorInfo get_connector_info(Gpu *gpu, LilConnector *connector) {
-	(void)connector;
+LilConnectorInfo
+get_connector_info(Gpu *gpu, LilConnector *connector, const std::optional<LilModeInfo> &vbt_mode) {
 	LilConnectorInfo ret = {};
 	auto info = reinterpret_cast<LilModeInfo *>(lil_malloc(sizeof(LilModeInfo) * 4));
 	ret.num_modes = gmbus::get_mode_info(gpu, connector, info);
+	if (!ret.num_modes && vbt_mode) {
+		info[0] = *vbt_mode;
+		ret.num_modes = 1;
+	}
 	ret.modes = info;
 	return ret;
 }

@@ -90,12 +90,20 @@ const struct vbt_header *lil_vbt_locate(LilGpu *lil_gpu) {
 
 namespace vbt {
 
-void init(Gpu *gpu) {
+bool parse(Gpu *gpu) {
 	const struct vbt_header *header = lil_vbt_locate(gpu);
+	if (!header) {
+		lil_log(WARNING, "lil: no VBT found\n");
+		return false;
+	}
 	lil_log(VERBOSE, "lil: VBT header addr 0x%lx\n", (uintptr_t)header);
 
 	gpu->bdb = Bdb::parse(header);
-	if (!gpu->bdb)
+	return gpu->bdb.has_value();
+}
+
+void init(Gpu *gpu) {
+	if (!parse(gpu))
 		lil_panic("no usable BDB in the VBT");
 
 	if (!gpu->bdb->block<DriverFeatures>())

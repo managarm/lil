@@ -36,6 +36,10 @@ bool lil_init_gpu(LilGpu **ret, void *device, uint16_t pch_id) {
 	switch (device_id) {
 		case 0x0116: {
 			auto gpu = create<Generation::SandyBridge>(device, pch_id);
+			if (!vbt::parse(gpu))
+				lil_log(
+				    WARNING, "ivb: no usable VBT; the outputs come from the port straps alone\n"
+				);
 			ivb::init_gpu(gpu);
 			*ret = gpu;
 			return true;
@@ -43,6 +47,10 @@ bool lil_init_gpu(LilGpu **ret, void *device, uint16_t pch_id) {
 
 		case 0x0166: {
 			auto gpu = create<Generation::IvyBridge>(device, pch_id);
+			if (!vbt::parse(gpu))
+				lil_log(
+				    WARNING, "ivb: no usable VBT; the outputs come from the port straps alone\n"
+				);
 			ivb::init_gpu(gpu);
 			*ret = gpu;
 			return true;

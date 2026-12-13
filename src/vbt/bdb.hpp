@@ -55,12 +55,18 @@ public:
 	// The first block with the given ID.
 	std::optional<RawBlock> find(BlockId id) const;
 
+	// The offset of p, which points into the BDB, from the start of the BDB header.
+	size_t offset_of(const uint8_t *p) const { return static_cast<size_t>(p - start_); }
+
 private:
-	Bdb(const uint8_t *blocks, size_t size, Version version)
-	: blocks_{blocks},
+	Bdb(const uint8_t *start, size_t header_size, size_t size, Version version)
+	: start_{start},
+	  blocks_{start + header_size},
 	  size_{size},
 	  version_{version} {}
 
+	// The BDB header.
+	const uint8_t *start_;
 	// The first block header, after the BDB header.
 	const uint8_t *blocks_;
 	// Bytes from the first block header to the end of the BDB.

@@ -29,7 +29,7 @@ template <Generation G>
 LilConnectorInfo ConnectorOps<G>::info(GpuImpl<G> *gpu) {
 	switch (type) {
 		case LVDS:
-			return lvds::get_connector_info(gpu, this);
+			return lvds::get_connector_info(gpu, this, gpu->lvds_panel.vbt_mode);
 		case HDMI:
 			return ivb::hdmi::get_connector_info(gpu, this);
 		case DISPLAYPORT:

@@ -11,6 +11,7 @@
 #include "src/ivy_bridge/hdmi.hpp"
 #include "src/ivy_bridge/ivb.hpp"
 #include "src/lvds.hpp"
+#include "src/vbt/bdb.hpp"
 
 #include "src/pci.hpp"
 
@@ -35,6 +36,19 @@ PllLilLimits ivb_limits_single_lvds = {
     .p = {.min = 28, .max = 112},
     .p1 = {.min = 2, .max = 8},
     .p2 = {.dot_limit = 225000, .slow = 14, .fast = 14},
+};
+
+// Two channels halve the clock of each, which p2 = 7 gives.
+PllLilLimits ivb_limits_dual_lvds = {
+    .dot = {.min = 25000, .max = 350000},
+    .vco = {.min = 1760000, .max = 3510000},
+    .n = {.min = 1, .max = 3},
+    .m = {.min = 79, .max = 127},
+    .m1 = {.min = 12, .max = 22},
+    .m2 = {.min = 5, .max = 9},
+    .p = {.min = 14, .max = 56},
+    .p1 = {.min = 2, .max = 8},
+    .p2 = {.dot_limit = 225000, .slow = 7, .fast = 7},
 };
 
 // The PCH DPLL in non-LVDS mode, up to the 225 MHz that HDMI supports.
@@ -72,22 +86,41 @@ void init_gpu(GpuImpl<G> *ret) {
 	lil_get_bar(ret->dev, 2, &base, &len);
 	ret->vram = base;
 
-	// The firmware records which ports have a display wired up at boot. HDMI_CTL and DP_CTL read
-	// the same detect pin of a digital port, which carries either HDMI or DisplayPort, so each
-	// detected port gets a connector of both types.
-	// TODO: take the ports and their types from the VBT.
+	// The port straps record which ports have a display wired up at boot. HDMI_CTL and DP_CTL read
+	// the same detect pin of a digital port, which carries either HDMI or DisplayPort; the VBT's
+	// child devices say which. A port that the VBT does not describe gets a connector of both
+	// types.
 	auto mmio = ret->mmio();
-	bool has_lvds = lvds::is_connected(ret, nullptr);
+	const vbt::Bdb *bdb = ret->bdb ? &*ret->bdb : nullptr;
+	auto outputs = bdb ? ivb::vbt_outputs(*bdb) : std::nullopt;
+
+	// The VBT also says whether a wired up LVDS panel is in use; one that the firmware lit is.
+	auto lvds_ctl = regs::read<regs::pch::LVDS_CTL>(mmio);
+	bool has_lvds =
+	    lvds::is_connected(ret, nullptr)
+	    && (!outputs || outputs->lvds || regs::get<regs::pch::LVDS_CTL::PortEnable>(lvds_ctl));
+	if (has_lvds) {
+		ret->lvds_panel = ivb::lvds_panel(lvds_ctl, bdb);
+		lil_log(
+		    INFO,
+		    "ivb: LVDS panel with %s, %u bpc, %s reference\n",
+		    ret->lvds_panel.dual_channel ? "two channels" : "one channel",
+		    ret->lvds_panel.bpc,
+		    ret->lvds_panel.ssc ? "SSC" : "non-spread"
+		);
+	}
+
 	std::array<regs::DigitalPort, regs::index_count<regs::DigitalPort>> hdmi_ports{};
 	std::array<regs::DigitalPort, regs::index_count<regs::DigitalPort>> dp_ports{};
 	size_t num_hdmi = 0;
 	size_t num_dp = 0;
 	for (auto port : regs::all<regs::DigitalPort, G>) {
+		auto signals = outputs ? outputs->ports[std::to_underlying(port)] : std::nullopt;
 		auto hdmi_ctl = regs::read<regs::pch::HDMI_CTL>(mmio, port);
-		if (regs::get<regs::pch::HDMI_CTL::PortDetected>(hdmi_ctl))
+		if (regs::get<regs::pch::HDMI_CTL::PortDetected>(hdmi_ctl) && (!signals || signals->dvi))
 			hdmi_ports[num_hdmi++] = port;
 		auto dp_ctl = regs::read<regs::pch::DP_CTL>(mmio, port);
-		if (regs::get<regs::pch::DP_CTL::PortDetected>(dp_ctl))
+		if (regs::get<regs::pch::DP_CTL::PortDetected>(dp_ctl) && (!signals || signals->dp))
 			dp_ports[num_dp++] = port;
 	}
 
@@ -100,7 +133,7 @@ void init_gpu(GpuImpl<G> *ret) {
 		auto &con = ret->connectors[i];
 		con.id = i++;
 		con.type = LVDS;
-		con.limits = ivb_limits_single_lvds;
+		con.limits = ret->lvds_panel.dual_channel ? ivb_limits_dual_lvds : ivb_limits_single_lvds;
 		con.on_pch = true;
 		con.crtc = Crtc<G>::create(&con, no_pipe, INVALID_TRANSCODER, false);
 	}

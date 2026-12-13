@@ -14,6 +14,8 @@
 
 namespace vbt {
 
+class Bdb;
+
 using units::Hertz;
 using units::Prefix;
 
@@ -113,6 +115,9 @@ struct ChildDevice : Record<ChildDevice> {
 	static constexpr uint16_t TypeDp = 0x68C6;
 	static constexpr uint16_t TypeDpDualMode = 0x60D6;
 	static constexpr uint16_t TypeEdp = 0x78C6;
+	// LVDS panels; VBTs use either.
+	static constexpr uint16_t TypeLfp = 0x0022;
+	static constexpr uint16_t TypeIntLfp = 0x1022;
 
 	// Bits of DeviceType.
 	static constexpr uint16_t TypeAnalogOutput = 1 << 0;
@@ -614,6 +619,79 @@ struct LfpOptions : Block<LfpOptions, BlockId::LfpOptions> {
 	    Position>;
 };
 
+#pragma mark - Block 41: LFP data table pointers
+
+// Where the LFP data block holds the tables of each panel: their offsets, counted from the start of
+// the BDB header, and their sizes. See lfp_panel_data().
+struct LfpDataPtrs : Block<LfpDataPtrs, BlockId::LfpDataPtrs> {
+	// The number of tables per panel: 3, for the FP timing, the DTD and the PnP ID.
+	struct NumEntries : Field<uint8_t, at(0)> {};
+
+	struct FpTimingOffset : FieldArray<Panel, uint16_t, at(1).stride(9)> {};
+	struct FpTimingSize : FieldArray<Panel, uint8_t, at(3).stride(9)> {};
+	struct DtdOffset : FieldArray<Panel, uint16_t, at(4).stride(9)> {};
+	struct DtdSize : FieldArray<Panel, uint8_t, at(6).stride(9)> {};
+	struct PnpIdOffset : FieldArray<Panel, uint16_t, at(7).stride(9)> {};
+	struct PnpIdSize : FieldArray<Panel, uint8_t, at(9).stride(9)> {};
+
+	using fields = FieldList<
+	    NumEntries,
+	    FpTimingOffset,
+	    FpTimingSize,
+	    DtdOffset,
+	    DtdSize,
+	    PnpIdOffset,
+	    PnpIdSize>;
+};
+
+#pragma mark - Block 42: LFP data
+
+// The tables of each panel, wherever LfpDataPtrs says they are; see lfp_panel_data().
+struct LfpData : Block<LfpData, BlockId::LfpData> {
+	using fields = FieldList<>;
+};
+
+// The FP timing table of a panel: its resolution, and the values that the firmware programs into
+// the LVDS port and the panel power sequencer, each after the MMIO offset of its register.
+//
+// The value of the power cycle register and a 0xFFFF terminator follow, beyond the size that
+// LfpDataPtrs::FpTimingSize gives.
+struct FpTiming : Record<FpTiming> {
+	struct XRes : Field<uint16_t, at(0)> {};
+	struct YRes : Field<uint16_t, at(2)> {};
+	struct LvdsReg : Field<uint32_t, at(4)> {};
+	struct LvdsRegVal : Field<uint32_t, at(8)> {};
+	struct PpOnReg : Field<uint32_t, at(12)> {};
+	struct PpOnRegVal : Field<uint32_t, at(16)> {};
+	struct PpOffReg : Field<uint32_t, at(20)> {};
+	struct PpOffRegVal : Field<uint32_t, at(24)> {};
+	struct PpCycleReg : Field<uint32_t, at(28)> {};
+
+	using fields = FieldList<
+	    XRes,
+	    YRes,
+	    LvdsReg,
+	    LvdsRegVal,
+	    PpOnReg,
+	    PpOnRegVal,
+	    PpOffReg,
+	    PpOffRegVal,
+	    PpCycleReg>;
+};
+
+// The tables of a panel in the LFP data block.
+struct LfpPanelData {
+	// The size of an EDID detailed timing descriptor.
+	static constexpr size_t dtd_size = 18;
+
+	View<FpTiming, BlockView<LfpData>::versions> fp_timing;
+	// The panel's mode, as an EDID detailed timing descriptor of dtd_size bytes.
+	const uint8_t *dtd;
+};
+
+// The tables of a panel, if the LFP data table pointers place them inside the LFP data block.
+std::optional<LfpPanelData> lfp_panel_data(const Bdb &bdb, Panel panel);
+
 #pragma mark - Block 43: LFP backlight
 
 // The backlight entries are EntrySize bytes apart, and the fields after them assume that this is
@@ -713,6 +791,9 @@ static_assert(check<
               OemCustom,
               Edp,
               LfpOptions,
+              LfpDataPtrs,
+              LfpData,
+              FpTiming,
               LfpBacklight,
               FixedSetMode,
               PrdTable>());

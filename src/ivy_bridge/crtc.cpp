@@ -69,8 +69,8 @@ static bool check_params(PllParams params, Hertz<Prefix::Kilo> refclock, PllLilL
 	       && clock_within(compute_vco(params, refclock), limits.vco);
 }
 
-// PCH DPLL reference: the 120 MHz SSC output for LVDS and the 120 MHz non-spread output otherwise
-// (see program_dref()).
+// PCH DPLL reference: the 120 MHz SSC output for LVDS panels that use SSC, and the 120 MHz
+// non-spread output otherwise (see program_dref()).
 static constexpr Hertz<Prefix::Kilo> PCH_DPLL_REFCLK = 120_MHz;
 
 /*
@@ -125,9 +125,10 @@ uint32_t pch_fp_value(PllParams params) {
 	return value.raw();
 }
 
-// The DPLL_CTL value of the divisors, without the VCO enable bit.
+// The DPLL_CTL value of the divisors, without the VCO enable bit. LVDS panels may take the SSC
+// reference.
 template <Generation G>
-uint32_t pch_dpll_value(PllParams params, LilConnectorType type) {
+uint32_t pch_dpll_value(PllParams params, LilConnectorType type, bool ssc = false) {
 	using regs::pch::DPLL_CTL;
 	auto p1 = static_cast<uint8_t>(1u << (params.p1 - 1));
 	auto value = regs::Value<DPLL_CTL, G>{}.set(DPLL_CTL::Fp0P1{p1}, DPLL_CTL::Fp1P1{p1});
@@ -136,9 +137,10 @@ uint32_t pch_dpll_value(PllParams params, LilConnectorType type) {
 		    DPLL_CTL::ModeSelect{DPLL_CTL::Mode::Lvds},
 		    DPLL_CTL::P2{
 		        params.p2 == 7 ? DPLL_CTL::P2Divider::Div7Or5 : DPLL_CTL::P2Divider::Div14Or10
-		    },
-		    DPLL_CTL::ReferenceInput{DPLL_CTL::Reference::Ssc}
+		    }
 		);
+		if (ssc)
+			value.set(DPLL_CTL::ReferenceInput{DPLL_CTL::Reference::Ssc});
 	} else {
 		// The reference is DREFCLK and the HDMI multiplier 1x, both 0.
 		value.set(
@@ -222,20 +224,26 @@ struct ModeConfig {
 
 // The PCH DPLL for an LVDS or HDMI connector, which runs at the pixel clock.
 template <Generation G>
-LilError compute_pixel_dpll(const LilConnector *con, const LilModeInfo &mode, ModeConfig *config) {
+LilError compute_pixel_dpll(
+    const LilConnector *con, const LilModeInfo &mode, ModeConfig *config, bool ssc = false
+) {
 	PllParams params = {};
 	if (!find_params(&con->limits, &mode, &params))
 		return LIL_INVALID_PLL;
 	config->fp = pch_fp_value<G>(params);
-	config->dpll = pch_dpll_value<G>(params, con->type);
+	config->dpll = pch_dpll_value<G>(params, con->type, ssc);
 	return LIL_SUCCESS;
 }
 
 template <Generation G>
-LilError compute_lvds_config(const LilConnector *con, const LilModeInfo &mode, ModeConfig *config) {
-	// TODO: take the panel's bpc from the VBT.
-	config->bpc = 6;
-	return compute_pixel_dpll<G>(con, mode, config);
+LilError compute_lvds_config(
+    const ivb::LvdsPanel &panel,
+    const LilConnector *con,
+    const LilModeInfo &mode,
+    ModeConfig *config
+) {
+	config->bpc = panel.bpc;
+	return compute_pixel_dpll<G>(con, mode, config, panel.ssc);
 }
 
 template <Generation G>
@@ -283,7 +291,7 @@ compute_dp_config(Gpu *gpu, const LilConnector *con, const LilModeInfo &mode, Mo
 
 template <Generation G>
 LilError
-compute_config(Gpu *gpu, const LilConnector *con, const LilModeInfo &mode, ModeConfig *out) {
+compute_config(GpuOps<G> *gpu, const LilConnector *con, const LilModeInfo &mode, ModeConfig *out) {
 	Hertz<Prefix::Kilo> clock{mode.clock};
 	if (clock > ivb::max_pipe_pixel_clock)
 		return LIL_NO_RESOURCES;
@@ -292,7 +300,7 @@ compute_config(Gpu *gpu, const LilConnector *con, const LilModeInfo &mode, ModeC
 	LilError err;
 	switch (con->type) {
 		case LVDS:
-			err = compute_lvds_config<G>(con, mode, &config);
+			err = compute_lvds_config<G>(gpu->lvds_panel, con, mode, &config);
 			break;
 		case HDMI:
 			err = compute_hdmi_config<G>(con, mode, &config);
@@ -318,8 +326,8 @@ compute_config(Gpu *gpu, const LilConnector *con, const LilModeInfo &mode, ModeC
 }
 
 // PCH_DREF_CONTROL: the integrated 120 MHz non-spread source, which the PCH DPLLs use for
-// HDMI/DVI. With an LVDS panel, also the integrated 120 MHz SSC source and its SSC1 modulator, as
-// the PCH DPLL uses the SSC input for LVDS.
+// HDMI/DVI. With an LVDS panel that uses SSC, also the integrated 120 MHz SSC source and its SSC1
+// modulator, as the PCH DPLL then takes the SSC input for LVDS.
 template <Generation G>
 void program_dref(GpuImpl<G> *gpu, bool ssc) {
 	using regs::pch::DREF_CONTROL;
@@ -694,7 +702,7 @@ void init_display(GpuImpl<G> *gpu) {
 	bool has_lvds = false;
 	for (uint32_t i = 0; i < gpu->num_connectors; i++)
 		has_lvds |= gpu->connectors[i].type == LVDS;
-	program_dref(gpu, has_lvds);
+	program_dref(gpu, has_lvds && gpu->lvds_panel.ssc);
 }
 
 template void init_display(GpuImpl<Generation::SandyBridge> *);
@@ -807,13 +815,20 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	if (lvds) {
 		regs::modify<PP_CONTROL>(mmio, PP_CONTROL::WriteProtectKey{PP_CONTROL::unlock_key});
 
-		// LVDS port on the pipe's transcoder with active-low syncs
-		// TODO: take sync polarity, 18/24 bit and channel count from the mode/VBT
+		// LVDS port on the pipe's transcoder, with the pairs of the panel's channels and pixel
+		// size powered up. Syncs are active low unless the mode says otherwise.
+		const auto &panel = gpu->lvds_panel;
+		auto power = [](bool up) { return up ? LVDS_CTL::Power::Up : LVDS_CTL::Power::Down; };
 		regs::modify<LVDS_CTL>(
 		    mmio,
 		    LVDS_CTL::TranscoderSelect{static_cast<LVDS_CTL::Transcoder>(pipe)},
-		    LVDS_CTL::VsyncPolarity{true},
-		    LVDS_CTL::HsyncPolarity{true}
+		    // EDID sync polarity: 0 unspecified, 1 negative, 2 positive
+		    LVDS_CTL::VsyncPolarity{mode.vsyncPolarity != 2},
+		    LVDS_CTL::HsyncPolarity{mode.hsyncPolarity != 2},
+		    LVDS_CTL::A0A2ClkAPower{LVDS_CTL::Power::Up},
+		    LVDS_CTL::A3Power{power(panel.bpc == 8)},
+		    LVDS_CTL::ClkBPower{power(panel.dual_channel)},
+		    LVDS_CTL::B0B2Power{power(panel.dual_channel)}
 		);
 	} else if (crtc->connector->type == HDMI) {
 		// DVI, as the HDMI mode only makes sense with infoframes or audio.
@@ -886,8 +901,8 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 
 	write_pipe_m_n(mmio, cpu_pipe, config.fdi_m_n);
 
-	// Dither down to the 6 bpc of LVDS panels; don't inherit anything else (e.g. the gamma mode)
-	// from the firmware.
+	// Dither down to 6 bpc where the port sends that; don't inherit anything else (e.g. the gamma
+	// mode) from the firmware.
 	regs::write<PIPE_CONF>(
 	    mmio,
 	    cpu_pipe,

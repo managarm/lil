@@ -61,6 +61,10 @@ namespace edid {
 constexpr size_t block_size = 128;
 constexpr uint8_t cta_extension_tag = 0x02;
 
+// The timings, sync polarities and size of a detailed timing descriptor, which also describes the
+// panel mode of the VBT. Leaves bpc and bpp alone, as they come from the rest of the EDID.
+void detail_timing_to_mode(const DetailTiming &timing, LilModeInfo *mode);
+
 void timing_to_mode(DisplayData *edid, DetailTiming timing, LilModeInfo *mode);
 
 // Fills out with up to max modes whose pixel clock is within [min_clock, max_clock], in order
