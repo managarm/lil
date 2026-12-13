@@ -16,6 +16,7 @@
 #include "src/kaby_lake/setup.hpp"
 #include "src/kaby_lake/transcoder.hpp"
 #include "src/regs.hpp"
+#include "src/vbt/blocks.hpp"
 #include "src/vbt/vbt.hpp"
 
 namespace {
@@ -75,10 +76,9 @@ void kbl_crtc_init(Gpu *gpu, LilCrtc *crtc) {
 
 	crtc->pll_id = pll_id;
 
-	auto f = vbt::get_bdb_block<bdb_fixed_mode_set>(gpu->vbt_header);
-	if (f) {
+	if (auto f = gpu->bdb->block<vbt::FixedSetMode>()) {
 		/* TODO: handle the VBT bdb block for fixed mode set */
-		lil_assert(!f->feature_enable);
+		lil_assert(!f->get<vbt::FixedSetMode::Enable>());
 	}
 }
 
