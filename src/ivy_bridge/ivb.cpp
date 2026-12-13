@@ -11,6 +11,7 @@
 #include "src/ivy_bridge/hdmi.hpp"
 #include "src/ivy_bridge/ivb.hpp"
 #include "src/lvds.hpp"
+#include "src/vbt/bdb.hpp"
 
 #include "src/pci.hpp"
 
@@ -72,22 +73,31 @@ void init_gpu(GpuImpl<G> *ret) {
 	lil_get_bar(ret->dev, 2, &base, &len);
 	ret->vram = base;
 
-	// The firmware records which ports have a display wired up at boot. HDMI_CTL and DP_CTL read
-	// the same detect pin of a digital port, which carries either HDMI or DisplayPort, so each
-	// detected port gets a connector of both types.
-	// TODO: take the ports and their types from the VBT.
+	// The port straps record which ports have a display wired up at boot. HDMI_CTL and DP_CTL read
+	// the same detect pin of a digital port, which carries either HDMI or DisplayPort; the VBT's
+	// child devices say which. A port that the VBT does not describe gets a connector of both
+	// types.
 	auto mmio = ret->mmio();
-	bool has_lvds = lvds::is_connected(ret, nullptr);
+	const vbt::Bdb *bdb = ret->bdb ? &*ret->bdb : nullptr;
+	auto outputs = bdb ? ivb::vbt_outputs(*bdb) : std::nullopt;
+
+	// The VBT also says whether a wired up LVDS panel is in use; one that the firmware lit is.
+	auto lvds_ctl = regs::read<regs::pch::LVDS_CTL>(mmio);
+	bool has_lvds =
+	    lvds::is_connected(ret, nullptr)
+	    && (!outputs || outputs->lvds || regs::get<regs::pch::LVDS_CTL::PortEnable>(lvds_ctl));
+
 	std::array<regs::DigitalPort, regs::index_count<regs::DigitalPort>> hdmi_ports{};
 	std::array<regs::DigitalPort, regs::index_count<regs::DigitalPort>> dp_ports{};
 	size_t num_hdmi = 0;
 	size_t num_dp = 0;
 	for (auto port : regs::all<regs::DigitalPort, G>) {
+		auto signals = outputs ? outputs->ports[std::to_underlying(port)] : std::nullopt;
 		auto hdmi_ctl = regs::read<regs::pch::HDMI_CTL>(mmio, port);
-		if (regs::get<regs::pch::HDMI_CTL::PortDetected>(hdmi_ctl))
+		if (regs::get<regs::pch::HDMI_CTL::PortDetected>(hdmi_ctl) && (!signals || signals->dvi))
 			hdmi_ports[num_hdmi++] = port;
 		auto dp_ctl = regs::read<regs::pch::DP_CTL>(mmio, port);
-		if (regs::get<regs::pch::DP_CTL::PortDetected>(dp_ctl))
+		if (regs::get<regs::pch::DP_CTL::PortDetected>(dp_ctl) && (!signals || signals->dp))
 			dp_ports[num_dp++] = port;
 	}
 

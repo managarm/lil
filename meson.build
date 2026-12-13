@@ -48,6 +48,7 @@ sources = files(
 	'src/ivy_bridge/interrupt.cpp',
 	'src/ivy_bridge/ivb.cpp',
 	'src/ivy_bridge/plane.cpp',
+	'src/ivy_bridge/vbt.cpp',
 	'src/kaby_lake/brightness.cpp',
 	'src/kaby_lake/cdclk.cpp',
 	'src/kaby_lake/connector.cpp',

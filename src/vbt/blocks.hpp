@@ -115,6 +115,9 @@ struct ChildDevice : Record<ChildDevice> {
 	static constexpr uint16_t TypeDp = 0x68C6;
 	static constexpr uint16_t TypeDpDualMode = 0x60D6;
 	static constexpr uint16_t TypeEdp = 0x78C6;
+	// LVDS panels; VBTs use either.
+	static constexpr uint16_t TypeLfp = 0x0022;
+	static constexpr uint16_t TypeIntLfp = 0x1022;
 
 	// Bits of DeviceType.
 	static constexpr uint16_t TypeAnalogOutput = 1 << 0;

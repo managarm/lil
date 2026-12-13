@@ -2,11 +2,17 @@
 
 #include <array>
 #include <lil/intel.h>
+#include <optional>
 #include <span>
 #include <stdint.h>
 
 #include "regs/cpu_display.hpp"
+#include "regs/pch_display.hpp"
 #include "src/base.hpp"
+
+namespace vbt {
+class Bdb;
+} // namespace vbt
 
 template <Generation G>
     requires GenIn<G, regs::SNB | regs::IVB>
@@ -81,6 +87,24 @@ inline constexpr Hertz<Prefix::Kilo> max_pipe_pixel_clock = 360_MHz;
 
 // The highest pixel clock that FDI carries at bpp, which every PCH port needs.
 Hertz<Prefix::Kilo> max_fdi_pixel_clock(uint32_t bpp);
+
+// The signals a digital port carries, as its VBT child devices describe them.
+struct PortSignals {
+	// DVI, which lil's HDMI connectors drive.
+	bool dvi = false;
+	bool dp = false;
+};
+
+// What the VBT's child devices say about the outputs.
+struct VbtOutputs {
+	// Whether a child device describes an LVDS panel.
+	bool lvds = false;
+	// The signals of each digital port that a child device describes.
+	std::array<std::optional<PortSignals>, regs::index_count<regs::DigitalPort>> ports{};
+};
+
+// The outputs that the VBT describes; std::nullopt if it has no child devices.
+std::optional<VbtOutputs> vbt_outputs(const vbt::Bdb &bdb);
 
 template <Generation G>
     requires GenIn<G, regs::SNB | regs::IVB>
