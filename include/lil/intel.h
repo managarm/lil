@@ -70,6 +70,9 @@ typedef struct LilPlane {
 	    struct LilGpu *gpu, struct LilPlane *plane, GpuAddr surface_address, GpuAddr line_stride
 	);
 	uint32_t *(*get_formats)(struct LilGpu *gpu, size_t *num);
+	// Whether the plane still scans out the surface it had before the last update_surface().
+	// NULL if the GPU cannot tell; updates then take effect within a frame.
+	bool (*update_pending)(struct LilGpu *gpu, struct LilPlane *plane);
 } LilPlane;
 
 struct LilConnector;
