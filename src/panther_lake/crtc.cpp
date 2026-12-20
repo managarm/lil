@@ -31,7 +31,8 @@ GpuOps<Generation::PantherLake>::check_crtc_modes(size_t, LilCrtc *const *, cons
 
 namespace {
 
-// Turns off what is enabled of the CRTC's backlight, plane and pipe, in that order.
+// Turns off what is enabled of the CRTC's backlight, plane, pipe and port, in that order. The
+// CRTC has no configuration until a modeset succeeds.
 template <Generation G>
     requires GenIn<G, regs::PTL>
 void tear_down(GpuImpl<G> *gpu, unsigned pipe_id) {
@@ -49,6 +50,11 @@ void tear_down(GpuImpl<G> *gpu, unsigned pipe_id) {
 		ptl::disable_pipe(gpu, static_cast<regs::Transcoder>(pipe_id));
 		state.transcoder_enabled = false;
 	}
+	if (state.port_enabled) {
+		ptl::disable_port(gpu, static_cast<regs::Transcoder>(pipe_id));
+		state.port_enabled = false;
+	}
+	state.config.reset();
 }
 
 } // namespace
@@ -66,7 +72,13 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	// turned off first, so that the modeset programs everything in full.
 	tear_down(gpu, pipe_id);
 
+	// The port stays enabled after a failed training, so that disable() turns it off.
 	auto &state = gpu->pipes[pipe_id];
+	state.port_enabled = true;
+	if (auto err = ptl::enable_port(gpu, *config); err != LIL_SUCCESS)
+		return err;
+	ptl::log_sink_link(gpu);
+
 	state.config = *config;
 	ptl::enable_pipe(gpu, *config);
 	state.transcoder_enabled = true;
@@ -110,7 +122,6 @@ void CrtcOps<G>::disable(GpuImpl<G> *gpu) {
 	tear_down(gpu, pipe_id);
 
 	auto &state = gpu->pipes[pipe_id];
-	state.config.reset();
 	// The surface may be freed while the CRTC is off; the next one comes with set_surface().
 	state.surface = 0;
 	state.stride = 0;

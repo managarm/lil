@@ -30,6 +30,9 @@ enum DPCD_ADDRESSES {
 #define TRAINING_MAX_PREEMPHASIS_REACHED 0x20
 #define TRAINING_PREEMPHASIS_SHIFT 3
 
+	DOWNSPREAD_CTRL = 0x107,
+	MAIN_LINK_CHANNEL_CODING_SET = 0x108,
+#define MAIN_LINK_CHANNEL_CODING_8B10B 0x01
 	LINK_RATE_SET = 0x115,
 	// The receiver capabilities from DPCD_REV to TRAINING_AUX_RD_INTERVAL again, which DPCD 1.3
 	// sinks may report higher than the original ones.

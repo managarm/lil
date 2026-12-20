@@ -14,6 +14,7 @@
 #include "regs/pica.hpp"
 #include "src/base.hpp"
 #include "src/dp-aux.hpp"
+#include "src/dp-link-training.hpp"
 
 namespace ptl {
 
@@ -291,6 +292,8 @@ struct ModeConfig {
 struct PipeState {
 	// The configuration of the CRTC that holds the pipe, while it is enabled.
 	std::optional<ModeConfig> config;
+	// Whether port A is enabled with a trained link for the pipe's transcoder.
+	bool port_enabled = false;
 	// Whether the transcoder is enabled, together with its pipe.
 	bool transcoder_enabled = false;
 	// Whether plane 1 is enabled, which takes a CRTC and a surface.
@@ -473,6 +476,11 @@ std::expected<PhyTx, LilError> read_phy_tx(GpuImpl<G> *gpu);
 
 void log_phy_tx(const PhyTx &tx);
 
+// Programs the transmitters of the link's lanes for the levels of link training.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError set_signal_levels(GpuImpl<G> *gpu, uint8_t lanes, dp_training::Drive drive);
+
 // Reads the eDP panel's capabilities; std::nullopt if it does not answer.
 template <Generation G>
     requires GenIn<G, regs::PTL>
@@ -539,7 +547,22 @@ bool verify(const ModeConfig &config, const HwState &state);
 // modeset has to keep as the firmware left it.
 bool matches_unprogrammed_layers(const ModeConfig &config, const HwState &state);
 
-// Enables the transcoder and pipe of config on port A's link as it is, without planes.
+// Writes TRANS_DDI_FUNC_CTL for config, which enables the transcoder's DDI function if enable.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void write_ddi_func(regs::Mmio<G> mmio, const ModeConfig &config, bool enable);
+
+// Enables port A for the transcoder of config and trains its link, whose PLL runs.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError enable_port(GpuImpl<G> *gpu, const ModeConfig &config);
+
+// Disables port A, whose transcoder is disabled, and puts the eDP panel into its power-down state.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void disable_port(GpuImpl<G> *gpu, regs::Transcoder transcoder);
+
+// Enables the transcoder and pipe of config on port A's trained link, without planes.
 template <Generation G>
     requires GenIn<G, regs::PTL>
 void enable_pipe(GpuImpl<G> *gpu, const ModeConfig &config);

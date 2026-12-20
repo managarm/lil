@@ -4,6 +4,7 @@
 #include "regs/mmio.hpp"
 #include "regs/pica.hpp"
 #include "src/gpu.hpp"
+#include "src/panther_lake/c10-trans.hpp"
 #include "src/panther_lake/ptl.hpp"
 
 using namespace regs::pica;
@@ -216,6 +217,51 @@ std::expected<PhyTx, LilError> read_phy_tx(GpuImpl<G> *gpu) {
 	return tx;
 }
 
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError set_signal_levels(GpuImpl<G> *gpu, uint8_t lanes, dp_training::Drive drive) {
+	// The table's index of a swing and pre-emphasis level. Linux: intel_ddi.c,
+	// index_to_dp_signal_levels
+	constexpr uint8_t swing_offsets[] = {0, 4, 7, 9};
+	const auto &entry = c10::trans_dp14[swing_offsets[drive.vswing] + drive.preemph];
+
+	// Linux: intel_cx0_phy.c, intel_cx0_phy_set_signal_levels(),
+	// intel_c10_get_tx_vboost_lvl() and intel_c10_get_tx_term_ctl() for eDP
+	constexpr uint8_t vboost = 4;
+	constexpr uint8_t termctl = 2;
+	// Like Linux, a failed transaction does not stop the ones after it; the first error is
+	// returned.
+	program_msgbus_timer(gpu);
+	LilError err = LIL_SUCCESS;
+	auto modify = [&](PhyLane lane, uint16_t address, uint8_t clear, uint8_t set, bool committed) {
+		auto result = phy_modify(gpu, lane, address, clear, set, committed);
+		if (err == LIL_SUCCESS)
+			err = result;
+	};
+	auto both = [&](uint16_t address, uint8_t clear, uint8_t set, bool committed) {
+		for (auto lane : regs::all<PhyLane, G>)
+			modify(lane, address, clear, set, committed);
+	};
+	both(c10::vdr_control1, 0, c10::control_msgbus_access, true);
+	both(c10::vdr_cmn3, c10::level3_mask, vboost << c10::level3_shift, false);
+	both(c10::vdr_tx1, c10::level3_mask, termctl << c10::level3_shift, true);
+	for (unsigned ln = 0; ln < lanes; ln++) {
+		auto lane = static_cast<PhyLane>(ln / 2);
+		uint8_t levels[] = {entry.pre_cursor, entry.vswing, entry.post_cursor};
+		for (unsigned control = 0; control < 3; control++)
+			modify(
+			    lane,
+			    c10::vdr_override(ln, control),
+			    c10::override_level_mask,
+			    levels[control],
+			    true
+			);
+	}
+	both(c10::vdr_ovrd, 0, c10::ovrd_tx1 | c10::ovrd_tx2, true);
+	both(c10::vdr_control1, 0, c10::control_update_cfg, true);
+	return err;
+}
+
 void log_phy_tx(const PhyTx &tx) {
 	lil_log(
 	    INFO,
@@ -239,6 +285,8 @@ void log_phy_tx(const PhyTx &tx) {
 	);
 }
 
+template LilError
+set_signal_levels(GpuImpl<Generation::PantherLake> *, uint8_t, dp_training::Drive);
 template void program_msgbus_timer(GpuImpl<Generation::PantherLake> *);
 template std::expected<PhyTx, LilError> read_phy_tx(GpuImpl<Generation::PantherLake> *);
 template std::expected<uint8_t, LilError>
