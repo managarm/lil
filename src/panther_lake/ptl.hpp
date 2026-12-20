@@ -2,6 +2,7 @@
 
 #include <array>
 #include <expected>
+#include <lil/imports.h>
 #include <lil/intel.h>
 #include <optional>
 #include <span>
@@ -339,6 +340,17 @@ struct ConnectorOps<G> : LilConnector {
 };
 
 namespace ptl {
+
+// Polls until done() holds, every 10 us; false on a timeout.
+template <typename F>
+bool wait_for(uint64_t timeout_us, F done) {
+	for (uint64_t waited = 0; waited < timeout_us; waited += 10) {
+		if (done())
+			return true;
+		lil_usleep(10);
+	}
+	return done();
+}
 
 // The eDP port that the VBT describes; std::nullopt if it has none on port A.
 std::optional<EdpPort> vbt_edp_port(const vbt::Bdb &bdb);

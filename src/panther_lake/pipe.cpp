@@ -42,17 +42,6 @@ PIPE_MISC::BitsPerColor pipe_misc_bpc(uint8_t bpc) {
 	}
 }
 
-// Polls until done() holds, every 10 us; false on a timeout.
-template <typename F>
-bool wait_for(uint64_t timeout_us, F done) {
-	for (uint64_t waited = 0; waited < timeout_us; waited += 10) {
-		if (done())
-			return true;
-		lil_usleep(10);
-	}
-	return done();
-}
-
 template <Generation G>
 void write_m_n(regs::Mmio<G> mmio, Transcoder transcoder, const ptl::LinkMN &m_n) {
 	// Linux: intel_display.c, intel_set_m_n()
@@ -231,7 +220,7 @@ void enable_pipe(GpuImpl<G> *gpu, const ModeConfig &config) {
 	// Linux: intel_display.c, intel_enable_transcoder()
 	regs::modify<TRANSCODER_CHICKEN>(mmio, transcoder, TRANSCODER_CHICKEN::DscInsertSfAtEol{false});
 	regs::modify<TRANSCODER_CONF>(mmio, transcoder, TRANSCODER_CONF::Enable{true});
-	if (!wait_for(transcoder_off_timeout_us, [&] {
+	if (!ptl::wait_for(transcoder_off_timeout_us, [&] {
 		    return get<TRANSCODER_CONF::State>(regs::read<TRANSCODER_CONF>(mmio, transcoder));
 	    }))
 		lil_log(WARNING, "ptl: transcoder %u does not start\n", std::to_underlying(transcoder));
@@ -251,7 +240,7 @@ void disable_pipe(GpuImpl<G> *gpu, Transcoder transcoder) {
 		regs::modify<TRANSCODER_CHICKEN>(
 		    mmio, transcoder, TRANSCODER_CHICKEN::FecStallDisable{false}
 		);
-		if (!wait_for(transcoder_off_timeout_us, [&] {
+		if (!ptl::wait_for(transcoder_off_timeout_us, [&] {
 			    return !get<TRANSCODER_CONF::State>(regs::read<TRANSCODER_CONF>(mmio, transcoder));
 		    }))
 			lil_log(WARNING, "ptl: transcoder %u does not stop\n", std::to_underlying(transcoder));
@@ -260,7 +249,7 @@ void disable_pipe(GpuImpl<G> *gpu, Transcoder transcoder) {
 	// Linux: intel_vrr.c, intel_vrr_transcoder_disable() and intel_vrr_tg_disable()
 	if (get<TRANSCODER_VRR_CTL::Enable>(regs::read<TRANSCODER_VRR_CTL>(mmio, transcoder))) {
 		regs::modify<TRANSCODER_VRR_CTL>(mmio, transcoder, TRANSCODER_VRR_CTL::Enable{false});
-		if (!wait_for(vrr_off_timeout_us, [&] {
+		if (!ptl::wait_for(vrr_off_timeout_us, [&] {
 			    return !get<TRANSCODER_VRR_STATUS::EnableLive>(
 			        regs::read<TRANSCODER_VRR_STATUS>(mmio, transcoder)
 			    );
