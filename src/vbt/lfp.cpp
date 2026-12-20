@@ -38,9 +38,14 @@ std::optional<LfpPanelData> lfp_panel_data(const Bdb &bdb, Panel panel) {
 		return std::nullopt;
 	}
 
+	const uint8_t *pnp_id = nullptr;
+	if (ptrs->get<LfpDataPtrs::PnpIdSize>(panel) == LfpPanelData::pnp_id_size)
+		pnp_id = locate(ptrs->get<LfpDataPtrs::PnpIdOffset>(panel), LfpPanelData::pnp_id_size);
+
 	return LfpPanelData{
 	    .fp_timing = {fp, fp_size, bdb.version()},
 	    .dtd = dtd,
+	    .pnp_id = pnp_id,
 	};
 }
 

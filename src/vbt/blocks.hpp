@@ -684,9 +684,16 @@ struct LfpPanelData {
 	// The size of an EDID detailed timing descriptor.
 	static constexpr size_t dtd_size = 18;
 
+	// The size of the panel's PnP ID: the EDID's manufacturer, product code, serial number and
+	// week and year of manufacture.
+	static constexpr size_t pnp_id_size = 10;
+
 	View<FpTiming, BlockView<LfpData>::versions> fp_timing;
 	// The panel's mode, as an EDID detailed timing descriptor of dtd_size bytes.
 	const uint8_t *dtd;
+	// The panel's PnP ID of pnp_id_size bytes, laid out like bytes 8 to 17 of an EDID; nullptr if
+	// the table has another size or lies outside the block.
+	const uint8_t *pnp_id;
 };
 
 // The tables of a panel, if the LFP data table pointers place them inside the LFP data block.
