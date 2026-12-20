@@ -135,6 +135,8 @@ struct PlaneOps<G> : LilPlane {
 	static std::span<uint32_t> formats();
 
 	bool set_surface(GpuImpl<G> *gpu, GpuAddr address, GpuAddr line_stride);
+	// Whether the plane has yet to latch the surface of the last set_surface().
+	bool surface_pending(GpuImpl<G> *gpu);
 };
 
 template <Generation G>

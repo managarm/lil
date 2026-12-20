@@ -137,4 +137,14 @@ bool PlaneOps<G>::set_surface(GpuImpl<G> *gpu, GpuAddr address, GpuAddr line_str
 	return true;
 }
 
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+bool PlaneOps<G>::surface_pending(GpuImpl<G> *gpu) {
+	const auto &state = gpu->pipes[pipe_id];
+	if (!state.plane_enabled)
+		return false;
+	auto live = regs::read<PLANE_SURFLIVE>(gpu->mmio(), static_cast<regs::Pipe>(pipe_id));
+	return regs::get<PLANE_SURFLIVE::BaseAddress>(live) != state.surface;
+}
+
 template struct PlaneOps<Generation::PantherLake>;
