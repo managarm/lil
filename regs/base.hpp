@@ -34,6 +34,7 @@ enum class Generation : uint8_t {
 	GeminiLake,
 	KabyLake,
 	CoffeeLake,
+	PantherLake,
 };
 
 // A set of generations
@@ -72,6 +73,7 @@ inline constexpr Gens SKL = Generation::Skylake;
 inline constexpr Gens GLK = Generation::GeminiLake;
 inline constexpr Gens KBL = Generation::KabyLake;
 inline constexpr Gens CFL = Generation::CoffeeLake;
+inline constexpr Gens PTL = Generation::PantherLake;
 
 #pragma mark - Index types
 
@@ -136,11 +138,11 @@ inline constexpr auto all = detail::values_on<T, G>();
 
 #pragma mark - Indices
 
-enum class Pipe : uint8_t { A, B, C };
+enum class Pipe : uint8_t { A, B, C, D };
 
 template <>
 struct IndexValues<Pipe> {
-	static constexpr IndexValue values[] = {{"A"}, {"B"}, {"C", ~SNB}};
+	static constexpr IndexValue values[] = {{"A"}, {"B"}, {"C", ~SNB}, {"D", PTL}};
 };
 
 #pragma mark - Addresses
@@ -173,7 +175,8 @@ struct PerBuilder {
 };
 
 // One instance per value of Index: per<Pipe>(0x70184).stride(0x1000), or every offset in the
-// order of the index values: per<PchDpll>({0xC6040, 0xC6048}).
+// order of the index values: per<PchDpll>({0xC6040, 0xC6048}). The list may stop before the last
+// index values if none of the register's generations has them.
 template <typename Index>
 constexpr PerBuilder<Index> per(uint32_t first) {
 	return {first};
@@ -181,7 +184,7 @@ constexpr PerBuilder<Index> per(uint32_t first) {
 
 template <typename Index, size_t N>
 constexpr Addresses<Index, N> per(const uint32_t (&offsets)[N]) {
-	static_assert(N == index_count<Index>, "per<Index>({...}) needs one offset per index value");
+	static_assert(N <= index_count<Index>, "per<Index>({...}) has more offsets than index values");
 	Addresses<Index, N> out{};
 	for (size_t i = 0; i < N; ++i)
 		out.offsets[i] = offsets[i];
@@ -407,6 +410,7 @@ void field_array_instance_lies_beyond_bit_31();
 void fields_overlap();
 void register_has_no_generations();
 void register_address_is_not_a_dword_aligned_mmio_offset();
+void register_has_no_address_for_an_index_value_of_its_generations();
 void registers_share_an_address();
 } // namespace error
 
@@ -485,6 +489,12 @@ consteval bool check_register() {
 	for (uint32_t offset : Reg::addresses.offsets) {
 		if (offset % 4 != 0 || offset > 0xFFFFFF)
 			error::register_address_is_not_a_dword_aligned_mmio_offset();
+	}
+	if constexpr (!std::is_void_v<index_t<Reg>>) {
+		for (size_t i = Reg::addresses.size(); i < index_count<index_t<Reg>>; ++i) {
+			if (IndexValues<index_t<Reg>>::values[i].gens.mask & Reg::gens.mask)
+				error::register_has_no_address_for_an_index_value_of_its_generations();
+		}
 	}
 
 	for_each_field<typename Reg::fields>([]<typename F>() {

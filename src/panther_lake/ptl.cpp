@@ -1,0 +1,139 @@
+#include <lil/imports.h>
+#include <lil/intel.h>
+
+#include "src/connector.hpp"
+#include "src/crtc.hpp"
+#include "src/gpu.hpp"
+#include "src/gtt.hpp"
+#include "src/panther_lake/ptl.hpp"
+
+namespace {
+
+// The graphics GTT memory size in GGC, as 1 MiB << value; 0 means no GTT. Linux:
+// xe/xe_ggtt.c, probe_gsm_size()
+constexpr uint16_t pci_ggc = 0x50;
+
+size_t gtt_size(Gpu *gpu) {
+	auto ggms = (gpu->pci_read<uint16_t>(pci_ggc) >> 6) & 0b11;
+	return ggms ? size_t{1} << (20 + ggms) : 0;
+}
+
+// The entries hold the address in bits 45:12. Linux: xe/regs/xe_gtt_defs.h,
+// GEN12_GGTT_PTE_ADDR_MASK
+constexpr unsigned gtt_address_bits = 46;
+
+// Compares the firmware's state with the configuration of the EDID mode that it runs, if any.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void verify_boot_state(GpuImpl<G> *gpu) {
+	const auto &state = gpu->boot_state;
+	if (!state.transcoder || !state.transcoder_enabled) {
+		lil_log(INFO, "ptl: the firmware left the eDP panel off\n");
+		return;
+	}
+
+	const auto &modes = gpu->edp_modes;
+	for (size_t i = 0; i < gpu->num_edp_modes; i++) {
+		auto config = ptl::compute_config(modes[i]);
+		if (!config || config->timings != state.timings)
+			continue;
+		lil_log(
+		    INFO,
+		    "ptl: the firmware runs EDID mode %dx%d at %u kHz\n",
+		    modes[i].hactive,
+		    modes[i].vactive,
+		    modes[i].clock
+		);
+		if (ptl::verify(*config, state))
+			lil_log(INFO, "ptl: the firmware's state matches the computed configuration\n");
+		return;
+	}
+	lil_log(WARNING, "ptl: the firmware's timings are not those of an EDID mode\n");
+}
+
+} // namespace
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void GpuOps<G>::gtt_clear() {
+	gtt::clear64(this);
+}
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void GpuOps<G>::gtt_map(uint64_t host, GpuAddr gpu_addr) {
+	gtt::map64(this, host, gpu_addr, gtt_address_bits);
+}
+
+template struct GpuOps<Generation::PantherLake>;
+
+namespace ptl {
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+bool init_gpu(GpuImpl<G> *gpu) {
+	uintptr_t base = 0;
+	uintptr_t len = 0;
+	lil_get_bar(gpu->dev, 0, &base, &len);
+	gpu->mmio_start = base;
+
+	// The registers take the lower half of BAR 0 and the GTT the upper half.
+	gpu->gtt_address = base + len / 2;
+	gpu->gtt_size = gtt_size(gpu);
+	if (!gpu->gtt_size || gpu->gtt_size > len / 2) {
+		lil_log(
+		    ERROR, "ptl: %zu bytes of GTT do not fit into the %zu byte BAR 0\n", gpu->gtt_size, len
+		);
+		return false;
+	}
+
+	// BAR 2 exposes stolen memory rather than a GTT aperture. Linux: i915/gt/intel_ggtt.c,
+	// gen8_gmch_probe()
+	gpu->vram = 0;
+
+	if (!gpu->bdb) {
+		lil_log(ERROR, "ptl: no usable VBT\n");
+		return false;
+	}
+
+	// Display C-states and PSR may power parts of the display down, so they are turned off before
+	// anything else touches it, but not before init can no longer fail.
+	quiesce(gpu);
+
+	auto edp = vbt_edp_port(*gpu->bdb);
+	gpu->num_connectors = edp ? 1 : 0;
+	gpu->connectors = Connector<G>::allocate(gpu->num_connectors);
+	if (edp) {
+		gpu->edp = *edp;
+
+		auto &con = gpu->connectors[0];
+		con.id = 0;
+		con.type = EDP;
+		con.ddi_id = DDI_A;
+		con.aux_ch = AUX_CH_A;
+		con.crtc = Crtc<G>::create(&con, 0, TRANSCODER_A, false);
+
+		power_up_edp_aux(gpu);
+		gpu->num_edp_modes = read_edid_modes(gpu, gpu->edp_modes.data(), gpu->edp_modes.size());
+	} else {
+		lil_log(WARNING, "ptl: the VBT has no eDP panel on port A; no outputs are supported\n");
+	}
+
+	gpu->boot_state = read_hw_state(gpu);
+	log_hw_state(gpu->boot_state);
+	if (edp)
+		verify_boot_state(gpu);
+
+	// The first disable() turns off the firmware's plane.
+	if (gpu->boot_state.transcoder)
+		gpu->pipes[std::to_underlying(*gpu->boot_state.transcoder)].plane_enabled =
+		    gpu->boot_state.plane.enabled;
+
+	gpu->scanout_needs_flush = true;
+
+	return true;
+}
+
+template bool init_gpu(GpuImpl<Generation::PantherLake> *);
+
+} // namespace ptl

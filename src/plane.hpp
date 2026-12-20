@@ -44,5 +44,13 @@ private:
 			*count = supported.size();
 			return supported.data();
 		};
+
+		if constexpr (requires(PlaneOps<G> &ops, GpuImpl<G> *gpu) { ops.surface_pending(gpu); }) {
+			this->update_pending = [](LilGpu *gpu, LilPlane *plane) {
+				return from(plane)->surface_pending(GpuImpl<G>::from(gpu));
+			};
+		} else {
+			this->update_pending = nullptr;
+		}
 	}
 };

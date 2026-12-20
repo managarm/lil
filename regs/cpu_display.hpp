@@ -5,6 +5,7 @@
 // SNB: IHD-OS-V3 Pt2-05 11, Display Registers – CPU Registers
 // IVB: IHD-OS-V3 Pt3-05 12, North Display Engine Registers
 // KBL: IHD-OS-KBL-Vol 2c-1.17, Command Reference: Registers, Part 2
+// PTL: Linux v7.3, drivers/gpu/drm/i915/display/ (cited per register)
 
 #include <stdint.h>
 
@@ -18,6 +19,25 @@ enum class LpWatermark : uint8_t { WM1, WM2, WM3 };
 template <>
 struct IndexValues<LpWatermark> {
 	static constexpr IndexValue values[] = {{"WM1"}, {"WM2"}, {"WM3"}};
+};
+
+// The transcoders of PTL, each of which feeds the pipe of the same index. There is no eDP
+// transcoder.
+enum class Transcoder : uint8_t { A, B, C, D };
+
+template <>
+struct IndexValues<Transcoder> {
+	static constexpr IndexValue values[] = {{"A", PTL}, {"B", PTL}, {"C", PTL}, {"D", PTL}};
+};
+
+// The common timing generators, which transcoders A and B can be secondaries of.
+//
+// PTL: intel_cmtg.c
+enum class Cmtg : uint8_t { A, B };
+
+template <>
+struct IndexValues<Cmtg> {
+	static constexpr IndexValue values[] = {{"A", PTL}, {"B", PTL}};
 };
 
 } // namespace regs
@@ -293,17 +313,332 @@ struct VSYNC : Like<VSYNC, HBLANK> {
 //
 // SNB: IHD-OS-V3 Pt2-05 11, 3.1.7 PIPEASRC, p. 99
 // IVB: IHD-OS-V3 Pt3-05 12, 4.1.7 SRCSZ, p. 72
+// PTL: intel_display_regs.h, PIPESRC
 struct SRCSZ : Register<SRCSZ> {
-	static constexpr Gens gens = SNB | IVB;
+	static constexpr Gens gens = SNB | IVB | PTL;
 	static constexpr auto addresses = per<Pipe>(0x6001C).stride(0x1000);
 
-	struct Width : Field<uint16_t, bits(27, 16)> {};
-	struct Height : Field<uint16_t, bits(11, 0)> {};
+	struct Width : Field<uint16_t, bits(27, 16).on(SNB | IVB), bits(31, 16).on(PTL)> {};
+	struct Height : Field<uint16_t, bits(11, 0).on(SNB | IVB), bits(15, 0).on(PTL)> {};
 
 	using fields = FieldList<Width, Height>;
 };
 
 static_assert(check<HTOTAL, HBLANK, HSYNC, VTOTAL, VBLANK, VSYNC, SRCSZ>());
+
+#pragma mark - Transcoder timings
+
+// Transcoder horizontal total
+//
+// The timing registers of a transcoder hold each count of pixels or lines minus 1, like those of
+// the pipes of SNB and IVB.
+//
+// PTL: intel_display_regs.h, TRANS_HTOTAL
+struct TRANSCODER_HTOTAL : Register<TRANSCODER_HTOTAL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60000).stride(0x1000);
+
+	// Active and blank pixels together.
+	struct Total : Field<uint16_t, bits(31, 16)> {};
+	struct Active : Field<uint16_t, bits(15, 0)> {};
+
+	using fields = FieldList<Total, Active>;
+};
+
+// Transcoder horizontal blank, from the first blank pixel to the last.
+//
+// PTL: intel_display_regs.h, TRANS_HBLANK
+struct TRANSCODER_HBLANK : Register<TRANSCODER_HBLANK> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60004).stride(0x1000);
+
+	struct End : Field<uint16_t, bits(31, 16)> {};
+	struct Start : Field<uint16_t, bits(15, 0)> {};
+
+	using fields = FieldList<End, Start>;
+};
+
+// Transcoder horizontal sync
+//
+// PTL: intel_display_regs.h, TRANS_HSYNC
+struct TRANSCODER_HSYNC : Like<TRANSCODER_HSYNC, TRANSCODER_HBLANK> {
+	static constexpr auto addresses = per<Transcoder>(0x60008).stride(0x1000);
+};
+
+// Transcoder vertical total
+//
+// PTL: intel_display_regs.h, TRANS_VTOTAL
+struct TRANSCODER_VTOTAL : Like<TRANSCODER_VTOTAL, TRANSCODER_HTOTAL> {
+	static constexpr auto addresses = per<Transcoder>(0x6000C).stride(0x1000);
+};
+
+// Transcoder vertical blank
+//
+// The hardware ignores Start: vertical blank starts TRANS_SET_CONTEXT_LATENCY lines after the
+// active area. Linux writes 1 there (intel_display.c, intel_set_transcoder_timings()).
+//
+// PTL: intel_display_regs.h, TRANS_VBLANK
+struct TRANSCODER_VBLANK : Like<TRANSCODER_VBLANK, TRANSCODER_HBLANK> {
+	static constexpr auto addresses = per<Transcoder>(0x60010).stride(0x1000);
+};
+
+// Transcoder vertical sync
+//
+// PTL: intel_display_regs.h, TRANS_VSYNC
+struct TRANSCODER_VSYNC : Like<TRANSCODER_VSYNC, TRANSCODER_HBLANK> {
+	static constexpr auto addresses = per<Transcoder>(0x60014).stride(0x1000);
+};
+
+static_assert(check<
+              TRANSCODER_HTOTAL,
+              TRANSCODER_HBLANK,
+              TRANSCODER_HSYNC,
+              TRANSCODER_VTOTAL,
+              TRANSCODER_VBLANK,
+              TRANSCODER_VSYNC>());
+
+#pragma mark - Transcoder configuration
+
+// Transcoder DDI function control: the port that the transcoder drives, and how.
+//
+// PTL: intel_display_regs.h, TRANS_DDI_FUNC_CTL
+struct TRANSCODER_DDI_FUNC_CTL : Register<TRANSCODER_DDI_FUNC_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60400).stride(0x1000);
+
+	enum class Mode : uint8_t {
+		Hdmi = 0b000,
+		Dvi = 0b001,
+		DpSst = 0b010,
+		DpMst = 0b011,
+		Dp128b132b = 0b100,
+	};
+
+	enum class BitsPerColor : uint8_t {
+		Eight = 0b000,
+		Ten = 0b001,
+		Six = 0b010,
+		Twelve = 0b011,
+	};
+
+	struct Enable : Field<bool, bit(31)> {};
+	// The port, as its index plus 1 (port A is 1); 0 selects none.
+	struct Port : Field<uint8_t, bits(30, 27)> {};
+	struct ModeSelect : Field<Mode, bits(26, 24)> {};
+	struct Bpc : Field<BitsPerColor, bits(22, 20)> {};
+	// Set for active high sync pulses.
+	struct VsyncHigh : Field<bool, bit(17)> {};
+	struct HsyncHigh : Field<bool, bit(16)> {};
+	// The DisplayPort lanes, minus 1.
+	struct PortWidth : Field<uint8_t, bits(3, 1)> {};
+
+	using fields = FieldList<Enable, Port, ModeSelect, Bpc, VsyncHigh, HsyncHigh, PortWidth>;
+};
+
+// Transcoder configuration
+//
+// PTL: intel_display_regs.h, TRANSCONF
+struct TRANSCODER_CONF : Register<TRANSCODER_CONF> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x70008).stride(0x1000);
+
+	struct Enable : Field<bool, bit(31)> {};
+	// Whether the transcoder actually runs, which lags Enable until it has stopped.
+	struct State : RoField<bool, bit(30)> {};
+
+	using fields = FieldList<Enable, State>;
+};
+
+static_assert(check<TRANSCODER_DDI_FUNC_CTL, TRANSCODER_CONF>());
+
+#pragma mark - Pipe configuration
+
+// Pipe miscellaneous configuration
+//
+// PTL: intel_display_regs.h, PIPE_MISC
+struct PIPE_MISC : Register<PIPE_MISC> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x70030).stride(0x1000);
+
+	enum class BitsPerColor : uint8_t {
+		Eight = 0b000,
+		Ten = 0b001,
+		Six = 0b010,
+		Twelve = 0b100,
+	};
+
+	// The bits per color of the port's output, which the pipe dithers down to if enabled.
+	struct Bpc : Field<BitsPerColor, bits(7, 5)> {};
+	struct DitheringEnable : Field<bool, bit(4)> {};
+
+	using fields = FieldList<Bpc, DitheringEnable>;
+};
+
+// Pipe frame counter, which counts up at the start of each vertical blank.
+//
+// PTL: intel_display_regs.h, PIPE_FRMCOUNT_G4X
+struct PIPE_FRMCOUNT : Register<PIPE_FRMCOUNT> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x70040).stride(0x1000);
+	static constexpr Access access = Access::RO;
+
+	struct Count : Field<uint32_t, bits(31, 0)> {};
+
+	using fields = FieldList<Count>;
+};
+
+static_assert(check<PIPE_MISC, PIPE_FRMCOUNT>());
+
+#pragma mark - Pipe scalers
+
+// Pipe scaler control of scaler N (1 or 2) of a pipe
+//
+// PTL: intel_display_regs.h, SKL_PS_CTRL
+template <unsigned N>
+struct PS_CTRL : Register<PS_CTRL<N>> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x68180 + (N - 1) * 0x100).stride(0x800);
+
+	struct Enable : Register<PS_CTRL<N>>::template Field<bool, bit(31)> {};
+
+	using fields = FieldList<Enable>;
+};
+
+// Pipe scaler window size, which arms the scaler's other registers.
+//
+// PTL: intel_display_regs.h, SKL_PS_WIN_SZ
+template <unsigned N>
+struct PS_WIN_SZ : Register<PS_WIN_SZ<N>> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x68174 + (N - 1) * 0x100).stride(0x800);
+
+	struct Width : Register<PS_WIN_SZ<N>>::template Field<uint16_t, bits(31, 16)> {};
+	struct Height : Register<PS_WIN_SZ<N>>::template Field<uint16_t, bits(15, 0)> {};
+
+	using fields = FieldList<Width, Height>;
+};
+
+static_assert(check<PS_CTRL<1>, PS_CTRL<2>, PS_WIN_SZ<1>, PS_WIN_SZ<2>>());
+
+#pragma mark - Common timing generators
+
+// Common timing generator control
+//
+// PTL: intel_cmtg_regs.h, TRANS_CMTG_CTL
+struct TRANS_CMTG_CTL : Register<TRANS_CMTG_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Cmtg>({0x6FA88, 0x6FB88});
+
+	struct Enable : Field<bool, bit(31)> {};
+
+	using fields = FieldList<Enable>;
+};
+
+static_assert(check<TRANS_CMTG_CTL>());
+
+#pragma mark - Panel self refresh
+
+// PSR1 control
+//
+// PTL: intel_psr_regs.h, EDP_PSR_CTL
+struct EDP_PSR_CTL : Register<EDP_PSR_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60800).stride(0x1000);
+
+	struct Enable : Field<bool, bit(31)> {};
+
+	using fields = FieldList<Enable>;
+};
+
+// PSR1 status
+//
+// PTL: intel_psr_regs.h, EDP_PSR_STATUS
+struct EDP_PSR_STATUS : Register<EDP_PSR_STATUS> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60840).stride(0x1000);
+	static constexpr Access access = Access::RO;
+
+	// 0 once PSR has been exited.
+	struct State : Field<uint8_t, bits(31, 29)> {};
+
+	using fields = FieldList<State>;
+};
+
+// PSR2 (selective update) control
+//
+// PTL: intel_psr_regs.h, EDP_PSR2_CTL
+struct EDP_PSR2_CTL : Register<EDP_PSR2_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60900).stride(0x1000);
+
+	struct Enable : Field<bool, bit(31)> {};
+
+	using fields = FieldList<Enable>;
+};
+
+// PSR2 status
+//
+// PTL: intel_psr_regs.h, EDP_PSR2_STATUS
+struct EDP_PSR2_STATUS : Register<EDP_PSR2_STATUS> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60940).stride(0x1000);
+	static constexpr Access access = Access::RO;
+
+	// 0 once PSR2 has been exited.
+	struct State : Field<uint8_t, bits(31, 28)> {};
+
+	using fields = FieldList<State>;
+};
+
+// Transcoder DisplayPort 2 control, which holds the panel replay enable.
+//
+// PTL: intel_display_regs.h, TRANS_DP2_CTL
+struct TRANSCODER_DP2_CTL : Register<TRANSCODER_DP2_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x600A0).stride(0x1000);
+
+	struct PanelReplayEnable : Field<bool, bit(30)> {};
+
+	using fields = FieldList<PanelReplayEnable>;
+};
+
+static_assert(
+    check<EDP_PSR_CTL, EDP_PSR_STATUS, EDP_PSR2_CTL, EDP_PSR2_STATUS, TRANSCODER_DP2_CTL>()
+);
+
+#pragma mark - Frame buffer compression
+
+// Frame buffer compression control, of the compressor of the same index as the pipe.
+//
+// PTL: intel_fbc_regs.h, ILK_DPFC_CONTROL
+struct DPFC_CONTROL : Register<DPFC_CONTROL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x43208).stride(0x40);
+
+	struct Enable : Field<bool, bit(31)> {};
+
+	using fields = FieldList<Enable>;
+};
+
+static_assert(check<DPFC_CONTROL>());
+
+#pragma mark - Display C-states
+
+// Display C-state enable; DC5 and deeper states need the DMC firmware.
+//
+// PTL: intel_display_regs.h, DC_STATE_EN
+struct DC_STATE_EN : Register<DC_STATE_EN> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x45504);
+
+	struct Dc9 : Field<bool, bit(3)> {};
+	// 0: none, 1: up to DC5, 2: up to DC6, 3: up to DC3CO.
+	struct UpTo : Field<uint8_t, bits(1, 0)> {};
+
+	using fields = FieldList<Dc9, UpTo>;
+};
+
+static_assert(check<DC_STATE_EN>());
 
 #pragma mark - Pipe M/N values
 
@@ -447,8 +782,9 @@ static_assert(check<PIPE_CONF>());
 //
 // SNB: IHD-OS-V3 Pt2-05 11, 4.6.1 CURACNTR, p. 155
 // IVB: IHD-OS-V3 Pt3-05 12, 5.2.1 CUR_CTL, p. 107
+// PTL: intel_cursor_regs.h, CURCNTR
 struct CUR_CTL : Register<CUR_CTL> {
-	static constexpr Gens gens = SNB | IVB;
+	static constexpr Gens gens = SNB | IVB | PTL;
 	static constexpr auto addresses = per<Pipe>(0x70080).stride(0x1000);
 
 	// The cursor mode is split into bit 5 and bits 2:0; 0 in both disables the cursor, which then
@@ -463,8 +799,9 @@ struct CUR_CTL : Register<CUR_CTL> {
 //
 // SNB: IHD-OS-V3 Pt2-05 11, 4.6.2 CURABASE, p. 158
 // IVB: IHD-OS-V3 Pt3-05 12, 5.2.2 CUR_BASE, p. 109
+// PTL: intel_cursor_regs.h, CURBASE
 struct CUR_BASE : Register<CUR_BASE> {
-	static constexpr Gens gens = SNB | IVB;
+	static constexpr Gens gens = SNB | IVB | PTL;
 	static constexpr auto addresses = per<Pipe>(0x70084).stride(0x1000);
 
 	// Graphics address of the cursor image, which must be 4 KiB aligned and linear.
@@ -537,8 +874,9 @@ struct PRI_LINOFF : Register<PRI_LINOFF> {
 // SNB: IHD-OS-V3 Pt2-05 11, 4.8.3 DSPASTRIDE, p. 171
 // IVB: IHD-OS-V3 Pt3-05 12, 5.3.3 PRI_STRIDE, p. 119
 // KBL: IHD-OS-KBL-Vol 2c-1.17, PLANE_STRIDE_?_A, p. 603
+// PTL: skl_universal_plane_regs.h, PLANE_STRIDE
 struct PRI_STRIDE : Register<PRI_STRIDE> {
-	static constexpr Gens gens = SNB | IVB | KBL;
+	static constexpr Gens gens = SNB | IVB | KBL | PTL;
 	static constexpr auto addresses = per<Pipe>(0x70188).stride(0x1000);
 
 	// Stride in bytes, at most 32 KiB. It must be a multiple of 64 bytes for linear memory and of
@@ -547,8 +885,10 @@ struct PRI_STRIDE : Register<PRI_STRIDE> {
 
 	// Stride in units: 64 bytes for linear memory, the tile width for tiled memory (512 bytes for
 	// X tiles, 128 bytes for legacy Y tiles; Yf tiles depend on the pixel format). At most 32 KiB
-	// and 8K pixels; the PRM lists the maximum number of tiles per tiling and pixel format.
-	struct StrideUnits : Field<uint16_t, bits(9, 0).on(KBL)> {};
+	// and 8K pixels; the PRM lists the maximum number of tiles per tiling and pixel format. On
+	// PTL, linear memory allows up to 128 KiB and 64K pixels (Linux: skl_universal_plane.c,
+	// adl_plane_max_stride()).
+	struct StrideUnits : Field<uint16_t, bits(9, 0).on(KBL), bits(11, 0).on(PTL)> {};
 
 	using fields = FieldList<Stride, StrideUnits>;
 };
@@ -567,8 +907,9 @@ struct PRI_STRIDE : Register<PRI_STRIDE> {
 // SNB: IHD-OS-V3 Pt2-05 11, 4.8.4 DSPASURF, p. 171
 // IVB: IHD-OS-V3 Pt3-05 12, 5.3.4 PRI_SURF, p. 120
 // KBL: IHD-OS-KBL-Vol 2c-1.17, PLANE_SURF_?_A, p. 607
+// PTL: skl_universal_plane_regs.h, PLANE_SURF
 struct PRI_SURF : Register<PRI_SURF> {
-	static constexpr Gens gens = SNB | IVB | KBL;
+	static constexpr Gens gens = SNB | IVB | KBL | PTL;
 	static constexpr auto addresses = per<Pipe>(0x7019C).stride(0x1000);
 
 	enum class FlipSource : uint8_t {
@@ -603,20 +944,152 @@ struct PRI_SURF : Register<PRI_SURF> {
 // SNB: IHD-OS-V3 Pt2-05 11, 4.8.5 DSPATILEOFF, p. 172
 // IVB: IHD-OS-V3 Pt3-05 12, 5.3.5 PRI_TILEOFF, p. 121
 // KBL: IHD-OS-KBL-Vol 2c-1.17, PLANE_OFFSET_?_A, p. 593
+// PTL: skl_universal_plane_regs.h, PLANE_OFFSET
 struct PRI_TILEOFF : Register<PRI_TILEOFF> {
-	static constexpr Gens gens = SNB | IVB | KBL;
+	static constexpr Gens gens = SNB | IVB | KBL | PTL;
 	static constexpr auto addresses = per<Pipe>(0x701A4).stride(0x1000);
 
 	// Vertical offset in lines. On KBL, it must be even for YUV 4:2:2 and 4:2:0 formats with 90
 	// or 270 degree rotation.
-	struct StartY : Field<uint16_t, bits(27, 16).on(SNB | IVB), bits(28, 16).on(KBL)> {};
+	struct StartY
+	: Field<uint16_t, bits(27, 16).on(SNB | IVB), bits(28, 16).on(KBL), bits(31, 16).on(PTL)> {};
 	// Horizontal offset in pixels. On KBL, it must be even for YUV 4:2:2 and 4:2:0 formats with 0
 	// or 180 degree rotation.
-	struct StartX : Field<uint16_t, bits(11, 0).on(SNB | IVB), bits(12, 0).on(KBL)> {};
+	struct StartX
+	: Field<uint16_t, bits(11, 0).on(SNB | IVB), bits(12, 0).on(KBL), bits(15, 0).on(PTL)> {};
 
 	using fields = FieldList<StartY, StartX>;
 };
 
 static_assert(check<PRI_CTL, PRI_LINOFF, PRI_STRIDE, PRI_SURF, PRI_TILEOFF>());
+
+#pragma mark - Universal planes
+
+// Plane control of the universal planes, of which lil uses plane 1 as the primary plane.
+// PRI_STRIDE, PRI_SURF and PRI_TILEOFF describe plane 1's PLANE_STRIDE, PLANE_SURF and
+// PLANE_OFFSET.
+//
+// PTL: skl_universal_plane_regs.h, PLANE_CTL
+struct PLANE_CTL : Register<PLANE_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x70180).stride(0x1000);
+
+	enum class PixelFormat : uint8_t {
+		// 32 bits per pixel: X, R, G, B from the most significant byte; DRM's XRGB8888. RgbxOrder
+		// swaps R and B.
+		Xrgb8888 = 0b01000,
+	};
+
+	enum class Tiling : uint8_t {
+		Linear = 0b000,
+		X = 0b001,
+		Y = 0b100,
+		Tile4 = 0b101,
+	};
+
+	struct Enable : Field<bool, bit(31)> {};
+	// Memory arbitration slots. Linux only programs them on display version 13, as a workaround
+	// (skl_universal_plane.c, skl_plane_ctl(), Wa_22012358565), and leaves them 0 on PTL.
+	struct ArbSlots : Field<uint8_t, bits(30, 28)> {};
+	struct Format : Field<PixelFormat, bits(27, 23)> {};
+	struct RgbxOrder : Field<bool, bit(20)> {};
+	struct TiledSurface : Field<Tiling, bits(12, 10)> {};
+	// In units of 90 degrees.
+	struct Rotation : Field<uint8_t, bits(1, 0)> {};
+
+	using fields = FieldList<Enable, ArbSlots, Format, RgbxOrder, TiledSurface, Rotation>;
+};
+
+// Plane color control
+//
+// PTL: skl_universal_plane_regs.h, PLANE_COLOR_CTL
+struct PLANE_COLOR_CTL : Register<PLANE_COLOR_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x701CC).stride(0x1000);
+
+	struct PlaneGammaDisable : Field<bool, bit(13)> {};
+
+	using fields = FieldList<PlaneGammaDisable>;
+};
+
+// Plane position within the pipe
+//
+// PTL: skl_universal_plane_regs.h, PLANE_POS
+struct PLANE_POS : Register<PLANE_POS> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x7018C).stride(0x1000);
+
+	struct Y : Field<uint16_t, bits(31, 16)> {};
+	struct X : Field<uint16_t, bits(15, 0)> {};
+
+	using fields = FieldList<Y, X>;
+};
+
+// Plane size, in pixels and lines minus 1.
+//
+// PTL: skl_universal_plane_regs.h, PLANE_SIZE
+struct PLANE_SIZE : Register<PLANE_SIZE> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x70190).stride(0x1000);
+
+	struct Height : Field<uint16_t, bits(31, 16)> {};
+	struct Width : Field<uint16_t, bits(15, 0)> {};
+
+	using fields = FieldList<Height, Width>;
+};
+
+// The surface address that plane 1 scans out, which follows PRI_SURF at the vertical blank after
+// it was written.
+//
+// PTL: skl_universal_plane_regs.h, PLANE_SURFLIVE
+struct PLANE_SURFLIVE : Register<PLANE_SURFLIVE> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x701AC).stride(0x1000);
+	static constexpr Access access = Access::RO;
+
+	struct BaseAddress : Field<uint32_t, bits(31, 12).in_place()> {};
+
+	using fields = FieldList<BaseAddress>;
+};
+
+// PLANE_CTL of plane N (2 to 5) of a pipe, which lil leaves disabled.
+//
+// PTL: skl_universal_plane_regs.h, PLANE_CTL
+template <unsigned N>
+struct PLANE_CTL_N : Like<PLANE_CTL_N<N>, PLANE_CTL> {
+	static constexpr auto addresses = per<Pipe>(0x70180 + (N - 1) * 0x100).stride(0x1000);
+};
+
+// PLANE_SURF of plane N (2 to 5) of a pipe; writing it arms the plane's other registers.
+//
+// PTL: skl_universal_plane_regs.h, PLANE_SURF
+template <unsigned N>
+struct PLANE_SURF_N : Register<PLANE_SURF_N<N>> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x7019C + (N - 1) * 0x100).stride(0x1000);
+
+	struct BaseAddress
+	: Register<PLANE_SURF_N<N>>::template Field<uint32_t, bits(31, 12).in_place()> {};
+
+	using fields = FieldList<BaseAddress>;
+};
+
+static_assert(check<
+              PLANE_CTL,
+              PLANE_COLOR_CTL,
+              PLANE_POS,
+              PLANE_SIZE,
+              PLANE_SURFLIVE,
+              PRI_STRIDE,
+              PRI_SURF,
+              PRI_TILEOFF,
+              PLANE_CTL_N<2>,
+              PLANE_CTL_N<3>,
+              PLANE_CTL_N<4>,
+              PLANE_CTL_N<5>,
+              PLANE_SURF_N<2>,
+              PLANE_SURF_N<3>,
+              PLANE_SURF_N<4>,
+              PLANE_SURF_N<5>>());
 
 } // namespace regs::cpu

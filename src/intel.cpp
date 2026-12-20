@@ -4,6 +4,7 @@
 #include "src/gpu.hpp"
 #include "src/ivy_bridge/ivb.hpp"
 #include "src/kaby_lake/kbl.hpp"
+#include "src/panther_lake/ptl.hpp"
 #include "src/pch.hpp"
 #include "src/pci.hpp"
 #include "src/vbt/vbt.hpp"
@@ -64,6 +65,29 @@ bool lil_init_gpu(LilGpu **ret, void *device, uint16_t pch_id) {
 			uint8_t prog_if = gpu->pci_read<uint8_t>(PCI_HDR_PROG_IF);
 			lil_assert(!prog_if);
 			kbl::init_gpu(gpu);
+			*ret = gpu;
+			return true;
+		}
+
+		// Linux: include/drm/intel/pciids.h, INTEL_PTL_IDS
+		case 0xB080:
+		case 0xB081:
+		case 0xB082:
+		case 0xB083:
+		case 0xB084:
+		case 0xB085:
+		case 0xB086:
+		case 0xB087:
+		case 0xB08F:
+		case 0xB090:
+		case 0xB0A0:
+		case 0xB0B0: {
+			auto gpu = create<Generation::PantherLake>(device, pch_id);
+			vbt::parse(gpu);
+			if (!ptl::init_gpu(gpu)) {
+				delete gpu;
+				return false;
+			}
 			*ret = gpu;
 			return true;
 		}
