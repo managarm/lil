@@ -12,6 +12,45 @@ constexpr size_t max_modes = 8;
 
 } // namespace
 
+namespace ptl {
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+size_t read_edid_modes(GpuImpl<G> *gpu, LilModeInfo *out, size_t max) {
+	auto aux = edp_aux<G>();
+	DisplayData edid = {};
+	if (auto err = dp_aux::read_edid_block(gpu, aux, 0, &edid); err != LIL_SUCCESS) {
+		lil_log(WARNING, "ptl: reading the eDP panel's EDID failed (error %d)\n", err);
+		return 0;
+	}
+
+	uint8_t extension[edid::block_size] = {};
+	const uint8_t *cta = nullptr;
+	if (edid.numExtensions && dp_aux::read_edid_block(gpu, aux, 1, extension) == LIL_SUCCESS
+	    && extension[0] == edid::cta_extension_tag)
+		cta = extension;
+
+	size_t count = edid::collect_modes(
+	    &edid, cta, 0_kHz, Hertz<Prefix::Kilo>{std::numeric_limits<uint32_t>::max()}, out, max
+	);
+	for (size_t i = 0; i < count; i++)
+		lil_log(
+		    INFO,
+		    "ptl: EDID mode %dx%d, %u kHz, %d bpc\n",
+		    out[i].hactive,
+		    out[i].vactive,
+		    out[i].clock,
+		    out[i].bpc
+		);
+	if (!count)
+		lil_log(WARNING, "ptl: the eDP panel's EDID has no usable mode\n");
+	return count;
+}
+
+template size_t read_edid_modes(GpuImpl<Generation::PantherLake> *, LilModeInfo *, size_t);
+
+} // namespace ptl
+
 template <Generation G>
     requires GenIn<G, regs::PTL>
 bool ConnectorOps<G>::connected(GpuImpl<G> *gpu) {
@@ -25,39 +64,13 @@ LilConnectorInfo ConnectorOps<G>::info(GpuImpl<G> *gpu) {
 	auto modes = static_cast<LilModeInfo *>(lil_malloc(sizeof(LilModeInfo) * max_modes));
 	memset(modes, 0, sizeof(LilModeInfo) * max_modes);
 
-	auto aux = ptl::edp_aux<G>();
-	DisplayData edid = {};
-	if (auto err = dp_aux::read_edid_block(gpu, aux, 0, &edid); err != LIL_SUCCESS) {
-		lil_log(WARNING, "ptl: reading the eDP panel's EDID failed (error %d)\n", err);
-		return {.num_modes = 0, .modes = modes};
+	size_t count = ptl::read_edid_modes(gpu, modes, max_modes);
+	size_t usable = 0;
+	for (size_t i = 0; i < count; i++) {
+		if (ptl::compute_config(modes[i]))
+			modes[usable++] = modes[i];
 	}
-
-	uint8_t extension[edid::block_size] = {};
-	const uint8_t *cta = nullptr;
-	if (edid.numExtensions && dp_aux::read_edid_block(gpu, aux, 1, extension) == LIL_SUCCESS
-	    && extension[0] == edid::cta_extension_tag)
-		cta = extension;
-
-	size_t count = edid::collect_modes(
-	    &edid,
-	    cta,
-	    0_kHz,
-	    Hertz<Prefix::Kilo>{std::numeric_limits<uint32_t>::max()},
-	    modes,
-	    max_modes
-	);
-	for (size_t i = 0; i < count; i++)
-		lil_log(
-		    INFO,
-		    "ptl: EDID mode %dx%d, %u kHz, %d bpc\n",
-		    modes[i].hactive,
-		    modes[i].vactive,
-		    modes[i].clock,
-		    modes[i].bpc
-		);
-	if (!count)
-		lil_log(WARNING, "ptl: the eDP panel's EDID has no usable mode\n");
-	return {.num_modes = static_cast<uint32_t>(count), .modes = modes};
+	return {.num_modes = static_cast<uint32_t>(usable), .modes = modes};
 }
 
 template struct ConnectorOps<Generation::PantherLake>;

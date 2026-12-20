@@ -22,6 +22,37 @@ size_t gtt_size(Gpu *gpu) {
 // GEN12_GGTT_PTE_ADDR_MASK
 constexpr unsigned gtt_address_bits = 46;
 
+// Compares the firmware's state with the configuration of the EDID mode that it runs, if any.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void verify_boot_state(GpuImpl<G> *gpu) {
+	const auto &state = gpu->boot_state;
+	if (!state.transcoder || !state.transcoder_enabled) {
+		lil_log(INFO, "ptl: the firmware left the eDP panel off\n");
+		return;
+	}
+
+	constexpr size_t max_modes = 8;
+	LilModeInfo modes[max_modes] = {};
+	size_t count = ptl::read_edid_modes(gpu, modes, max_modes);
+	for (size_t i = 0; i < count; i++) {
+		auto config = ptl::compute_config(modes[i]);
+		if (!config || config->timings != state.timings)
+			continue;
+		lil_log(
+		    INFO,
+		    "ptl: the firmware runs EDID mode %dx%d at %u kHz\n",
+		    modes[i].hactive,
+		    modes[i].vactive,
+		    modes[i].clock
+		);
+		if (ptl::verify(*config, state))
+			lil_log(INFO, "ptl: the firmware's state matches the computed configuration\n");
+		return;
+	}
+	lil_log(WARNING, "ptl: the firmware's timings are not those of an EDID mode\n");
+}
+
 } // namespace
 
 template <Generation G>
@@ -84,6 +115,11 @@ bool init_gpu(GpuImpl<G> *gpu) {
 	} else {
 		lil_log(WARNING, "ptl: the VBT has no eDP panel on port A; no outputs are supported\n");
 	}
+
+	gpu->boot_state = read_hw_state(gpu);
+	log_hw_state(gpu->boot_state);
+	if (edp)
+		verify_boot_state(gpu);
 
 	return true;
 }
