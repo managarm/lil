@@ -30,6 +30,16 @@ struct IndexValues<Transcoder> {
 	static constexpr IndexValue values[] = {{"A", PTL}, {"B", PTL}, {"C", PTL}, {"D", PTL}};
 };
 
+// The common timing generators, which transcoders A and B can be secondaries of.
+//
+// PTL: intel_cmtg.c
+enum class Cmtg : uint8_t { A, B };
+
+template <>
+struct IndexValues<Cmtg> {
+	static constexpr IndexValue values[] = {{"A", PTL}, {"B", PTL}};
+};
+
 } // namespace regs
 
 namespace regs::cpu {
@@ -464,7 +474,171 @@ struct PIPE_MISC : Register<PIPE_MISC> {
 	using fields = FieldList<Bpc, DitheringEnable>;
 };
 
-static_assert(check<PIPE_MISC>());
+// Pipe frame counter, which counts up at the start of each vertical blank.
+//
+// PTL: intel_display_regs.h, PIPE_FRMCOUNT_G4X
+struct PIPE_FRMCOUNT : Register<PIPE_FRMCOUNT> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x70040).stride(0x1000);
+	static constexpr Access access = Access::RO;
+
+	struct Count : Field<uint32_t, bits(31, 0)> {};
+
+	using fields = FieldList<Count>;
+};
+
+static_assert(check<PIPE_MISC, PIPE_FRMCOUNT>());
+
+#pragma mark - Pipe scalers
+
+// Pipe scaler control of scaler N (1 or 2) of a pipe
+//
+// PTL: intel_display_regs.h, SKL_PS_CTRL
+template <unsigned N>
+struct PS_CTRL : Register<PS_CTRL<N>> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x68180 + (N - 1) * 0x100).stride(0x800);
+
+	struct Enable : Register<PS_CTRL<N>>::template Field<bool, bit(31)> {};
+
+	using fields = FieldList<Enable>;
+};
+
+// Pipe scaler window size, which arms the scaler's other registers.
+//
+// PTL: intel_display_regs.h, SKL_PS_WIN_SZ
+template <unsigned N>
+struct PS_WIN_SZ : Register<PS_WIN_SZ<N>> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x68174 + (N - 1) * 0x100).stride(0x800);
+
+	struct Width : Register<PS_WIN_SZ<N>>::template Field<uint16_t, bits(31, 16)> {};
+	struct Height : Register<PS_WIN_SZ<N>>::template Field<uint16_t, bits(15, 0)> {};
+
+	using fields = FieldList<Width, Height>;
+};
+
+static_assert(check<PS_CTRL<1>, PS_CTRL<2>, PS_WIN_SZ<1>, PS_WIN_SZ<2>>());
+
+#pragma mark - Common timing generators
+
+// Common timing generator control
+//
+// PTL: intel_cmtg_regs.h, TRANS_CMTG_CTL
+struct TRANS_CMTG_CTL : Register<TRANS_CMTG_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Cmtg>({0x6FA88, 0x6FB88});
+
+	struct Enable : Field<bool, bit(31)> {};
+
+	using fields = FieldList<Enable>;
+};
+
+static_assert(check<TRANS_CMTG_CTL>());
+
+#pragma mark - Panel self refresh
+
+// PSR1 control
+//
+// PTL: intel_psr_regs.h, EDP_PSR_CTL
+struct EDP_PSR_CTL : Register<EDP_PSR_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60800).stride(0x1000);
+
+	struct Enable : Field<bool, bit(31)> {};
+
+	using fields = FieldList<Enable>;
+};
+
+// PSR1 status
+//
+// PTL: intel_psr_regs.h, EDP_PSR_STATUS
+struct EDP_PSR_STATUS : Register<EDP_PSR_STATUS> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60840).stride(0x1000);
+	static constexpr Access access = Access::RO;
+
+	// 0 once PSR has been exited.
+	struct State : Field<uint8_t, bits(31, 29)> {};
+
+	using fields = FieldList<State>;
+};
+
+// PSR2 (selective update) control
+//
+// PTL: intel_psr_regs.h, EDP_PSR2_CTL
+struct EDP_PSR2_CTL : Register<EDP_PSR2_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60900).stride(0x1000);
+
+	struct Enable : Field<bool, bit(31)> {};
+
+	using fields = FieldList<Enable>;
+};
+
+// PSR2 status
+//
+// PTL: intel_psr_regs.h, EDP_PSR2_STATUS
+struct EDP_PSR2_STATUS : Register<EDP_PSR2_STATUS> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60940).stride(0x1000);
+	static constexpr Access access = Access::RO;
+
+	// 0 once PSR2 has been exited.
+	struct State : Field<uint8_t, bits(31, 28)> {};
+
+	using fields = FieldList<State>;
+};
+
+// Transcoder DisplayPort 2 control, which holds the panel replay enable.
+//
+// PTL: intel_display_regs.h, TRANS_DP2_CTL
+struct TRANSCODER_DP2_CTL : Register<TRANSCODER_DP2_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x600A0).stride(0x1000);
+
+	struct PanelReplayEnable : Field<bool, bit(30)> {};
+
+	using fields = FieldList<PanelReplayEnable>;
+};
+
+static_assert(
+    check<EDP_PSR_CTL, EDP_PSR_STATUS, EDP_PSR2_CTL, EDP_PSR2_STATUS, TRANSCODER_DP2_CTL>()
+);
+
+#pragma mark - Frame buffer compression
+
+// Frame buffer compression control, of the compressor of the same index as the pipe.
+//
+// PTL: intel_fbc_regs.h, ILK_DPFC_CONTROL
+struct DPFC_CONTROL : Register<DPFC_CONTROL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x43208).stride(0x40);
+
+	struct Enable : Field<bool, bit(31)> {};
+
+	using fields = FieldList<Enable>;
+};
+
+static_assert(check<DPFC_CONTROL>());
+
+#pragma mark - Display C-states
+
+// Display C-state enable; DC5 and deeper states need the DMC firmware.
+//
+// PTL: intel_display_regs.h, DC_STATE_EN
+struct DC_STATE_EN : Register<DC_STATE_EN> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x45504);
+
+	struct Dc9 : Field<bool, bit(3)> {};
+	// 0: none, 1: up to DC5, 2: up to DC6, 3: up to DC3CO.
+	struct UpTo : Field<uint8_t, bits(1, 0)> {};
+
+	using fields = FieldList<Dc9, UpTo>;
+};
+
+static_assert(check<DC_STATE_EN>());
 
 #pragma mark - Pipe M/N values
 
@@ -608,8 +782,9 @@ static_assert(check<PIPE_CONF>());
 //
 // SNB: IHD-OS-V3 Pt2-05 11, 4.6.1 CURACNTR, p. 155
 // IVB: IHD-OS-V3 Pt3-05 12, 5.2.1 CUR_CTL, p. 107
+// PTL: intel_cursor_regs.h, CURCNTR
 struct CUR_CTL : Register<CUR_CTL> {
-	static constexpr Gens gens = SNB | IVB;
+	static constexpr Gens gens = SNB | IVB | PTL;
 	static constexpr auto addresses = per<Pipe>(0x70080).stride(0x1000);
 
 	// The cursor mode is split into bit 5 and bits 2:0; 0 in both disables the cursor, which then
@@ -624,8 +799,9 @@ struct CUR_CTL : Register<CUR_CTL> {
 //
 // SNB: IHD-OS-V3 Pt2-05 11, 4.6.2 CURABASE, p. 158
 // IVB: IHD-OS-V3 Pt3-05 12, 5.2.2 CUR_BASE, p. 109
+// PTL: intel_cursor_regs.h, CURBASE
 struct CUR_BASE : Register<CUR_BASE> {
-	static constexpr Gens gens = SNB | IVB;
+	static constexpr Gens gens = SNB | IVB | PTL;
 	static constexpr auto addresses = per<Pipe>(0x70084).stride(0x1000);
 
 	// Graphics address of the cursor image, which must be 4 KiB aligned and linear.
@@ -859,8 +1035,43 @@ struct PLANE_SIZE : Register<PLANE_SIZE> {
 	using fields = FieldList<Height, Width>;
 };
 
-static_assert(
-    check<PLANE_CTL, PLANE_COLOR_CTL, PLANE_POS, PLANE_SIZE, PRI_STRIDE, PRI_SURF, PRI_TILEOFF>()
-);
+// PLANE_CTL of plane N (2 to 5) of a pipe, which lil leaves disabled.
+//
+// PTL: skl_universal_plane_regs.h, PLANE_CTL
+template <unsigned N>
+struct PLANE_CTL_N : Like<PLANE_CTL_N<N>, PLANE_CTL> {
+	static constexpr auto addresses = per<Pipe>(0x70180 + (N - 1) * 0x100).stride(0x1000);
+};
+
+// PLANE_SURF of plane N (2 to 5) of a pipe; writing it arms the plane's other registers.
+//
+// PTL: skl_universal_plane_regs.h, PLANE_SURF
+template <unsigned N>
+struct PLANE_SURF_N : Register<PLANE_SURF_N<N>> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x7019C + (N - 1) * 0x100).stride(0x1000);
+
+	struct BaseAddress
+	: Register<PLANE_SURF_N<N>>::template Field<uint32_t, bits(31, 12).in_place()> {};
+
+	using fields = FieldList<BaseAddress>;
+};
+
+static_assert(check<
+              PLANE_CTL,
+              PLANE_COLOR_CTL,
+              PLANE_POS,
+              PLANE_SIZE,
+              PRI_STRIDE,
+              PRI_SURF,
+              PRI_TILEOFF,
+              PLANE_CTL_N<2>,
+              PLANE_CTL_N<3>,
+              PLANE_CTL_N<4>,
+              PLANE_CTL_N<5>,
+              PLANE_SURF_N<2>,
+              PLANE_SURF_N<3>,
+              PLANE_SURF_N<4>,
+              PLANE_SURF_N<5>>());
 
 } // namespace regs::cpu
