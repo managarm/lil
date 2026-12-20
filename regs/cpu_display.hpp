@@ -455,8 +455,37 @@ struct TRANSCODER_CONF : Register<TRANSCODER_CONF> {
 	struct Enable : Field<bool, bit(31)> {};
 	// Whether the transcoder actually runs, which lags Enable until it has stopped.
 	struct State : RoField<bool, bit(30)> {};
+	// 0 for progressive output.
+	struct Interlace : Field<uint8_t, bits(23, 21)> {};
 
-	using fields = FieldList<Enable, State>;
+	using fields = FieldList<Enable, State, Interlace>;
+};
+
+// Transcoder DDI function control 2: port synchronization and the common timing generator.
+//
+// PTL: intel_display_regs.h, TRANS_DDI_FUNC_CTL2
+struct TRANSCODER_DDI_FUNC_CTL2 : Register<TRANSCODER_DDI_FUNC_CTL2> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60404).stride(0x1000);
+
+	struct PortSyncEnable : Field<bool, bit(4)> {};
+	struct CmtgSecondary : Field<bool, bit(3)> {};
+	struct PortSyncMasterSelect : Field<uint8_t, bits(2, 0)> {};
+
+	using fields = FieldList<PortSyncEnable, CmtgSecondary, PortSyncMasterSelect>;
+};
+
+// Transcoder vertical sync shift, for interlaced modes.
+//
+// PTL: intel_display_regs.h, TRANS_VSYNCSHIFT
+struct TRANSCODER_VSYNCSHIFT : Register<TRANSCODER_VSYNCSHIFT> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60028).stride(0x1000);
+
+	// Linux writes the value to the whole register.
+	struct Shift : Field<uint32_t, bits(31, 0)> {};
+
+	using fields = FieldList<Shift>;
 };
 
 // Transcoder pixel multiplier
@@ -494,8 +523,14 @@ struct TRANSCODER_CHICKEN : Register<TRANSCODER_CHICKEN> {
 
 	// The frame start delay in lines, minus 1.
 	struct FrameStartDelay : Field<uint8_t, bits(28, 27)> {};
+	// Linux clears it when it disables the transcoder (intel_display.c,
+	// intel_disable_transcoder()).
+	struct FecStallDisable : Field<bool, bit(23)> {};
+	// A DSC workaround that Linux clears when it enables the transcoder on display 14 and later
+	// (intel_display.c, intel_enable_transcoder()).
+	struct DscInsertSfAtEol : Field<bool, bit(4)> {};
 
-	using fields = FieldList<FrameStartDelay>;
+	using fields = FieldList<FrameStartDelay, FecStallDisable, DscInsertSfAtEol>;
 };
 
 // The least horizontal blank, in link symbol cycles, that the transcoder leaves on a DisplayPort
@@ -516,6 +551,8 @@ struct DP_MIN_HBLANK_CTL : Register<DP_MIN_HBLANK_CTL> {
 static_assert(check<
               TRANSCODER_DDI_FUNC_CTL,
               TRANSCODER_CONF,
+              TRANSCODER_DDI_FUNC_CTL2,
+              TRANSCODER_VSYNCSHIFT,
               TRANSCODER_MULT,
               TRANSCODER_SET_CONTEXT_LATENCY,
               TRANSCODER_CHICKEN,
@@ -596,6 +633,20 @@ struct TRANSCODER_VRR_VSYNC : Register<TRANSCODER_VRR_VSYNC> {
 	using fields = FieldList<End, Start>;
 };
 
+// Transcoder VRR status
+//
+// PTL: intel_vrr_regs.h, TRANS_VRR_STATUS
+struct TRANSCODER_VRR_STATUS : Register<TRANSCODER_VRR_STATUS> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x6042C).stride(0x1000);
+	static constexpr Access access = Access::RO;
+
+	// Whether the VRR timing generator runs, which lags TRANSCODER_VRR_CTL's enable.
+	struct EnableLive : Field<bool, bit(27)> {};
+
+	using fields = FieldList<EnableLive>;
+};
+
 // Transcoder push: a push ends a frame of variable length early.
 //
 // PTL: intel_vrr_regs.h, TRANS_PUSH
@@ -629,6 +680,7 @@ static_assert(check<
               TRANSCODER_VRR_VMIN,
               TRANSCODER_VRR_FLIPLINE,
               TRANSCODER_VRR_VSYNC,
+              TRANSCODER_VRR_STATUS,
               TRANSCODER_PUSH,
               EMP_AS_SDP_TL>());
 
