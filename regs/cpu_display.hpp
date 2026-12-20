@@ -1454,4 +1454,252 @@ struct SKL_DSSM : Register<SKL_DSSM> {
 
 static_assert(check<CDCLK_CONTROL, CDCLK_SQUASH_CTL, BXT_DE_PLL_ENABLE, SKL_DSSM>());
 
+#pragma mark - Plane watermarks and DBUF allocations
+
+// Watermark level L (0 to 5) of plane 1: how much of the plane's DBUF allocation must be filled
+// before the display engine lets memory enter the power state of the level's latency.
+//
+// PTL: skl_universal_plane_regs.h, PLANE_WM
+template <unsigned L>
+struct PLANE_WM : Register<PLANE_WM<L>> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x70240 + L * 4).stride(0x1000);
+
+	template <FieldValueType T, Bits... Ps>
+	using Field = typename Register<PLANE_WM<L>>::template Field<T, Ps...>;
+
+	struct Enable : Field<bool, bit(31)> {};
+	struct IgnoreLines : Field<bool, bit(30)> {};
+	// Lets the hardware allocate the plane's minimum DBUF blocks on its own (PLANE_MIN_BUF_CFG).
+	struct AutoMinAllocEnable : Field<bool, bit(29)> {};
+	struct Lines : Field<uint16_t, bits(26, 14)> {};
+	struct Blocks : Field<uint16_t, bits(12, 0)> {};
+
+	using fields = FieldList<Enable, IgnoreLines, AutoMinAllocEnable, Lines, Blocks>;
+};
+
+// Plane 1's transition watermark, with the layout of PLANE_WM.
+//
+// PTL: skl_universal_plane_regs.h, PLANE_WM_TRANS
+struct PLANE_WM_TRANS : Like<PLANE_WM_TRANS, PLANE_WM<0>> {
+	static constexpr auto addresses = per<Pipe>(0x70268).stride(0x1000);
+};
+
+// Plane 1's level 0 watermark while SAGV is enabled.
+//
+// PTL: skl_universal_plane_regs.h, PLANE_WM_SAGV
+struct PLANE_WM_SAGV : Like<PLANE_WM_SAGV, PLANE_WM<0>> {
+	static constexpr auto addresses = per<Pipe>(0x70258).stride(0x1000);
+};
+
+// Plane 1's transition watermark while SAGV is enabled.
+//
+// PTL: skl_universal_plane_regs.h, PLANE_WM_SAGV_TRANS
+struct PLANE_WM_SAGV_TRANS : Like<PLANE_WM_SAGV_TRANS, PLANE_WM<0>> {
+	static constexpr auto addresses = per<Pipe>(0x7025C).stride(0x1000);
+};
+
+// Plane 1's DBUF allocation, in blocks of 512 bytes.
+//
+// PTL: skl_universal_plane_regs.h, PLANE_BUF_CFG
+struct PLANE_BUF_CFG : Register<PLANE_BUF_CFG> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x7027C).stride(0x1000);
+
+	// The last block, inclusive.
+	struct End : Field<uint16_t, bits(28, 16)> {};
+	struct Start : Field<uint16_t, bits(12, 0)> {};
+
+	using fields = FieldList<End, Start>;
+};
+
+// PLANE_BUF_CFG of plane N (2 to 5) of a pipe.
+//
+// PTL: skl_universal_plane_regs.h, PLANE_BUF_CFG
+template <unsigned N>
+struct PLANE_BUF_CFG_N : Like<PLANE_BUF_CFG_N<N>, PLANE_BUF_CFG> {
+	static constexpr auto addresses = per<Pipe>(0x7027C + (N - 1) * 0x100).stride(0x1000);
+};
+
+// The DBUF blocks that plane 1 needs at least, with and without SAGV, which the hardware
+// allocates on its own if enabled.
+//
+// PTL: skl_universal_plane_regs.h, PLANE_MIN_BUF_CFG
+struct PLANE_MIN_BUF_CFG : Register<PLANE_MIN_BUF_CFG> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x70274).stride(0x1000);
+
+	struct AutoMinEnable : Field<bool, bit(31)> {};
+	struct MinBlocks : Field<uint16_t, bits(28, 16)> {};
+	struct InterimBlocks : Field<uint16_t, bits(12, 0)> {};
+
+	using fields = FieldList<AutoMinEnable, MinBlocks, InterimBlocks>;
+};
+
+// Watermark level L (0 to 5) of the cursor.
+//
+// PTL: intel_cursor_regs.h, CUR_WM
+template <unsigned L>
+struct CUR_WM : Register<CUR_WM<L>> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x70140 + L * 4).stride(0x1000);
+
+	template <FieldValueType T, Bits... Ps>
+	using Field = typename Register<CUR_WM<L>>::template Field<T, Ps...>;
+
+	struct Enable : Field<bool, bit(31)> {};
+	struct IgnoreLines : Field<bool, bit(30)> {};
+	struct Lines : Field<uint16_t, bits(26, 14)> {};
+	struct Blocks : Field<uint16_t, bits(11, 0)> {};
+
+	using fields = FieldList<Enable, IgnoreLines, Lines, Blocks>;
+};
+
+// PTL: intel_cursor_regs.h, CUR_WM_TRANS
+struct CUR_WM_TRANS : Like<CUR_WM_TRANS, CUR_WM<0>> {
+	static constexpr auto addresses = per<Pipe>(0x70168).stride(0x1000);
+};
+
+// PTL: intel_cursor_regs.h, CUR_WM_SAGV
+struct CUR_WM_SAGV : Like<CUR_WM_SAGV, CUR_WM<0>> {
+	static constexpr auto addresses = per<Pipe>(0x70158).stride(0x1000);
+};
+
+// PTL: intel_cursor_regs.h, CUR_WM_SAGV_TRANS
+struct CUR_WM_SAGV_TRANS : Like<CUR_WM_SAGV_TRANS, CUR_WM<0>> {
+	static constexpr auto addresses = per<Pipe>(0x7015C).stride(0x1000);
+};
+
+// The cursor's DBUF allocation, which it keeps also while it is disabled.
+//
+// PTL: intel_cursor_regs.h, CUR_BUF_CFG
+struct CUR_BUF_CFG : Register<CUR_BUF_CFG> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x7017C).stride(0x1000);
+
+	// The last block, inclusive.
+	struct End : Field<uint16_t, bits(27, 16)> {};
+	struct Start : Field<uint16_t, bits(11, 0)> {};
+
+	using fields = FieldList<End, Start>;
+};
+
+static_assert(check<
+              PLANE_WM<0>,
+              PLANE_WM<1>,
+              PLANE_WM<2>,
+              PLANE_WM<3>,
+              PLANE_WM<4>,
+              PLANE_WM<5>,
+              PLANE_WM_TRANS,
+              PLANE_WM_SAGV,
+              PLANE_WM_SAGV_TRANS,
+              PLANE_BUF_CFG,
+              PLANE_BUF_CFG_N<2>,
+              PLANE_BUF_CFG_N<3>,
+              PLANE_BUF_CFG_N<4>,
+              PLANE_BUF_CFG_N<5>,
+              PLANE_MIN_BUF_CFG,
+              CUR_WM<0>,
+              CUR_WM<1>,
+              CUR_WM<2>,
+              CUR_WM<3>,
+              CUR_WM<4>,
+              CUR_WM<5>,
+              CUR_WM_TRANS,
+              CUR_WM_SAGV,
+              CUR_WM_SAGV_TRANS,
+              CUR_BUF_CFG>());
+
+#pragma mark - Memory latencies
+
+// The pipe's line time, in units of 0.125 us, which the watermark logic and package C-states use.
+//
+// PTL: intel_display_regs.h, WM_LINETIME
+struct WM_LINETIME : Register<WM_LINETIME> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x45270).stride(4);
+
+	struct IpsLinetime : Field<uint16_t, bits(24, 16)> {};
+	struct Linetime : Field<uint16_t, bits(8, 0)> {};
+
+	using fields = FieldList<IpsLinetime, Linetime>;
+};
+
+// The memory latencies of watermark levels 0 and 1, in us.
+//
+// PTL: skl_watermark_regs.h, MTL_LATENCY_LP0_LP1
+struct MTL_LATENCY_LP0_LP1 : Register<MTL_LATENCY_LP0_LP1> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x45780);
+	static constexpr Access access = Access::RO;
+
+	struct Odd : Field<uint16_t, bits(28, 16)> {};
+	struct Even : Field<uint16_t, bits(12, 0)> {};
+
+	using fields = FieldList<Odd, Even>;
+};
+
+// The memory latencies of watermark levels 2 and 3.
+//
+// PTL: skl_watermark_regs.h, MTL_LATENCY_LP2_LP3
+struct MTL_LATENCY_LP2_LP3 : Like<MTL_LATENCY_LP2_LP3, MTL_LATENCY_LP0_LP1> {
+	static constexpr auto addresses = at(0x45784);
+};
+
+// The memory latencies of watermark levels 4 and 5.
+//
+// PTL: skl_watermark_regs.h, MTL_LATENCY_LP4_LP5
+struct MTL_LATENCY_LP4_LP5 : Like<MTL_LATENCY_LP4_LP5, MTL_LATENCY_LP0_LP1> {
+	static constexpr auto addresses = at(0x45788);
+};
+
+// How long SAGV blocks memory access, in us.
+//
+// PTL: skl_watermark_regs.h, MTL_LATENCY_SAGV
+struct MTL_LATENCY_SAGV : Register<MTL_LATENCY_SAGV> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x4578C);
+	static constexpr Access access = Access::RO;
+
+	struct QclkSagv : Field<uint16_t, bits(12, 0)> {};
+
+	using fields = FieldList<QclkSagv>;
+};
+
+// The latency, in us, that the display tolerates when the package enters a C-state.
+//
+// PTL: skl_watermark_regs.h, LNL_PKG_C_LATENCY
+struct LNL_PKG_C_LATENCY : Register<LNL_PKG_C_LATENCY> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x46460);
+
+	struct AddedWakeTime : Field<uint16_t, bits(28, 16)> {};
+	struct Latency : Field<uint16_t, bits(12, 0)> {};
+
+	using fields = FieldList<AddedWakeTime, Latency>;
+};
+
+// Display arbitration control 2
+//
+// PTL: intel_display_regs.h, DISP_ARB_CTL2
+struct DISP_ARB_CTL2 : Register<DISP_ARB_CTL2> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x45004);
+
+	// Isochronous priority control, which the transition watermarks are for.
+	struct IpcEnable : Field<bool, bit(3)> {};
+
+	using fields = FieldList<IpcEnable>;
+};
+
+static_assert(check<
+              WM_LINETIME,
+              MTL_LATENCY_LP0_LP1,
+              MTL_LATENCY_LP2_LP3,
+              MTL_LATENCY_LP4_LP5,
+              MTL_LATENCY_SAGV,
+              LNL_PKG_C_LATENCY,
+              DISP_ARB_CTL2>());
+
 } // namespace regs::cpu
