@@ -13,7 +13,7 @@ build_utils = get_option('build_utils')
 if not (header_only or build_utils) and (
 	meson.get_compiler('cpp').get_id() != 'gcc'
 	or meson.get_compiler('cpp').version().version_compare(
-	'<13',
+		'<13',
 	)
 )
 	error('At least GCC g++ 13 is needed to compile lil.')
