@@ -205,10 +205,12 @@ bool init_gpu(GpuImpl<G> *gpu) {
 	if (edp)
 		verify_boot_state(gpu);
 
-	// The first disable() turns off the firmware's plane and backlight.
-	if (gpu->boot_state.transcoder)
-		gpu->pipes[std::to_underlying(*gpu->boot_state.transcoder)].plane_enabled =
-		    gpu->boot_state.plane.enabled;
+	// The first disable() turns off the firmware's backlight, plane and pipe.
+	if (gpu->boot_state.transcoder) {
+		auto &pipe = gpu->pipes[std::to_underlying(*gpu->boot_state.transcoder)];
+		pipe.transcoder_enabled = true;
+		pipe.plane_enabled = gpu->boot_state.plane.enabled;
+	}
 	gpu->backlight_enabled =
 	    gpu->backlight.display_pwm()
 	    && (gpu->boot_state.backlight.pwm_enabled || gpu->boot_state.backlight.enabled);

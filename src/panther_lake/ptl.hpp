@@ -15,6 +15,9 @@
 
 namespace ptl {
 
+// Port A as TRANSCODER_DDI_FUNC_CTL selects it.
+inline constexpr uint8_t trans_ddi_port_a = 1;
+
 // The timings of a transcoder, in pixels and lines (not minus 1).
 struct Timings {
 	uint16_t htotal = 0;
@@ -159,6 +162,9 @@ struct PlaneWm {
 	bool operator==(const PlaneWm &) const = default;
 };
 
+// The value of LNL_PKG_C_LATENCY's latency that leaves package C-states unrestricted.
+inline constexpr uint16_t pkgc_latency_max = 0x1FFF;
+
 // The watermarks of the eDP pipe, and the package C-state latency that depends on them.
 struct Watermarks {
 	PlaneWm plane;
@@ -183,6 +189,10 @@ struct ModeConfig {
 	uint8_t bpc = 0;
 	// In kHz.
 	uint32_t pixel_clock = 0;
+	// The link of port A, which is the firmware's until lil programs the port and its PLL.
+	uint8_t lanes = 0;
+	// In kHz.
+	uint32_t link_rate = 0;
 	PipeConfig pipe;
 	Watermarks wm;
 	PlaneConfig plane;
@@ -194,6 +204,8 @@ struct ModeConfig {
 struct PipeState {
 	// The configuration of the CRTC that holds the pipe, while it is enabled.
 	std::optional<ModeConfig> config;
+	// Whether the transcoder is enabled, together with its pipe.
+	bool transcoder_enabled = false;
 	// Whether plane 1 is enabled, which takes a CRTC and a surface.
 	bool plane_enabled = false;
 	GpuAddr surface = 0;
@@ -355,6 +367,11 @@ void read_watermarks(regs::Mmio<G> mmio, regs::Pipe pipe, HwState &state);
 
 void log_watermarks(const HwState &state);
 
+// Programs the watermarks and DBUF allocations of the pipe's plane 1 and cursor.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void write_watermarks(regs::Mmio<G> mmio, regs::Pipe pipe, const Watermarks &wm);
+
 // Logs every watermark in which state differs from config; true if there is none.
 bool verify_watermarks(const Watermarks &config, const Watermarks &state);
 
@@ -376,6 +393,16 @@ bool verify(const ModeConfig &config, const HwState &state);
 // Whether the hardware already has config in every layer that lil does not program yet, which a
 // modeset has to keep as the firmware left it.
 bool matches_unprogrammed_layers(const ModeConfig &config, const HwState &state);
+
+// Enables the transcoder and pipe of config on port A's link as it is, without planes.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void enable_pipe(GpuImpl<G> *gpu, const ModeConfig &config);
+
+// Disables the transcoder and pipe, whose planes are already disabled, and deselects its port.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void disable_pipe(GpuImpl<G> *gpu, regs::Transcoder transcoder);
 
 // Enables plane 1 of the pipe, which takes effect at the next vertical blank.
 template <Generation G>

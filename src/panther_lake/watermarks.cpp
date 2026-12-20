@@ -27,8 +27,6 @@ constexpr uint32_t max_wm_lines = 255;
 constexpr uint16_t read_latency_us = 6;
 // Marks a level that cannot be used. Linux: skl_watermark.c, skl_compute_plane_wm()
 constexpr uint32_t unusable = UINT16_MAX;
-// The largest value of LNL_PKG_C_LATENCY's latency, which leaves package C-states unrestricted.
-constexpr uint16_t pkgc_latency_max = 0x1FFF;
 
 constexpr uint64_t fixed_one = uint64_t{1} << 16;
 
@@ -163,6 +161,35 @@ ptl::WmLevel read_cursor_level(regs::Mmio<G> mmio, regs::Pipe pipe) {
 	    .lines = get<typename Reg::Lines>(v),
 	};
 }
+
+template <typename Reg, Generation G>
+void write_plane_level(regs::Mmio<G> mmio, regs::Pipe pipe, const ptl::WmLevel &l) {
+	regs::write<Reg>(
+	    mmio,
+	    pipe,
+	    typename Reg::Enable{l.enabled},
+	    typename Reg::IgnoreLines{l.ignore_lines},
+	    typename Reg::AutoMinAllocEnable{l.auto_min_alloc},
+	    typename Reg::Lines{l.lines},
+	    typename Reg::Blocks{l.blocks}
+	);
+}
+
+template <typename Reg, Generation G>
+void write_cursor_level(regs::Mmio<G> mmio, regs::Pipe pipe, const ptl::WmLevel &l) {
+	regs::write<Reg>(
+	    mmio,
+	    pipe,
+	    typename Reg::Enable{l.enabled},
+	    typename Reg::IgnoreLines{l.ignore_lines},
+	    typename Reg::Lines{l.lines},
+	    typename Reg::Blocks{l.blocks}
+	);
+}
+
+// The inclusive end of a BUF_CFG register, which is 0 without an allocation. Linux:
+// skl_universal_plane.c, skl_plane_ddb_reg_val()
+uint16_t ddb_last(ptl::DdbRange range) { return range.end ? range.end - 1 : 0; }
 
 // The blocks of a BUF_CFG register, whose end is inclusive and 0 without an allocation. Linux:
 // skl_watermark.c, skl_ddb_entry_init_from_hw()
@@ -316,6 +343,64 @@ void read_watermarks(regs::Mmio<G> mmio, regs::Pipe pipe, HwState &state) {
 }
 
 template void read_watermarks(regs::Mmio<Generation::PantherLake>, regs::Pipe, HwState &);
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void write_watermarks(regs::Mmio<G> mmio, regs::Pipe pipe, const Watermarks &wm) {
+	// Linux: skl_universal_plane.c, skl_write_plane_wm(), and xe3_plane_min_ddb_reg_val()
+	const auto &plane = wm.plane;
+	write_plane_level<PLANE_WM<0>>(mmio, pipe, plane.levels[0]);
+	write_plane_level<PLANE_WM<1>>(mmio, pipe, plane.levels[1]);
+	write_plane_level<PLANE_WM<2>>(mmio, pipe, plane.levels[2]);
+	write_plane_level<PLANE_WM<3>>(mmio, pipe, plane.levels[3]);
+	write_plane_level<PLANE_WM<4>>(mmio, pipe, plane.levels[4]);
+	write_plane_level<PLANE_WM<5>>(mmio, pipe, plane.levels[5]);
+	write_plane_level<PLANE_WM_TRANS>(mmio, pipe, plane.trans);
+	write_plane_level<PLANE_WM_SAGV>(mmio, pipe, plane.sagv);
+	write_plane_level<PLANE_WM_SAGV_TRANS>(mmio, pipe, plane.sagv_trans);
+	regs::write<PLANE_BUF_CFG>(
+	    mmio,
+	    pipe,
+	    PLANE_BUF_CFG::End{ddb_last(plane.ddb)},
+	    PLANE_BUF_CFG::Start{plane.ddb.end ? plane.ddb.start : uint16_t{0}}
+	);
+	regs::write<PLANE_MIN_BUF_CFG>(
+	    mmio,
+	    pipe,
+	    PLANE_MIN_BUF_CFG::AutoMinEnable{plane.min_ddb || plane.interim_ddb},
+	    PLANE_MIN_BUF_CFG::MinBlocks{plane.min_ddb},
+	    PLANE_MIN_BUF_CFG::InterimBlocks{plane.interim_ddb}
+	);
+
+	// Linux: intel_cursor.c, skl_write_cursor_wm()
+	const auto &cursor = wm.cursor;
+	write_cursor_level<CUR_WM<0>>(mmio, pipe, cursor.levels[0]);
+	write_cursor_level<CUR_WM<1>>(mmio, pipe, cursor.levels[1]);
+	write_cursor_level<CUR_WM<2>>(mmio, pipe, cursor.levels[2]);
+	write_cursor_level<CUR_WM<3>>(mmio, pipe, cursor.levels[3]);
+	write_cursor_level<CUR_WM<4>>(mmio, pipe, cursor.levels[4]);
+	write_cursor_level<CUR_WM<5>>(mmio, pipe, cursor.levels[5]);
+	write_cursor_level<CUR_WM_TRANS>(mmio, pipe, cursor.trans);
+	write_cursor_level<CUR_WM_SAGV>(mmio, pipe, cursor.sagv);
+	write_cursor_level<CUR_WM_SAGV_TRANS>(mmio, pipe, cursor.sagv_trans);
+	regs::write<CUR_BUF_CFG>(
+	    mmio,
+	    pipe,
+	    CUR_BUF_CFG::End{ddb_last(cursor.ddb)},
+	    CUR_BUF_CFG::Start{cursor.ddb.end ? cursor.ddb.start : uint16_t{0}}
+	);
+	// Arms the disabled cursor's registers, as Linux's disabling of the cursor does.
+	regs::write<CUR_BASE>(mmio, pipe, regs::Value<CUR_BASE, G>{});
+
+	// The disabled planes 2 to 5 lose their blocks, which plane 1 and the cursor now hold.
+	// Linux: skl_watermark.c, _skl_allocate_plane_ddb()
+	regs::write<PLANE_BUF_CFG_N<2>>(mmio, pipe, regs::Value<PLANE_BUF_CFG_N<2>, G>{});
+	regs::write<PLANE_BUF_CFG_N<3>>(mmio, pipe, regs::Value<PLANE_BUF_CFG_N<3>, G>{});
+	regs::write<PLANE_BUF_CFG_N<4>>(mmio, pipe, regs::Value<PLANE_BUF_CFG_N<4>, G>{});
+	regs::write<PLANE_BUF_CFG_N<5>>(mmio, pipe, regs::Value<PLANE_BUF_CFG_N<5>, G>{});
+}
+
+template void write_watermarks(regs::Mmio<Generation::PantherLake>, regs::Pipe, const Watermarks &);
 
 void log_watermarks(const HwState &state) {
 	lil_log(

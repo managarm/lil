@@ -16,9 +16,6 @@ using regs::Transcoder;
 
 namespace {
 
-// Port A as TRANSCODER_DDI_FUNC_CTL selects it.
-constexpr uint8_t trans_ddi_port_a = 1;
-
 // The bits per color of TRANSCODER_DDI_FUNC_CTL and PIPE_MISC; 0 for reserved values.
 uint8_t trans_ddi_bpc(TRANSCODER_DDI_FUNC_CTL::BitsPerColor bpc) {
 	switch (bpc) {
@@ -193,6 +190,8 @@ HwState read_hw_state(GpuImpl<G> *gpu) {
 	state.sagv_block_time = get<MTL_LATENCY_SAGV::QclkSagv>(regs::read<MTL_LATENCY_SAGV>(mmio));
 	state.ipc_enabled = get<DISP_ARB_CTL2::IpcEnable>(regs::read<DISP_ARB_CTL2>(mmio));
 	state.wm.pkgc_latency = get<LNL_PKG_C_LATENCY::Latency>(regs::read<LNL_PKG_C_LATENCY>(mmio));
+	state.link_rate =
+	    get<DDI_CLK_VALFREQ::Frequency>(regs::read<DDI_CLK_VALFREQ>(mmio, regs::Port::A));
 
 	if (!state.transcoder)
 		return state;
@@ -228,9 +227,6 @@ HwState read_hw_state(GpuImpl<G> *gpu) {
 	state.pipe_height = get<SRCSZ::Height>(srcsz) + 1;
 	auto misc = regs::read<PIPE_MISC>(mmio, pipe);
 	state.pipe_bpc = pipe_misc_bpc(get<PIPE_MISC::Bpc>(misc));
-
-	state.link_rate =
-	    get<DDI_CLK_VALFREQ::Frequency>(regs::read<DDI_CLK_VALFREQ>(mmio, regs::Port::A));
 
 	auto &p = state.pipe;
 	auto data_m = regs::read<TRANSCODER_DATA_M1>(mmio, transcoder);
@@ -548,11 +544,13 @@ std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilMod
 	config.vsync_high = mode.vsyncPolarity == sync_positive;
 	config.bpc = static_cast<uint8_t>(bpc);
 	config.pixel_clock = pixel_clock;
+	config.lanes = boot.lanes;
+	config.link_rate = boot.link_rate;
 
 	// Linux: intel_display.c, hsw_configure_cpu_transcoder(), bdw_set_pipe_misc() and
 	// icl_set_pipe_chicken(); intel_color.c, icl_gamma_mode() and icl_csc_mode()
 	auto &p = config.pipe;
-	p.m_n = link_m_n(bpc * 3, boot.lanes, pixel_clock, boot.link_rate);
+	p.m_n = link_m_n(bpc * 3, config.lanes, pixel_clock, config.link_rate);
 	p.set_context_latency = set_context_latency;
 	p.frame_start_delay = 1;
 	p.pixel_multiplier = 1;
@@ -660,6 +658,8 @@ bool verify(const ModeConfig &config, const HwState &state) {
 	check("pipe height", config.pipe_height, state.pipe_height);
 	check("hsync high", config.hsync_high, state.hsync_high);
 	check("vsync high", config.vsync_high, state.vsync_high);
+	check("lanes", config.lanes, state.lanes);
+	check("link rate", config.link_rate, state.link_rate);
 	check("port bpc", config.bpc, state.bpc);
 	check("pipe bpc", config.bpc, state.pipe_bpc);
 
@@ -732,11 +732,8 @@ bool verify(const ModeConfig &config, const HwState &state) {
 }
 
 bool matches_unprogrammed_layers(const ModeConfig &config, const HwState &state) {
-	return state.transcoder == config.transcoder && state.transcoder_enabled
-	       && state.timings == config.timings && state.pipe_width == config.pipe_width
-	       && state.pipe_height == config.pipe_height && state.hsync_high == config.hsync_high
-	       && state.vsync_high == config.vsync_high && state.bpc == config.bpc
-	       && state.pipe_bpc == config.bpc;
+	// Port A's PLL still runs the firmware's link.
+	return state.link_rate == config.link_rate;
 }
 
 } // namespace ptl
