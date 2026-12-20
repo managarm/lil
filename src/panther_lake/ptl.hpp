@@ -20,6 +20,9 @@ namespace ptl {
 // Port A as TRANSCODER_DDI_FUNC_CTL selects it.
 inline constexpr uint8_t trans_ddi_port_a = 1;
 
+// MAX_LINK_RATE and LINK_BW_SET count the link rate in 0.27 Gbps, i.e. the symbol clock in 27 MHz.
+inline constexpr uint32_t link_bw_unit = 27'000;
+
 // The timings of a transcoder, in pixels and lines (not minus 1).
 struct Timings {
 	uint16_t htotal = 0;
@@ -218,6 +221,45 @@ struct PhyTx {
 	std::array<std::array<uint8_t, 3>, 4> levels{};
 };
 
+// Port A and its DisplayPort link on the source side: what layer 4 programs.
+struct PortConfig {
+	// DDI_BUF_CTL
+	bool enabled = false;
+	bool d2d = false;
+	uint8_t lanes = 0;
+	bool reversal = false;
+	uint8_t data_width = 0;
+	// PORT_BUF_CTL1
+	uint8_t phy_lanes = 0;
+	bool phy_reversal = false;
+	uint8_t phy_data_width = 0;
+	bool tbt_io = false;
+	// DP_TP_CTL and TRANS_CLK_SEL of the transcoder.
+	bool transport_enabled = false;
+	bool transport_mst = false;
+	bool enhanced_framing = false;
+	regs::cpu::DP_TP_CTL::Training training{};
+	uint8_t clock_phy = 0;
+
+	bool operator==(const PortConfig &) const = default;
+};
+
+// The eDP panel's DisplayPort capabilities, which are read once, as the panel cannot change.
+struct SinkCaps {
+	uint8_t dpcd_rev = 0;
+	uint8_t edp_rev = 0;
+	// The fastest link rate of MAX_LINK_RATE, as the symbol clock in kHz.
+	uint32_t max_rate = 0;
+	uint8_t max_lanes = 0;
+	bool enhanced_framing = false;
+	bool tps3 = false;
+	uint8_t training_aux_rd_interval = 0;
+	// The link rates that eDP 1.4 sinks list, as symbol clocks in kHz; LINK_RATE_SET selects one
+	// of them by its index.
+	std::array<uint32_t, 8> rates{};
+	size_t num_rates = 0;
+};
+
 // The display hardware's state that a CRTC's mode determines, as compute_config() computes it.
 struct ModeConfig {
 	// Also the index of the pipe.
@@ -234,6 +276,10 @@ struct ModeConfig {
 	uint8_t lanes = 0;
 	// In kHz.
 	uint32_t link_rate = 0;
+	PortConfig port;
+	// The sink's LINK_BW_SET, or 0 and its LINK_RATE_SET.
+	uint8_t link_bw = 0;
+	uint8_t rate_select = 0;
 	PipeConfig pipe;
 	Watermarks wm;
 	PlaneConfig plane;
@@ -270,6 +316,7 @@ struct HwState {
 	uint8_t lanes = 0;
 	// The link rate that port A's PHY is clocked for, in kHz.
 	uint32_t link_rate = 0;
+	PortConfig port;
 	PipeConfig pipe;
 	Watermarks wm;
 	// The DBUF blocks of the transcoder's pipe: the union of its planes' allocations.
@@ -334,6 +381,8 @@ struct GpuOps<G> : Gpu {
 
 	// Valid if the GPU has an eDP connector.
 	ptl::EdpPort edp{};
+	// Valid if the GPU has an eDP connector and dpcd_rev is not 0.
+	ptl::SinkCaps edp_sink{};
 	// The modes of the eDP panel's EDID, which are read once, as the panel cannot change. Linux:
 	// intel_dp.c, intel_edp_init_connector()
 	std::array<LilModeInfo, ptl::max_edid_modes> edp_modes{};
@@ -423,6 +472,18 @@ template <Generation G>
 std::expected<PhyTx, LilError> read_phy_tx(GpuImpl<G> *gpu);
 
 void log_phy_tx(const PhyTx &tx);
+
+// Reads the eDP panel's capabilities; std::nullopt if it does not answer.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+std::optional<SinkCaps> read_sink_caps(GpuImpl<G> *gpu);
+
+void log_sink_caps(const SinkCaps &caps);
+
+// Logs the link that the eDP panel was trained for and the panel's view of it.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void log_sink_link(GpuImpl<G> *gpu);
 
 // The eDP port that the VBT describes; std::nullopt if it has none on port A.
 std::optional<EdpPort> vbt_edp_port(const vbt::Bdb &bdb);

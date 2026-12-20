@@ -3,7 +3,6 @@
 
 #include "src/connector.hpp"
 #include "src/crtc.hpp"
-#include "src/dpcd.hpp"
 #include "src/gpu.hpp"
 #include "src/gtt.hpp"
 #include "src/panther_lake/ptl.hpp"
@@ -61,52 +60,6 @@ void verify_boot_state(GpuImpl<G> *gpu) {
 		return;
 	}
 	lil_log(WARNING, "ptl: the firmware's timings are not those of an EDID mode\n");
-}
-
-// Logs the link that the eDP panel was trained for, as the panel sees it, and warns if it is not
-// the one that port A runs.
-template <Generation G>
-    requires GenIn<G, regs::PTL>
-void check_sink_link(GpuImpl<G> *gpu) {
-	auto aux = ptl::edp_aux<G>();
-	uint8_t link[2] = {};
-	uint8_t rate_set = 0;
-	uint8_t rates[16] = {};
-	if (dp_aux::native_read(gpu, aux, LINK_BW_SET, link, sizeof(link)) != LIL_SUCCESS
-	    || dp_aux::native_read(gpu, aux, LINK_RATE_SET, &rate_set, 1) != LIL_SUCCESS
-	    || dp_aux::native_read(gpu, aux, SUPPORTED_LINK_RATES, rates, sizeof(rates))
-	           != LIL_SUCCESS) {
-		lil_log(WARNING, "ptl: reading the eDP panel's link configuration failed\n");
-		return;
-	}
-
-	// A link rate in LINK_BW_SET counts in 0.27 Gbps, one in SUPPORTED_LINK_RATES in 200 kHz;
-	// the symbol clock is a tenth of the bit rate.
-	uint32_t rate;
-	if (link[0]) {
-		rate = link[0] * 27'000;
-	} else {
-		size_t index = rate_set & 7;
-		rate = (rates[2 * index] | rates[2 * index + 1] << 8) * 20;
-	}
-	unsigned lanes = link[1] & MAX_LANE_COUNT_MASK;
-	lil_log(
-	    INFO,
-	    "ptl: the eDP panel's link: LINK_BW_SET %#x, LINK_RATE_SET %u, %u kHz over %u lanes\n",
-	    link[0],
-	    rate_set,
-	    rate,
-	    lanes
-	);
-
-	const auto &state = gpu->boot_state;
-	if (rate != state.link_rate || lanes != state.lanes)
-		lil_log(
-		    WARNING,
-		    "ptl: port A runs %u kHz over %u lanes, which the eDP panel does not\n",
-		    state.link_rate,
-		    state.lanes
-		);
 }
 
 } // namespace
@@ -172,6 +125,12 @@ bool init_gpu(GpuImpl<G> *gpu) {
 		con.crtc = Crtc<G>::create(&con, 0, TRANSCODER_A, false);
 
 		power_up_edp_aux(gpu);
+		if (auto caps = read_sink_caps(gpu)) {
+			gpu->edp_sink = *caps;
+			log_sink_caps(*caps);
+		} else {
+			lil_log(WARNING, "ptl: the eDP panel's DPCD cannot be read\n");
+		}
 		uint8_t pnp_id[vbt::LfpPanelData::pnp_id_size];
 		gpu->num_edp_modes =
 		    read_edid_modes(gpu, gpu->edp_modes.data(), gpu->edp_modes.size(), pnp_id);
@@ -201,7 +160,7 @@ bool init_gpu(GpuImpl<G> *gpu) {
 	gpu->boot_state = read_hw_state(gpu);
 	log_hw_state(gpu->boot_state);
 	if (edp && gpu->boot_state.transcoder) {
-		check_sink_link(gpu);
+		log_sink_link(gpu);
 		if (auto tx = read_phy_tx(gpu))
 			log_phy_tx(*tx);
 	}
