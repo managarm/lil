@@ -32,10 +32,8 @@ void verify_boot_state(GpuImpl<G> *gpu) {
 		return;
 	}
 
-	constexpr size_t max_modes = 8;
-	LilModeInfo modes[max_modes] = {};
-	size_t count = ptl::read_edid_modes(gpu, modes, max_modes);
-	for (size_t i = 0; i < count; i++) {
+	const auto &modes = gpu->edp_modes;
+	for (size_t i = 0; i < gpu->num_edp_modes; i++) {
 		auto config = ptl::compute_config(modes[i]);
 		if (!config || config->timings != state.timings)
 			continue;
@@ -116,6 +114,7 @@ bool init_gpu(GpuImpl<G> *gpu) {
 		con.crtc = Crtc<G>::create(&con, 0, TRANSCODER_A, false);
 
 		power_up_edp_aux(gpu);
+		gpu->num_edp_modes = read_edid_modes(gpu, gpu->edp_modes.data(), gpu->edp_modes.size());
 	} else {
 		lil_log(WARNING, "ptl: the VBT has no eDP panel on port A; no outputs are supported\n");
 	}

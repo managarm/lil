@@ -92,6 +92,9 @@ struct HwState {
 	GpuAddr plane_surface = 0;
 };
 
+// The most modes that lil takes from the eDP panel's EDID.
+inline constexpr size_t max_edid_modes = 8;
+
 // The port of the eDP panel, as the VBT's child device describes it. Only port A is supported, the
 // one port with a C10 PHY.
 struct EdpPort {
@@ -109,6 +112,10 @@ struct GpuOps<G> : Gpu {
 
 	// Valid if the GPU has an eDP connector.
 	ptl::EdpPort edp{};
+	// The modes of the eDP panel's EDID, which are read once, as the panel cannot change. Linux:
+	// intel_dp.c, intel_edp_init_connector()
+	std::array<LilModeInfo, ptl::max_edid_modes> edp_modes{};
+	size_t num_edp_modes = 0;
 
 	// The state that the firmware left the hardware in.
 	ptl::HwState boot_state{};

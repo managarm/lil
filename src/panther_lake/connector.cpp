@@ -6,12 +6,6 @@
 #include "src/edid.hpp"
 #include "src/panther_lake/ptl.hpp"
 
-namespace {
-
-constexpr size_t max_modes = 8;
-
-} // namespace
-
 namespace ptl {
 
 template <Generation G>
@@ -61,14 +55,13 @@ bool ConnectorOps<G>::connected(GpuImpl<G> *gpu) {
 template <Generation G>
     requires GenIn<G, regs::PTL>
 LilConnectorInfo ConnectorOps<G>::info(GpuImpl<G> *gpu) {
-	auto modes = static_cast<LilModeInfo *>(lil_malloc(sizeof(LilModeInfo) * max_modes));
-	memset(modes, 0, sizeof(LilModeInfo) * max_modes);
+	auto modes = static_cast<LilModeInfo *>(lil_malloc(sizeof(LilModeInfo) * ptl::max_edid_modes));
+	memset(modes, 0, sizeof(LilModeInfo) * ptl::max_edid_modes);
 
-	size_t count = ptl::read_edid_modes(gpu, modes, max_modes);
 	size_t usable = 0;
-	for (size_t i = 0; i < count; i++) {
-		if (ptl::compute_config(modes[i]))
-			modes[usable++] = modes[i];
+	for (size_t i = 0; i < gpu->num_edp_modes; i++) {
+		if (ptl::compute_config(gpu->edp_modes[i]))
+			modes[usable++] = gpu->edp_modes[i];
 	}
 	return {.num_modes = static_cast<uint32_t>(usable), .modes = modes};
 }
