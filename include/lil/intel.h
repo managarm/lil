@@ -247,6 +247,8 @@ typedef struct LilGpu {
 
 	uintptr_t gpio_start;
 	uintptr_t mmio_start;
+	// The GTT aperture, or 0 on GPUs without one (from Meteor Lake on), whose buffers are accessed
+	// through their own memory instead.
 	uintptr_t vram;
 	uintptr_t gtt_address;
 	size_t gtt_size;
