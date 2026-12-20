@@ -36,7 +36,17 @@ void verify_boot_state(GpuImpl<G> *gpu) {
 	const auto &modes = gpu->edp_modes;
 	for (size_t i = 0; i < gpu->num_edp_modes; i++) {
 		auto config = ptl::compute_config(gpu, modes[i]);
-		if (!config || config->timings != state.timings)
+		if (!config) {
+			lil_log(
+			    WARNING,
+			    "ptl: lil cannot drive EDID mode %dx%d at %u kHz\n",
+			    modes[i].hactive,
+			    modes[i].vactive,
+			    modes[i].clock
+			);
+			continue;
+		}
+		if (config->timings != state.timings)
 			continue;
 		lil_log(
 		    INFO,

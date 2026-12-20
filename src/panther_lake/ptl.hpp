@@ -60,6 +60,66 @@ struct BacklightConfig {
 	bool operator==(const BacklightConfig &) const = default;
 };
 
+// The ratios of a transcoder's pixel stream to its DisplayPort link: data M/N is the share of the
+// link's bandwidth that the pixel data takes, link M/N the ratio of the pixel clock to the link's
+// symbol clock.
+struct LinkMN {
+	// The transfer unit size, in symbols.
+	uint8_t tu = 0;
+	uint32_t data_m = 0;
+	uint32_t data_n = 0;
+	uint32_t link_m = 0;
+	uint32_t link_n = 0;
+
+	bool operator==(const LinkMN &) const = default;
+};
+
+// The VRR timing generator of a transcoder, in lines (not minus 1). lil runs it at a fixed refresh
+// rate, as Linux does on display 30.
+struct VrrConfig {
+	bool enabled = false;
+	bool flipline_enabled = false;
+	// Vertical blank starts this many lines before the end of the frame.
+	uint16_t guardband = 0;
+	uint32_t vmin = 0;
+	uint32_t vmax = 0;
+	uint32_t flipline = 0;
+	bool push_enabled = false;
+	bool push_psr_enabled = false;
+	// The vertical sync pulse, in lines before the end of the frame.
+	uint16_t vsync_start = 0;
+	uint16_t vsync_end = 0;
+	// The line before the end of the frame at which the adaptive sync SDP goes out.
+	uint16_t sdp_line = 0;
+
+	bool operator==(const VrrConfig &) const = default;
+};
+
+// The transcoder and pipe configuration beyond the timings: what layer 3 programs.
+struct PipeConfig {
+	LinkMN m_n;
+	// In lines.
+	uint16_t set_context_latency = 0;
+	uint8_t frame_start_delay = 0;
+	uint8_t pixel_multiplier = 0;
+	uint32_t min_hblank = 0;
+	VrrConfig vrr;
+	bool dithering = false;
+	uint8_t dithering_type = 0;
+	bool output_yuv = false;
+	bool hdr_precision = false;
+	bool pixel_rounding_truncate = false;
+	bool fb_passthrough = false;
+	bool alpha_bypass = false;
+	bool pre_csc_gamma = false;
+	bool post_csc_gamma = false;
+	uint8_t gamma_mode = 0;
+	bool csc = false;
+	bool output_csc = false;
+
+	bool operator==(const PipeConfig &) const = default;
+};
+
 // The display hardware's state that a CRTC's mode determines, as compute_config() computes it.
 struct ModeConfig {
 	// Also the index of the pipe.
@@ -70,6 +130,9 @@ struct ModeConfig {
 	bool hsync_high = false;
 	bool vsync_high = false;
 	uint8_t bpc = 0;
+	// In kHz.
+	uint32_t pixel_clock = 0;
+	PipeConfig pipe;
 	PlaneConfig plane;
 	// Without a value if the display engine's PWM does not drive the backlight.
 	std::optional<BacklightConfig> backlight;
@@ -100,6 +163,9 @@ struct HwState {
 	uint8_t bpc = 0;
 	uint8_t pipe_bpc = 0;
 	uint8_t lanes = 0;
+	// The link rate that port A's PHY is clocked for, in kHz.
+	uint32_t link_rate = 0;
+	PipeConfig pipe;
 	PlaneConfig plane;
 	bool plane_gamma_disabled = false;
 	// In bytes.
