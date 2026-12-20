@@ -146,7 +146,17 @@ Panel resolve_panel_type(const Bdb &bdb, const uint8_t *edid_pnp_id) {
 			);
 			return *best;
 		}
-		lil_log(WARNING, "VBT: no panel has the PnP ID of the EDID\n");
+		lil_log(
+		    WARNING,
+		    "VBT: no panel has the PnP ID of the EDID (%02x%02x %02x%02x); LFP data block %s, "
+		    "table pointers %s\n",
+		    edid_pnp_id[0],
+		    edid_pnp_id[1],
+		    edid_pnp_id[2],
+		    edid_pnp_id[3],
+		    bdb.block<LfpData>() ? "present" : "missing",
+		    bdb.block<LfpDataPtrs>() ? "present" : "missing"
+		);
 	}
 
 	if (vbt_valid) {
