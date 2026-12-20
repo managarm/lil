@@ -33,6 +33,7 @@ struct Timings {
 // The primary plane (plane 1) of a pipe, without its surface.
 struct PlaneConfig {
 	bool enabled = false;
+	uint8_t arb_slots = 0;
 	regs::cpu::PLANE_CTL::PixelFormat format{};
 	bool rgbx_order = false;
 	regs::cpu::PLANE_CTL::Tiling tiling{};

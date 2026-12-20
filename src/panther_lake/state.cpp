@@ -119,6 +119,7 @@ HwState read_hw_state(GpuImpl<G> *gpu) {
 	auto offset = regs::read<PRI_TILEOFF>(mmio, pipe);
 	state.plane = {
 	    .enabled = get<PLANE_CTL::Enable>(ctl),
+	    .arb_slots = get<PLANE_CTL::ArbSlots>(ctl),
 	    .format = get<PLANE_CTL::Format>(ctl),
 	    .rgbx_order = get<PLANE_CTL::RgbxOrder>(ctl),
 	    .tiling = get<PLANE_CTL::TiledSurface>(ctl),
@@ -185,9 +186,10 @@ void log_hw_state(const HwState &state) {
 	const auto &p = state.plane;
 	lil_log(
 	    INFO,
-	    "ptl: plane 1 %s, format %#x%s, tiling %u, rotation %u, %ux%u at %u,%u, offset %u,%u, "
-	    "plane gamma %s\n",
+	    "ptl: plane 1 %s, %u arbitration slots, format %#x%s, tiling %u, rotation %u, %ux%u at "
+	    "%u,%u, offset %u,%u, plane gamma %s\n",
 	    p.enabled ? "enabled" : "disabled",
+	    p.arb_slots,
 	    std::to_underlying(p.format),
 	    p.rgbx_order ? " (RGBX order)" : "",
 	    std::to_underlying(p.tiling),
@@ -239,6 +241,7 @@ std::expected<ModeConfig, LilError> compute_config(const LilModeInfo &mode) {
 	config.bpc = static_cast<uint8_t>(mode.bpc);
 	config.plane = {
 	    .enabled = true,
+	    .arb_slots = 0,
 	    .format = PLANE_CTL::PixelFormat::Xrgb8888,
 	    .rgbx_order = false,
 	    .tiling = PLANE_CTL::Tiling::Linear,
@@ -291,6 +294,7 @@ bool verify(const ModeConfig &config, const HwState &state) {
 	const auto &cp = config.plane;
 	const auto &sp = state.plane;
 	check("plane enable", cp.enabled, sp.enabled);
+	check("plane arbitration slots", cp.arb_slots, sp.arb_slots);
 	check("plane format", std::to_underlying(cp.format), std::to_underlying(sp.format));
 	check("plane RGBX order", cp.rgbx_order, sp.rgbx_order);
 	check("plane tiling", std::to_underlying(cp.tiling), std::to_underlying(sp.tiling));
