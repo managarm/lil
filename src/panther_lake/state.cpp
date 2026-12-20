@@ -308,4 +308,12 @@ bool verify(const ModeConfig &config, const HwState &state) {
 	return same;
 }
 
+bool matches_unprogrammed_layers(const ModeConfig &config, const HwState &state) {
+	return state.transcoder == config.transcoder && state.transcoder_enabled
+	       && state.timings == config.timings && state.pipe_width == config.pipe_width
+	       && state.pipe_height == config.pipe_height && state.hsync_high == config.hsync_high
+	       && state.vsync_high == config.vsync_high && state.bpc == config.bpc
+	       && state.pipe_bpc == config.bpc;
+}
+
 } // namespace ptl

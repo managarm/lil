@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <expected>
 #include <lil/intel.h>
 #include <optional>
@@ -59,6 +60,16 @@ struct ModeConfig {
 	PlaneConfig plane;
 };
 
+// What lil has programmed into a pipe.
+struct PipeState {
+	// The configuration of the CRTC that holds the pipe, while it is enabled.
+	std::optional<ModeConfig> config;
+	// Whether plane 1 is enabled, which takes a CRTC and a surface.
+	bool plane_enabled = false;
+	GpuAddr surface = 0;
+	GpuAddr stride = 0;
+};
+
 // The display hardware's state as read_hw_state() reads it back.
 struct HwState {
 	// The transcoder that drives port A in DisplayPort SST mode; the other members describe it,
@@ -101,6 +112,8 @@ struct GpuOps<G> : Gpu {
 
 	// The state that the firmware left the hardware in.
 	ptl::HwState boot_state{};
+
+	std::array<ptl::PipeState, regs::all<regs::Pipe, G>.size()> pipes{};
 
 	void gtt_clear();
 	void gtt_map(uint64_t host, GpuAddr gpu_addr);
@@ -157,6 +170,27 @@ std::expected<ModeConfig, LilError> compute_config(const LilModeInfo &mode);
 
 // Logs every field in which the hardware's state differs from config; true if there is none.
 bool verify(const ModeConfig &config, const HwState &state);
+
+// Whether the hardware already has config in every layer that lil does not program yet, which a
+// modeset has to keep as the firmware left it.
+bool matches_unprogrammed_layers(const ModeConfig &config, const HwState &state);
+
+// Enables plane 1 of the pipe, which takes effect at the next vertical blank.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void enable_plane(
+    GpuImpl<G> *gpu, regs::Pipe pipe, const PlaneConfig &plane, GpuAddr surface, GpuAddr stride
+);
+
+// Points the enabled plane 1 of the pipe at another surface from the next vertical blank on.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void flip_plane(GpuImpl<G> *gpu, regs::Pipe pipe, GpuAddr surface, GpuAddr stride);
+
+// Disables plane 1 of the pipe and waits until it has stopped fetching.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void disable_plane(GpuImpl<G> *gpu, regs::Pipe pipe);
 
 // Reads the modes of the eDP panel's EDID into out; returns their number.
 template <Generation G>
