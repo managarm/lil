@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <lil/imports.h>
 
 #include "src/panther_lake/ptl.hpp"
@@ -74,6 +75,56 @@ std::optional<EdpPort> vbt_edp_port(const vbt::Bdb &bdb) {
 	}
 
 	return edp;
+}
+
+VbtBacklight vbt_backlight(const vbt::Bdb &bdb, vbt::Panel panel) {
+	using vbt::LfpBacklight;
+
+	VbtBacklight backlight;
+	auto block = bdb.block<LfpBacklight>();
+	if (!block) {
+		lil_log(WARNING, "ptl: the VBT has no backlight block\n");
+		return backlight;
+	}
+	if (block->get<LfpBacklight::EntrySize>() != LfpBacklight::entry_size) {
+		lil_log(
+		    WARNING,
+		    "ptl: the VBT's backlight entries have %u bytes, not %u\n",
+		    block->get<LfpBacklight::EntrySize>(),
+		    LfpBacklight::entry_size
+		);
+		return backlight;
+	}
+
+	backlight.type = block->get<LfpBacklight::Type>(panel);
+	// Before BDB 191, the PWM of the display engine is the only control method.
+	backlight.control_method = block->get_if<LfpBacklight::ControlType>(panel).value_or(2);
+	auto controller = block->get_if<LfpBacklight::Controller>(panel).value_or(0);
+	if (controller >= regs::index_count<regs::PanelController>) {
+		lil_log(WARNING, "ptl: the VBT selects backlight controller %u; using 0\n", controller);
+		controller = 0;
+	}
+	backlight.controller = static_cast<regs::PanelController>(controller);
+	backlight.pwm_hz = block->get<LfpBacklight::PwmFreq>(panel).count;
+	backlight.active_low = block->get<LfpBacklight::ActiveLowPwm>(panel);
+
+	// Linux: intel_bios.c, parse_lfp_backlight()
+	if (auto level = block->get_if<LfpBacklight::BrightnessLevel>(panel)) {
+		auto min_level = block->get_if<LfpBacklight::BrightnessMinLevel>(panel).value_or(0);
+		auto precision = block->get_if<LfpBacklight::BrightnessPrecisionBits>(panel);
+		bool scale = precision ? *precision == 16 : *level > 255;
+		// Rounded up, as a level of 0 stands for none.
+		auto to_8bit = [&](uint16_t value) -> uint16_t {
+			return std::min(scale ? (value + 254) / 255 : value, 255);
+		};
+		backlight.level = to_8bit(*level);
+		backlight.min_level = to_8bit(min_level);
+	} else {
+		backlight.level = block->get_if<LfpBacklight::Level>(panel).value_or(0);
+		backlight.min_level = block->get_if<LfpBacklight::MinBrightness>(panel).value_or(0);
+	}
+
+	return backlight;
 }
 
 } // namespace ptl

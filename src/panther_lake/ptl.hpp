@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 #include "regs/cpu_display.hpp"
+#include "regs/pch_display.hpp"
 #include "src/base.hpp"
 #include "src/dp-aux.hpp"
 
@@ -47,6 +48,18 @@ struct PlaneConfig {
 	uint16_t offset_y = 0;
 };
 
+// The backlight PWM of a panel controller and the backlight enable of its panel power sequencer.
+struct BacklightConfig {
+	regs::PanelController controller{};
+	bool pwm_enabled = false;
+	bool polarity = false;
+	// In raw clock cycles.
+	uint32_t period = 0;
+	bool enabled = false;
+
+	bool operator==(const BacklightConfig &) const = default;
+};
+
 // The display hardware's state that a CRTC's mode determines, as compute_config() computes it.
 struct ModeConfig {
 	// Also the index of the pipe.
@@ -58,6 +71,8 @@ struct ModeConfig {
 	bool vsync_high = false;
 	uint8_t bpc = 0;
 	PlaneConfig plane;
+	// Without a value if the display engine's PWM does not drive the backlight.
+	std::optional<BacklightConfig> backlight;
 };
 
 // What lil has programmed into a pipe.
@@ -90,10 +105,32 @@ struct HwState {
 	// In bytes.
 	uint32_t plane_stride = 0;
 	GpuAddr plane_surface = 0;
+	// Of the panel controller that the VBT selects for the eDP panel.
+	BacklightConfig backlight;
+	uint32_t backlight_duty = 0;
 };
 
 // The most modes that lil takes from the eDP panel's EDID.
 inline constexpr size_t max_edid_modes = 8;
+
+// The eDP panel's backlight, as the VBT's backlight entry of the panel describes it. Linux:
+// intel_bios.c, parse_lfp_backlight()
+struct VbtBacklight {
+	// The entry's type: 2 for a PWM.
+	uint8_t type = 0;
+	// How the backlight is controlled: 2 through the display engine's PWM, 5 through the eDP
+	// panel's DPCD registers. Linux: intel_bios.h, enum intel_backlight_type
+	uint8_t control_method = 0;
+	regs::PanelController controller{};
+	uint16_t pwm_hz = 0;
+	bool active_low = false;
+	// The initial level and the lowest one, of 255.
+	uint16_t level = 0;
+	uint16_t min_level = 0;
+
+	// Whether the display engine's PWM drives the backlight.
+	bool display_pwm() const { return type == 2 && control_method == 2; }
+};
 
 // The port of the eDP panel, as the VBT's child device describes it. Only port A is supported, the
 // one port with a C10 PHY.
@@ -116,6 +153,8 @@ struct GpuOps<G> : Gpu {
 	// intel_dp.c, intel_edp_init_connector()
 	std::array<LilModeInfo, ptl::max_edid_modes> edp_modes{};
 	size_t num_edp_modes = 0;
+	vbt::Panel panel{};
+	ptl::VbtBacklight backlight{};
 
 	// The state that the firmware left the hardware in.
 	ptl::HwState boot_state{};
@@ -175,7 +214,9 @@ HwState read_hw_state(GpuImpl<G> *gpu);
 void log_hw_state(const HwState &state);
 
 // The configuration of the eDP CRTC for mode.
-std::expected<ModeConfig, LilError> compute_config(const LilModeInfo &mode);
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilModeInfo &mode);
 
 // Logs every field in which the hardware's state differs from config; true if there is none.
 bool verify(const ModeConfig &config, const HwState &state);
@@ -201,10 +242,13 @@ template <Generation G>
     requires GenIn<G, regs::PTL>
 void disable_plane(GpuImpl<G> *gpu, regs::Pipe pipe);
 
-// Reads the modes of the eDP panel's EDID into out; returns their number.
+// Reads the modes of the eDP panel's EDID into out and returns their number; stores the EDID's PnP
+// ID (vbt::LfpPanelData::pnp_id_size bytes) into pnp_id.
 template <Generation G>
     requires GenIn<G, regs::PTL>
-size_t read_edid_modes(GpuImpl<G> *gpu, LilModeInfo *out, size_t max);
+size_t read_edid_modes(GpuImpl<G> *gpu, LilModeInfo *out, size_t max, uint8_t *pnp_id);
+
+VbtBacklight vbt_backlight(const vbt::Bdb &bdb, vbt::Panel panel);
 
 // Turns off what the firmware may have left enabled that lil does not program: PSR, FBC, the
 // scalers, planes 2 to 5, the cursors and the display C-states.

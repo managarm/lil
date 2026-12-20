@@ -12,7 +12,7 @@ GpuOps<G>::check_crtc_modes(size_t count, LilCrtc *const *crtcs, const LilModeIn
 
 	auto state = ptl::read_hw_state(GpuImpl<G>::from(this));
 	for (size_t i = 0; i < count; i++) {
-		auto config = ptl::compute_config(modes[i]);
+		auto config = ptl::compute_config(GpuImpl<G>::from(this), modes[i]);
 		if (!config)
 			return config.error();
 		if (!ptl::matches_unprogrammed_layers(*config, state)) {
@@ -32,7 +32,7 @@ GpuOps<Generation::PantherLake>::check_crtc_modes(size_t, LilCrtc *const *, cons
 template <Generation G>
     requires GenIn<G, regs::PTL>
 LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
-	auto config = ptl::compute_config(current_mode);
+	auto config = ptl::compute_config(gpu, current_mode);
 	if (!config)
 		return config.error();
 	if (!ptl::matches_unprogrammed_layers(*config, ptl::read_hw_state(gpu)))

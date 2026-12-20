@@ -3,10 +3,12 @@
 
 #include "regs/cpu_display.hpp"
 #include "regs/mmio.hpp"
+#include "regs/pch_display.hpp"
 #include "src/gpu.hpp"
 #include "src/panther_lake/ptl.hpp"
 
 using namespace regs::cpu;
+using namespace regs::pch;
 using regs::get;
 using regs::Transcoder;
 
@@ -47,6 +49,12 @@ uint8_t pipe_misc_bpc(PIPE_MISC::BitsPerColor bpc) {
 // lil's sync polarity of a positive pulse; 1 is negative, 0 unspecified.
 constexpr int sync_positive = 2;
 
+// Linux: intel_cdclk.c, intel_read_rawclk()
+constexpr uint32_t rawclk_hz = 38'400'000;
+
+// The backlight's PWM frequency if the VBT has none. Linux: intel_backlight.c, get_vbt_pwm_freq()
+constexpr uint32_t default_pwm_hz = 200;
+
 } // namespace
 
 namespace ptl {
@@ -79,6 +87,18 @@ HwState read_hw_state(GpuImpl<G> *gpu) {
 		state.vsync_high = get<TRANSCODER_DDI_FUNC_CTL::VsyncHigh>(ctl);
 		state.lanes = get<TRANSCODER_DDI_FUNC_CTL::PortWidth>(ctl) + 1;
 	}
+	auto controller = gpu->backlight.controller;
+	auto pwm_ctl = regs::read<BXT_BLC_PWM_CTL>(mmio, controller);
+	state.backlight = {
+	    .controller = controller,
+	    .pwm_enabled = get<BXT_BLC_PWM_CTL::Enable>(pwm_ctl),
+	    .polarity = get<BXT_BLC_PWM_CTL::Polarity>(pwm_ctl),
+	    .period = get<BXT_BLC_PWM_FREQ::Period>(regs::read<BXT_BLC_PWM_FREQ>(mmio, controller)),
+	    .enabled = get<PPS_CONTROL::BacklightEnable>(regs::read<PPS_CONTROL>(mmio, controller)),
+	};
+	state.backlight_duty =
+	    get<BXT_BLC_PWM_DUTY::DutyCycle>(regs::read<BXT_BLC_PWM_DUTY>(mmio, controller));
+
 	if (!state.transcoder)
 		return state;
 
@@ -144,6 +164,18 @@ HwState read_hw_state(GpuImpl<G> *gpu) {
 template HwState read_hw_state(GpuImpl<Generation::PantherLake> *);
 
 void log_hw_state(const HwState &state) {
+	const auto &b = state.backlight;
+	lil_log(
+	    INFO,
+	    "ptl: backlight controller %u: PWM %s%s, duty %u of %u, backlight %s\n",
+	    static_cast<unsigned>(std::to_underlying(b.controller)),
+	    b.pwm_enabled ? "enabled" : "disabled",
+	    b.polarity ? " (inverted)" : "",
+	    state.backlight_duty,
+	    b.period,
+	    b.enabled ? "enabled" : "disabled"
+	);
+
 	if (!state.transcoder) {
 		lil_log(INFO, "ptl: no transcoder drives port A\n");
 		return;
@@ -210,7 +242,9 @@ void log_hw_state(const HwState &state) {
 	);
 }
 
-std::expected<ModeConfig, LilError> compute_config(const LilModeInfo &mode) {
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilModeInfo &mode) {
 	auto fits = [](int value) { return value > 0 && value <= UINT16_MAX; };
 	if (!fits(mode.hactive) || !fits(mode.htotal) || !fits(mode.hsyncStart) || !fits(mode.hsyncEnd)
 	    || !fits(mode.vactive) || !fits(mode.vtotal) || !fits(mode.vsyncStart)
@@ -249,8 +283,33 @@ std::expected<ModeConfig, LilError> compute_config(const LilModeInfo &mode) {
 	    .width = u16(mode.hactive),
 	    .height = u16(mode.vactive),
 	};
+
+	// Keep the PWM's period and polarity as the firmware programmed them. Without a period, take
+	// both from the VBT; Linux keeps the polarity even then. Linux: intel_backlight.c,
+	// cnp_setup_backlight()
+	const auto &vbt = gpu->backlight;
+	if (vbt.display_pwm()) {
+		const auto &boot = gpu->boot_state.backlight;
+		uint32_t period = boot.period;
+		bool polarity = boot.polarity;
+		if (!period) {
+			uint32_t pwm_hz = vbt.pwm_hz ? vbt.pwm_hz : default_pwm_hz;
+			period = (rawclk_hz + pwm_hz / 2) / pwm_hz;
+			polarity = vbt.active_low;
+		}
+		config.backlight = BacklightConfig{
+		    .controller = vbt.controller,
+		    .pwm_enabled = true,
+		    .polarity = polarity,
+		    .period = period,
+		    .enabled = true,
+		};
+	}
 	return config;
 }
+
+template std::expected<ModeConfig, LilError>
+compute_config(GpuImpl<Generation::PantherLake> *, const LilModeInfo &);
 
 bool verify(const ModeConfig &config, const HwState &state) {
 	if (!state.transcoder) {
@@ -305,6 +364,20 @@ bool verify(const ModeConfig &config, const HwState &state) {
 	check("plane y", cp.y, sp.y);
 	check("plane offset x", cp.offset_x, sp.offset_x);
 	check("plane offset y", cp.offset_y, sp.offset_y);
+
+	if (config.backlight) {
+		const auto &cb = *config.backlight;
+		const auto &sb = state.backlight;
+		check(
+		    "backlight controller",
+		    std::to_underlying(cb.controller),
+		    std::to_underlying(sb.controller)
+		);
+		check("backlight PWM enable", cb.pwm_enabled, sb.pwm_enabled);
+		check("backlight PWM polarity", cb.polarity, sb.polarity);
+		check("backlight PWM period", cb.period, sb.period);
+		check("backlight enable", cb.enabled, sb.enabled);
+	}
 	return same;
 }
 
@@ -313,7 +386,8 @@ bool matches_unprogrammed_layers(const ModeConfig &config, const HwState &state)
 	       && state.timings == config.timings && state.pipe_width == config.pipe_width
 	       && state.pipe_height == config.pipe_height && state.hsync_high == config.hsync_high
 	       && state.vsync_high == config.vsync_high && state.bpc == config.bpc
-	       && state.pipe_bpc == config.bpc;
+	       && state.pipe_bpc == config.bpc
+	       && (!config.backlight || *config.backlight == state.backlight);
 }
 
 } // namespace ptl
