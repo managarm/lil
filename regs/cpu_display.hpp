@@ -1038,6 +1038,20 @@ struct PLANE_SIZE : Register<PLANE_SIZE> {
 	using fields = FieldList<Height, Width>;
 };
 
+// The surface address that plane 1 scans out, which follows PRI_SURF at the vertical blank after
+// it was written.
+//
+// PTL: skl_universal_plane_regs.h, PLANE_SURFLIVE
+struct PLANE_SURFLIVE : Register<PLANE_SURFLIVE> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x701AC).stride(0x1000);
+	static constexpr Access access = Access::RO;
+
+	struct BaseAddress : Field<uint32_t, bits(31, 12).in_place()> {};
+
+	using fields = FieldList<BaseAddress>;
+};
+
 // PLANE_CTL of plane N (2 to 5) of a pipe, which lil leaves disabled.
 //
 // PTL: skl_universal_plane_regs.h, PLANE_CTL
@@ -1065,6 +1079,7 @@ static_assert(check<
               PLANE_COLOR_CTL,
               PLANE_POS,
               PLANE_SIZE,
+              PLANE_SURFLIVE,
               PRI_STRIDE,
               PRI_SURF,
               PRI_TILEOFF,
