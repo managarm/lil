@@ -162,6 +162,12 @@ template <Generation G>
     requires GenIn<G, regs::PTL>
 size_t read_edid_modes(GpuImpl<G> *gpu, LilModeInfo *out, size_t max);
 
+// Turns off what the firmware may have left enabled that lil does not program: PSR, FBC, the
+// scalers, planes 2 to 5, the cursors and the display C-states.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void quiesce(GpuImpl<G> *gpu);
+
 // Fails if the GPU's BARs or its VBT cannot be used.
 template <Generation G>
     requires GenIn<G, regs::PTL>

@@ -77,6 +77,7 @@ sources = files(
 	'src/panther_lake/crtc.cpp',
 	'src/panther_lake/plane.cpp',
 	'src/panther_lake/ptl.cpp',
+	'src/panther_lake/quiesce.cpp',
 	'src/panther_lake/state.cpp',
 	'src/panther_lake/vbt.cpp',
 	'src/vbt/bdb.cpp',

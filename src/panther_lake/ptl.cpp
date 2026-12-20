@@ -98,6 +98,10 @@ bool init_gpu(GpuImpl<G> *gpu) {
 		return false;
 	}
 
+	// Display C-states and PSR may power parts of the display down, so they are turned off before
+	// anything else touches it, but not before init can no longer fail.
+	quiesce(gpu);
+
 	auto edp = vbt_edp_port(*gpu->bdb);
 	gpu->num_connectors = edp ? 1 : 0;
 	gpu->connectors = Connector<G>::allocate(gpu->num_connectors);
