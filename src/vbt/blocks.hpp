@@ -699,6 +699,12 @@ struct LfpPanelData {
 // The tables of a panel, if the LFP data table pointers place them inside the LFP data block.
 std::optional<LfpPanelData> lfp_panel_data(const Bdb &bdb, Panel panel);
 
+// The panel that describes the internal panel, in Linux's order (intel_bios.c, get_panel_type()):
+// LfpOptions::PanelType, unless it is 0xFF, which selects the panel whose PnP ID is that of the
+// EDID (edid_pnp_id, bytes 8 to 17 of the EDID; nullptr without an EDID); panel 0 if neither
+// gives one. Linux prefers the OpRegion's panel type to both, which lil does not read.
+Panel resolve_panel_type(const Bdb &bdb, const uint8_t *edid_pnp_id);
+
 #pragma mark - Block 43: LFP backlight
 
 // The backlight entries are EntrySize bytes apart, and the fields after them assume that this is
