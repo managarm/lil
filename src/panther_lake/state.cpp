@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <bit>
 #include <lil/imports.h>
 #include <utility>
 
@@ -87,6 +88,52 @@ ptl::LinkMN link_m_n(uint32_t bpp, uint32_t lanes, uint32_t pixel_clock, uint32_
 	return m_n;
 }
 
+// Linux: intel_cdclk.c, bxt_get_cdclk(), bxt_de_pll_readout() and icl_readout_refclk()
+template <Generation G>
+uint32_t read_cdclk(regs::Mmio<G> mmio) {
+	uint32_t ref = 24'000;
+	switch (get<SKL_DSSM::CdclkPllRefClock>(regs::read<SKL_DSSM>(mmio))) {
+		case SKL_DSSM::RefClock::Mhz19_2:
+			ref = 19'200;
+			break;
+		case SKL_DSSM::RefClock::Mhz38_4:
+			ref = 38'400;
+			break;
+		default:
+			break;
+	}
+
+	auto pll = regs::read<BXT_DE_PLL_ENABLE>(mmio);
+	if (!get<BXT_DE_PLL_ENABLE::Enable>(pll) || !get<BXT_DE_PLL_ENABLE::Lock>(pll))
+		return ref / 2;
+	uint32_t vco = get<BXT_DE_PLL_ENABLE::Ratio>(pll) * ref;
+
+	// Twice the CD2X divider.
+	uint32_t div = 2;
+	switch (get<CDCLK_CONTROL::Cd2xDividerSelect>(regs::read<CDCLK_CONTROL>(mmio))) {
+		case CDCLK_CONTROL::Cd2xDivider::One:
+			div = 2;
+			break;
+		case CDCLK_CONTROL::Cd2xDivider::OneAndHalf:
+			div = 3;
+			break;
+		case CDCLK_CONTROL::Cd2xDivider::Two:
+			div = 4;
+			break;
+		case CDCLK_CONTROL::Cd2xDivider::Four:
+			div = 8;
+			break;
+	}
+
+	auto squash = regs::read<CDCLK_SQUASH_CTL>(mmio);
+	if (!get<CDCLK_SQUASH_CTL::Enable>(squash))
+		return (vco + div / 2) / div;
+	uint32_t size = get<CDCLK_SQUASH_CTL::WindowSize>(squash) + 1;
+	uint32_t waveform = get<CDCLK_SQUASH_CTL::Waveform>(squash) >> (16 - size);
+	uint32_t num = std::popcount(waveform) * vco;
+	return (num + size * div / 2) / (size * div);
+}
+
 } // namespace
 
 namespace ptl {
@@ -131,6 +178,7 @@ HwState read_hw_state(GpuImpl<G> *gpu) {
 	state.backlight_duty =
 	    get<BXT_BLC_PWM_DUTY::DutyCycle>(regs::read<BXT_BLC_PWM_DUTY>(mmio, controller));
 
+	state.cdclk = read_cdclk(mmio);
 	if (!state.transcoder)
 		return state;
 
@@ -265,6 +313,7 @@ template HwState read_hw_state(GpuImpl<Generation::PantherLake> *);
 
 void log_hw_state(const HwState &state) {
 	const auto &b = state.backlight;
+	lil_log(INFO, "ptl: CDCLK %u kHz\n", state.cdclk);
 	lil_log(
 	    INFO,
 	    "ptl: backlight controller %u: PWM %s%s, duty %u of %u, backlight %s\n",
@@ -409,6 +458,11 @@ std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilMod
 		return std::unexpected(LIL_UNSUPPORTED);
 
 	auto pixel_clock = static_cast<uint32_t>(mode.clock);
+
+	// Like Linux, reject what the firmware's CDCLK cannot carry at 2 pixels per clock. Linux:
+	// intel_cdclk.c, _intel_pixel_rate_to_cdclk()
+	if ((pixel_clock + 1) / 2 > boot.cdclk)
+		return std::unexpected(LIL_UNSUPPORTED);
 
 	// The most bits per color that the panel takes and the link carries, down to 6; lil has no
 	// DSC. Linux: intel_dp.c, intel_dp_max_bpp() and intel_dp_compute_link_config_wide()

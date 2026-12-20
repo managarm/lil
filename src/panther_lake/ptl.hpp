@@ -174,6 +174,9 @@ struct HwState {
 	// Of the panel controller that the VBT selects for the eDP panel.
 	BacklightConfig backlight;
 	uint32_t backlight_duty = 0;
+
+	// Of the display as a whole, which lil keeps as the firmware set it up. In kHz.
+	uint32_t cdclk = 0;
 };
 
 // The most modes that lil takes from the eDP panel's EDID.
