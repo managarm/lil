@@ -6,7 +6,7 @@
 namespace gtt {
 
 void clear64(Gpu *gpu) {
-	for (size_t i = 0; i < (gpu->gtt_size >> 12); i++) {
+	for (size_t i = 0; i < gpu->gtt_size / 8; i++) {
 		GTT64_ENTRY(gpu, i << 12) = 0;
 	}
 }
