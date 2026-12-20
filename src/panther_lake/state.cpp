@@ -179,6 +179,21 @@ HwState read_hw_state(GpuImpl<G> *gpu) {
 	    get<BXT_BLC_PWM_DUTY::DutyCycle>(regs::read<BXT_BLC_PWM_DUTY>(mmio, controller));
 
 	state.cdclk = read_cdclk(mmio);
+	auto lp0_lp1 = regs::read<MTL_LATENCY_LP0_LP1>(mmio);
+	auto lp2_lp3 = regs::read<MTL_LATENCY_LP2_LP3>(mmio);
+	auto lp4_lp5 = regs::read<MTL_LATENCY_LP4_LP5>(mmio);
+	state.wm_latency = {
+	    get<MTL_LATENCY_LP0_LP1::Even>(lp0_lp1),
+	    get<MTL_LATENCY_LP0_LP1::Odd>(lp0_lp1),
+	    get<MTL_LATENCY_LP0_LP1::Even>(lp2_lp3),
+	    get<MTL_LATENCY_LP0_LP1::Odd>(lp2_lp3),
+	    get<MTL_LATENCY_LP0_LP1::Even>(lp4_lp5),
+	    get<MTL_LATENCY_LP0_LP1::Odd>(lp4_lp5),
+	};
+	state.sagv_block_time = get<MTL_LATENCY_SAGV::QclkSagv>(regs::read<MTL_LATENCY_SAGV>(mmio));
+	state.ipc_enabled = get<DISP_ARB_CTL2::IpcEnable>(regs::read<DISP_ARB_CTL2>(mmio));
+	state.wm.pkgc_latency = get<LNL_PKG_C_LATENCY::Latency>(regs::read<LNL_PKG_C_LATENCY>(mmio));
+
 	if (!state.transcoder)
 		return state;
 
@@ -281,6 +296,9 @@ HwState read_hw_state(GpuImpl<G> *gpu) {
 	p.csc = get<PIPE_CSC_MODE::CscEnable>(csc);
 	p.output_csc = get<PIPE_CSC_MODE::OutputCscEnable>(csc);
 
+	state.wm.linetime = get<WM_LINETIME::Linetime>(regs::read<WM_LINETIME>(mmio, pipe));
+	read_watermarks(mmio, pipe, state);
+
 	auto ctl = regs::read<PLANE_CTL>(mmio, pipe);
 	auto pos = regs::read<PLANE_POS>(mmio, pipe);
 	auto size = regs::read<PLANE_SIZE>(mmio, pipe);
@@ -314,6 +332,20 @@ template HwState read_hw_state(GpuImpl<Generation::PantherLake> *);
 void log_hw_state(const HwState &state) {
 	const auto &b = state.backlight;
 	lil_log(INFO, "ptl: CDCLK %u kHz\n", state.cdclk);
+	lil_log(
+	    INFO,
+	    "ptl: memory latencies %u/%u/%u/%u/%u/%u us, SAGV %u us, IPC %s, package C-state latency "
+	    "%u us\n",
+	    state.wm_latency[0],
+	    state.wm_latency[1],
+	    state.wm_latency[2],
+	    state.wm_latency[3],
+	    state.wm_latency[4],
+	    state.wm_latency[5],
+	    state.sagv_block_time,
+	    state.ipc_enabled ? "enabled" : "disabled",
+	    state.wm.pkgc_latency
+	);
 	lil_log(
 	    INFO,
 	    "ptl: backlight controller %u: PWM %s%s, duty %u of %u, backlight %s\n",
@@ -415,6 +447,7 @@ void log_hw_state(const HwState &state) {
 	    pc.csc ? "enabled" : "disabled",
 	    pc.output_csc ? "enabled" : "disabled"
 	);
+	log_watermarks(state);
 
 	const auto &p = state.plane;
 	lil_log(
@@ -559,6 +592,11 @@ std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilMod
 	    .height = u16(mode.vactive),
 	};
 
+	auto wm = compute_watermarks(config, boot);
+	if (!wm)
+		return std::unexpected(LIL_UNSUPPORTED);
+	config.wm = *wm;
+
 	// Keep the PWM's period and polarity as the firmware programmed them. Without a period, take
 	// both from the VBT; Linux keeps the polarity even then. Linux: intel_backlight.c,
 	// cnp_setup_backlight()
@@ -659,6 +697,8 @@ bool verify(const ModeConfig &config, const HwState &state) {
 	check("gamma mode", cfg.gamma_mode, hw.gamma_mode);
 	check("CSC", cfg.csc, hw.csc);
 	check("output CSC", cfg.output_csc, hw.output_csc);
+	if (!verify_watermarks(config.wm, state.wm))
+		same = false;
 
 	const auto &cp = config.plane;
 	const auto &sp = state.plane;

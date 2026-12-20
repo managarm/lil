@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 #include "regs/cpu_display.hpp"
+#include "regs/mmio.hpp"
 #include "regs/pch_display.hpp"
 #include "src/base.hpp"
 #include "src/dp-aux.hpp"
@@ -120,6 +121,56 @@ struct PipeConfig {
 	bool operator==(const PipeConfig &) const = default;
 };
 
+// The watermark levels that the display engine has on PTL.
+inline constexpr size_t num_wm_levels = 6;
+
+// A watermark of a plane. Linux: skl_watermark.h, struct skl_wm_level
+struct WmLevel {
+	bool enabled = false;
+	bool ignore_lines = false;
+	bool auto_min_alloc = false;
+	uint16_t blocks = 0;
+	uint16_t lines = 0;
+
+	bool operator==(const WmLevel &) const = default;
+};
+
+// A range of DBUF blocks, without its end.
+struct DdbRange {
+	uint16_t start = 0;
+	uint16_t end = 0;
+
+	uint16_t size() const { return end - start; }
+
+	bool operator==(const DdbRange &) const = default;
+};
+
+// The watermarks and DBUF allocation of a plane or a cursor.
+struct PlaneWm {
+	std::array<WmLevel, num_wm_levels> levels{};
+	WmLevel trans;
+	WmLevel sagv;
+	WmLevel sagv_trans;
+	DdbRange ddb;
+	// The blocks that the plane needs at least, without and with SAGV; 0 for cursors.
+	uint16_t min_ddb = 0;
+	uint16_t interim_ddb = 0;
+
+	bool operator==(const PlaneWm &) const = default;
+};
+
+// The watermarks of the eDP pipe, and the package C-state latency that depends on them.
+struct Watermarks {
+	PlaneWm plane;
+	PlaneWm cursor;
+	// In units of 0.125 us.
+	uint16_t linetime = 0;
+	// In us.
+	uint16_t pkgc_latency = 0;
+
+	bool operator==(const Watermarks &) const = default;
+};
+
 // The display hardware's state that a CRTC's mode determines, as compute_config() computes it.
 struct ModeConfig {
 	// Also the index of the pipe.
@@ -133,6 +184,7 @@ struct ModeConfig {
 	// In kHz.
 	uint32_t pixel_clock = 0;
 	PipeConfig pipe;
+	Watermarks wm;
 	PlaneConfig plane;
 	// Without a value if the display engine's PWM does not drive the backlight.
 	std::optional<BacklightConfig> backlight;
@@ -166,6 +218,9 @@ struct HwState {
 	// The link rate that port A's PHY is clocked for, in kHz.
 	uint32_t link_rate = 0;
 	PipeConfig pipe;
+	Watermarks wm;
+	// The DBUF blocks of the transcoder's pipe: the union of its planes' allocations.
+	DdbRange pipe_ddb;
 	PlaneConfig plane;
 	bool plane_gamma_disabled = false;
 	// In bytes.
@@ -177,6 +232,11 @@ struct HwState {
 
 	// Of the display as a whole, which lil keeps as the firmware set it up. In kHz.
 	uint32_t cdclk = 0;
+	// The memory latency of each watermark level, in us, as the hardware reports it.
+	std::array<uint16_t, num_wm_levels> wm_latency{};
+	// In us.
+	uint16_t sagv_block_time = 0;
+	bool ipc_enabled = false;
 };
 
 // The most modes that lil takes from the eDP panel's EDID.
@@ -286,6 +346,24 @@ template <Generation G>
 HwState read_hw_state(GpuImpl<G> *gpu);
 
 void log_hw_state(const HwState &state);
+
+// Reads the watermarks and DBUF allocations of the pipe's plane 1 and cursor into state.wm, and the
+// pipe's DBUF blocks into state.pipe_ddb.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void read_watermarks(regs::Mmio<G> mmio, regs::Pipe pipe, HwState &state);
+
+void log_watermarks(const HwState &state);
+
+// Logs every watermark in which state differs from config; true if there is none.
+bool verify_watermarks(const Watermarks &config, const Watermarks &state);
+
+// The memory latency of each watermark level, adjusted as Linux does; 0 for unusable levels.
+std::array<uint16_t, num_wm_levels> wm_latencies(const HwState &state);
+
+// The watermarks of plane 1 and the cursor for config's timings and plane, within the pipe's DBUF
+// blocks of state; std::nullopt if plane 1 does not fit.
+std::optional<Watermarks> compute_watermarks(const ModeConfig &config, const HwState &state);
 
 // The configuration of the eDP CRTC for mode.
 template <Generation G>
