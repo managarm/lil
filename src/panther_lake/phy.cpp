@@ -1,0 +1,250 @@
+#include <lil/imports.h>
+#include <utility>
+
+#include "regs/mmio.hpp"
+#include "regs/pica.hpp"
+#include "src/gpu.hpp"
+#include "src/panther_lake/ptl.hpp"
+
+using namespace regs::pica;
+using regs::get;
+using regs::PhyLane;
+
+// Transactions with port A's C10 PHY over the message bus of each of its lanes. Linux:
+// intel_cx0_phy.c, __intel_cx0_read_once(), __intel_cx0_write_once(), intel_cx0_wait_for_ack()
+// and intel_cx0_bus_reset(). PSR and display C-states must be off, which quiesce() sees to.
+
+namespace {
+
+// Linux: intel_cx0_phy_regs.h, XELPDP_MSGBUS_TIMEOUT_MS
+constexpr uint64_t msgbus_timeout_us = 1000;
+// Transactions are tried this many times. Linux: intel_cx0_phy.c, __intel_cx0_read()
+constexpr int msgbus_attempts = 3;
+// Linux: intel_cx0_phy_regs.h, XELPDP_PORT_MSGBUS_TIMER_VAL
+constexpr uint32_t msgbus_timer = 0xA000;
+
+const char *lane_name(PhyLane lane) {
+	return regs::IndexValues<PhyLane>::values[std::to_underlying(lane)].name;
+}
+
+template <Generation G>
+void clear_response(regs::Mmio<G> mmio, PhyLane lane) {
+	regs::modify<P2M_MSGBUS_STATUS>(
+	    mmio, lane, P2M_MSGBUS_STATUS::ResponseReady{true}, P2M_MSGBUS_STATUS::ErrorSet{true}
+	);
+}
+
+template <Generation G>
+void bus_reset(regs::Mmio<G> mmio, PhyLane lane) {
+	regs::write<M2P_MSGBUS_CTL>(mmio, lane, M2P_MSGBUS_CTL::TransactionReset{true});
+	if (!ptl::wait_for(msgbus_timeout_us, [&] {
+		    return !get<M2P_MSGBUS_CTL::TransactionReset>(regs::read<M2P_MSGBUS_CTL>(mmio, lane));
+	    })) {
+		lil_log(WARNING, "ptl: the message bus of PHY lane %s does not reset\n", lane_name(lane));
+		return;
+	}
+	clear_response(mmio, lane);
+}
+
+template <Generation G>
+bool wait_idle(regs::Mmio<G> mmio, PhyLane lane) {
+	return ptl::wait_for(msgbus_timeout_us, [&] {
+		return !get<M2P_MSGBUS_CTL::TransactionPending>(regs::read<M2P_MSGBUS_CTL>(mmio, lane));
+	});
+}
+
+// The PHY's response to a committed write or a read; resets the bus on a failure.
+template <Generation G>
+std::expected<uint8_t, LilError>
+wait_for_ack(regs::Mmio<G> mmio, PhyLane lane, P2M_MSGBUS_STATUS::Command command) {
+	regs::Value<P2M_MSGBUS_STATUS, G> status{};
+	bool ready = ptl::wait_for(msgbus_timeout_us, [&] {
+		status = regs::read<P2M_MSGBUS_STATUS>(mmio, lane);
+		return get<P2M_MSGBUS_STATUS::ResponseReady>(status);
+	});
+	if (!ready || get<P2M_MSGBUS_STATUS::ErrorSet>(status)
+	    || get<P2M_MSGBUS_STATUS::CommandType>(status) != command) {
+		bus_reset(mmio, lane);
+		return std::unexpected(ready ? LIL_UNSUPPORTED : LIL_TIMEOUT);
+	}
+	return get<P2M_MSGBUS_STATUS::Data>(status);
+}
+
+template <Generation G>
+std::expected<uint8_t, LilError> read_once(regs::Mmio<G> mmio, PhyLane lane, uint16_t address) {
+	if (!wait_idle(mmio, lane)) {
+		bus_reset(mmio, lane);
+		return std::unexpected(LIL_TIMEOUT);
+	}
+	clear_response(mmio, lane);
+	regs::write<M2P_MSGBUS_CTL>(
+	    mmio,
+	    lane,
+	    M2P_MSGBUS_CTL::TransactionPending{true},
+	    M2P_MSGBUS_CTL::CommandType{M2P_MSGBUS_CTL::Command::Read},
+	    M2P_MSGBUS_CTL::Address{address}
+	);
+	auto data = wait_for_ack(mmio, lane, P2M_MSGBUS_STATUS::Command::ReadAck);
+	if (data)
+		clear_response(mmio, lane);
+	return data;
+}
+
+template <Generation G>
+LilError
+write_once(regs::Mmio<G> mmio, PhyLane lane, uint16_t address, uint8_t data, bool committed) {
+	if (!wait_idle(mmio, lane)) {
+		bus_reset(mmio, lane);
+		return LIL_TIMEOUT;
+	}
+	clear_response(mmio, lane);
+	regs::write<M2P_MSGBUS_CTL>(
+	    mmio,
+	    lane,
+	    M2P_MSGBUS_CTL::TransactionPending{true},
+	    M2P_MSGBUS_CTL::CommandType{
+	        committed ? M2P_MSGBUS_CTL::Command::WriteCommitted
+			          : M2P_MSGBUS_CTL::Command::WriteUncommitted
+	    },
+	    M2P_MSGBUS_CTL::Data{data},
+	    M2P_MSGBUS_CTL::Address{address}
+	);
+	if (!wait_idle(mmio, lane)) {
+		bus_reset(mmio, lane);
+		return LIL_TIMEOUT;
+	}
+
+	if (committed) {
+		if (auto ack = wait_for_ack(mmio, lane, P2M_MSGBUS_STATUS::Command::WriteAck); !ack)
+			return ack.error();
+	} else if (get<P2M_MSGBUS_STATUS::ErrorSet>(regs::read<P2M_MSGBUS_STATUS>(mmio, lane))) {
+		bus_reset(mmio, lane);
+		return LIL_UNSUPPORTED;
+	}
+	clear_response(mmio, lane);
+	return LIL_SUCCESS;
+}
+
+} // namespace
+
+namespace ptl {
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void program_msgbus_timer(GpuImpl<G> *gpu) {
+	// Linux: intel_cx0_phy.c, intel_cx0_program_msgbus_timer()
+	for (auto lane : regs::all<PhyLane, G>)
+		regs::modify<MSGBUS_TIMER>(gpu->mmio(), lane, MSGBUS_TIMER::Timeout{msgbus_timer});
+}
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+std::expected<uint8_t, LilError> phy_read(GpuImpl<G> *gpu, PhyLane lane, uint16_t address) {
+	std::expected<uint8_t, LilError> data = std::unexpected(LIL_TIMEOUT);
+	for (int attempt = 0; attempt < msgbus_attempts; attempt++) {
+		data = read_once(gpu->mmio(), lane, address);
+		if (data)
+			return data;
+	}
+	lil_log(WARNING, "ptl: reading %#x of PHY lane %s failed\n", address, lane_name(lane));
+	return data;
+}
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError phy_write(GpuImpl<G> *gpu, PhyLane lane, uint16_t address, uint8_t data, bool committed) {
+	LilError err = LIL_TIMEOUT;
+	for (int attempt = 0; attempt < msgbus_attempts; attempt++) {
+		err = write_once(gpu->mmio(), lane, address, data, committed);
+		if (err == LIL_SUCCESS)
+			return err;
+	}
+	lil_log(WARNING, "ptl: writing %#x of PHY lane %s failed\n", address, lane_name(lane));
+	return err;
+}
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError phy_modify(
+    GpuImpl<G> *gpu, PhyLane lane, uint16_t address, uint8_t clear, uint8_t set, bool committed
+) {
+	// Linux: intel_cx0_phy.c, __intel_cx0_rmw()
+	auto old = phy_read(gpu, lane, address);
+	if (!old)
+		return old.error();
+	uint8_t value = (*old & ~clear) | set;
+	if (value == *old)
+		return LIL_SUCCESS;
+	return phy_write(gpu, lane, address, value, committed);
+}
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+std::expected<PhyTx, LilError> read_phy_tx(GpuImpl<G> *gpu) {
+	// Reading the PHY's registers needs message bus access on the lane. Linux: intel_cx0_phy.c,
+	// intel_c10pll_readout_hw_state()
+	program_msgbus_timer(gpu);
+	for (auto lane : regs::all<PhyLane, G>) {
+		if (auto err =
+		        phy_modify(gpu, lane, c10::vdr_control1, 0, c10::control_msgbus_access, true);
+		    err != LIL_SUCCESS)
+			return std::unexpected(err);
+	}
+
+	PhyTx tx;
+	auto read = [&](PhyLane lane, uint16_t address, uint8_t &out) {
+		auto value = phy_read(gpu, lane, address);
+		if (value)
+			out = *value;
+		return value.has_value();
+	};
+	uint8_t cmn3 = 0;
+	uint8_t tx1 = 0;
+	if (!read(PhyLane::Zero, c10::vdr_cmn3, cmn3) || !read(PhyLane::Zero, c10::vdr_tx1, tx1)
+	    || !read(PhyLane::Zero, c10::vdr_ovrd, tx.overrides))
+		return std::unexpected(LIL_TIMEOUT);
+	tx.vboost = cmn3 >> c10::level3_shift;
+	tx.termctl = tx1 >> c10::level3_shift;
+	for (unsigned ln = 0; ln < tx.levels.size(); ln++) {
+		auto lane = static_cast<PhyLane>(ln / 2);
+		for (unsigned control = 0; control < 3; control++) {
+			if (!read(lane, c10::vdr_override(ln, control), tx.levels[ln][control]))
+				return std::unexpected(LIL_TIMEOUT);
+			tx.levels[ln][control] &= c10::override_level_mask;
+		}
+	}
+	return tx;
+}
+
+void log_phy_tx(const PhyTx &tx) {
+	lil_log(
+	    INFO,
+	    "ptl: PHY vboost %u, termination %u, overrides %#x, transmitter levels (pre-cursor, "
+	    "swing, post-cursor) %u/%u/%u, %u/%u/%u, %u/%u/%u, %u/%u/%u\n",
+	    tx.vboost,
+	    tx.termctl,
+	    tx.overrides,
+	    tx.levels[0][0],
+	    tx.levels[0][1],
+	    tx.levels[0][2],
+	    tx.levels[1][0],
+	    tx.levels[1][1],
+	    tx.levels[1][2],
+	    tx.levels[2][0],
+	    tx.levels[2][1],
+	    tx.levels[2][2],
+	    tx.levels[3][0],
+	    tx.levels[3][1],
+	    tx.levels[3][2]
+	);
+}
+
+template void program_msgbus_timer(GpuImpl<Generation::PantherLake> *);
+template std::expected<PhyTx, LilError> read_phy_tx(GpuImpl<Generation::PantherLake> *);
+template std::expected<uint8_t, LilError>
+phy_read(GpuImpl<Generation::PantherLake> *, PhyLane, uint16_t);
+template LilError phy_write(GpuImpl<Generation::PantherLake> *, PhyLane, uint16_t, uint8_t, bool);
+template LilError
+phy_modify(GpuImpl<Generation::PantherLake> *, PhyLane, uint16_t, uint8_t, uint8_t, bool);
+
+} // namespace ptl

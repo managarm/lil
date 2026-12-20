@@ -200,8 +200,11 @@ bool init_gpu(GpuImpl<G> *gpu) {
 
 	gpu->boot_state = read_hw_state(gpu);
 	log_hw_state(gpu->boot_state);
-	if (edp && gpu->boot_state.transcoder)
+	if (edp && gpu->boot_state.transcoder) {
 		check_sink_link(gpu);
+		if (auto tx = read_phy_tx(gpu))
+			log_phy_tx(*tx);
+	}
 	if (edp)
 		verify_boot_state(gpu);
 

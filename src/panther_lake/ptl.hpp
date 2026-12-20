@@ -11,6 +11,7 @@
 #include "regs/cpu_display.hpp"
 #include "regs/mmio.hpp"
 #include "regs/pch_display.hpp"
+#include "regs/pica.hpp"
 #include "src/base.hpp"
 #include "src/dp-aux.hpp"
 
@@ -176,6 +177,45 @@ struct Watermarks {
 	uint16_t pkgc_latency = 0;
 
 	bool operator==(const Watermarks &) const = default;
+};
+
+// Registers of the C10 PHY on its message bus. Linux: intel_cx0_phy_regs.h
+namespace c10 {
+
+// PHY_C10_VDR_CONTROL(1): message bus access to the PHY's other registers, and the update of
+// their configuration.
+inline constexpr uint16_t vdr_control1 = 0xC70;
+inline constexpr uint8_t control_msgbus_access = 1 << 2;
+inline constexpr uint8_t control_master_lane = 1 << 1;
+inline constexpr uint8_t control_update_cfg = 1 << 0;
+// PHY_C10_VDR_CMN(3) and PHY_C10_VDR_TX(1), whose bits 7:5 hold the transmitters' voltage boost
+// and termination.
+inline constexpr uint16_t vdr_cmn3 = 0xC23;
+inline constexpr uint16_t vdr_tx1 = 0xC31;
+inline constexpr unsigned level3_shift = 5;
+inline constexpr uint8_t level3_mask = 0b111 << level3_shift;
+// PHY_C10_VDR_OVRD: the override enables of the levels below, for TX1 and TX2 of a lane.
+inline constexpr uint16_t vdr_ovrd = 0xD71;
+inline constexpr uint8_t ovrd_tx1 = 1 << 0;
+inline constexpr uint8_t ovrd_tx2 = 1 << 2;
+inline constexpr uint8_t override_level_mask = 0b11'1111;
+
+// PHY_CX0_VDROVRD_CTL: the pre-cursor (control 0), swing (1) and post-cursor (2) level of the
+// port's transmitter ln, on the PHY lane ln / 2.
+constexpr uint16_t vdr_override(unsigned ln, unsigned control) {
+	return 0xD80 + ((ln / 2) ^ (ln % 2)) * 0x10 + control;
+}
+
+} // namespace c10
+
+// The transmitter settings of port A's C10 PHY.
+struct PhyTx {
+	uint8_t vboost = 0;
+	uint8_t termctl = 0;
+	// PHY_C10_VDR_OVRD of PHY lane 0.
+	uint8_t overrides = 0;
+	// The pre-cursor, swing and post-cursor levels of each of the port's transmitters.
+	std::array<std::array<uint8_t, 3>, 4> levels{};
 };
 
 // The display hardware's state that a CRTC's mode determines, as compute_config() computes it.
@@ -351,6 +391,38 @@ bool wait_for(uint64_t timeout_us, F done) {
 	}
 	return done();
 }
+
+// Sets up the message buses of port A's PHY for transactions.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void program_msgbus_timer(GpuImpl<G> *gpu);
+
+// A read, write or read-modify-write of a register of a lane of port A's PHY, tried three times.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+std::expected<uint8_t, LilError> phy_read(GpuImpl<G> *gpu, regs::PhyLane lane, uint16_t address);
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError
+phy_write(GpuImpl<G> *gpu, regs::PhyLane lane, uint16_t address, uint8_t data, bool committed);
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError phy_modify(
+    GpuImpl<G> *gpu,
+    regs::PhyLane lane,
+    uint16_t address,
+    uint8_t clear,
+    uint8_t set,
+    bool committed
+);
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+std::expected<PhyTx, LilError> read_phy_tx(GpuImpl<G> *gpu);
+
+void log_phy_tx(const PhyTx &tx);
 
 // The eDP port that the VBT describes; std::nullopt if it has none on port A.
 std::optional<EdpPort> vbt_edp_port(const vbt::Bdb &bdb);
