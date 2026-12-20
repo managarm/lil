@@ -79,6 +79,8 @@ bool init_gpu(GpuImpl<G> *gpu) {
 		con.ddi_id = DDI_A;
 		con.aux_ch = AUX_CH_A;
 		con.crtc = Crtc<G>::create(&con, 0, TRANSCODER_A, false);
+
+		power_up_edp_aux(gpu);
 	} else {
 		lil_log(WARNING, "ptl: the VBT has no eDP panel on port A; no outputs are supported\n");
 	}

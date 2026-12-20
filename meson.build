@@ -72,6 +72,7 @@ sources = files(
 	'src/kaby_lake/setup.cpp',
 	'src/kaby_lake/transcoder.cpp',
 	'src/kaby_lake/watermarks.cpp',
+	'src/panther_lake/aux.cpp',
 	'src/panther_lake/connector.cpp',
 	'src/panther_lake/crtc.cpp',
 	'src/panther_lake/plane.cpp',

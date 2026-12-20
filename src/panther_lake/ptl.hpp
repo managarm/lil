@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "src/base.hpp"
+#include "src/dp-aux.hpp"
 
 namespace ptl {
 
@@ -57,6 +58,16 @@ namespace ptl {
 
 // The eDP port that the VBT describes; std::nullopt if it has none on port A.
 std::optional<EdpPort> vbt_edp_port(const vbt::Bdb &bdb);
+
+// Powers up the eDP panel's AUX channel, which stays on from then on.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void power_up_edp_aux(GpuImpl<G> *gpu);
+
+// The eDP panel's AUX channel, once it is powered up.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+dp_aux::Channel edp_aux();
 
 // Fails if the GPU's BARs or its VBT cannot be used.
 template <Generation G>
