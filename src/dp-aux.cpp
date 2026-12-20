@@ -3,10 +3,14 @@
 
 #include "src/base.hpp"
 #include "src/dp-aux.hpp"
+#include "src/dpcd.hpp"
 
 namespace dp_aux {
 
 namespace {
+
+constexpr uint8_t set_power_d0 = 0x1;
+constexpr uint8_t set_power_d3 = 0x2;
 
 constexpr uint32_t ctl_send_busy = 1u << 31;
 constexpr uint32_t ctl_done = 1u << 30;
@@ -232,6 +236,17 @@ LilError read_edid_block(Gpu *gpu, const Channel &ch, uint8_t block, void *buf) 
 	if (auto err = i2c_write(gpu, ch, ddc_address, &offset, 1); err != LIL_SUCCESS)
 		return err;
 	return i2c_read(gpu, ch, ddc_address, buf, 128);
+}
+
+// SET_POWER only exists from DPCD 1.1 on; older sinks NACK it, which is ignored. A sink can need
+// up to 1 ms to wake up and answer.
+void set_sink_power(Gpu *gpu, const Channel &ch, bool on) {
+	uint8_t state = on ? set_power_d0 : set_power_d3;
+	for (int attempt = 0; attempt < 3; attempt++) {
+		if (native_write(gpu, ch, SET_POWER, &state, 1) == LIL_SUCCESS || !on)
+			return;
+		lil_sleep(1);
+	}
 }
 
 } // namespace dp_aux

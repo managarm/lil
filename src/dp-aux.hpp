@@ -34,6 +34,9 @@ LilError native_write(Gpu *gpu, const Channel &ch, uint32_t address, const void 
 LilError i2c_read(Gpu *gpu, const Channel &ch, uint8_t address, void *buf, size_t len);
 LilError i2c_write(Gpu *gpu, const Channel &ch, uint8_t address, const void *buf, size_t len);
 
+// Wakes the sink up to D0, or puts it into D3.
+void set_sink_power(Gpu *gpu, const Channel &ch, bool on);
+
 // Reads the 128 byte EDID block from the sink's DDC.
 LilError read_edid_block(Gpu *gpu, const Channel &ch, uint8_t block, void *buf);
 
