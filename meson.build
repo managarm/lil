@@ -81,6 +81,7 @@ sources = files(
 	'src/dp-link-training.cpp',
 	'src/edid.cpp',
 	'src/gmbus.cpp',
+	'src/gtt.cpp',
 	'src/intel.cpp',
 	'src/lvds.cpp',
 	'src/pch.cpp',
