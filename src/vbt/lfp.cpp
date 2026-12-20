@@ -5,30 +5,94 @@
 
 namespace vbt {
 
-std::optional<LfpPanelData> lfp_panel_data(const Bdb &bdb, Panel panel) {
-	auto ptrs = bdb.block<LfpDataPtrs>();
-	auto data = bdb.block<LfpData>();
-	if (!ptrs || !data)
-		return std::nullopt;
+namespace {
 
-	size_t fp_size = ptrs->get<LfpDataPtrs::FpTimingSize>(panel);
-	if (ptrs->get<LfpDataPtrs::NumEntries>() != 3
-	    || ptrs->get<LfpDataPtrs::DtdSize>(panel) != LfpPanelData::dtd_size
+// Where the tables of a panel lie in the LFP data block, as offsets into the block.
+struct LfpTables {
+	size_t fp_offset;
+	size_t fp_size;
+	size_t dtd_offset;
+	std::optional<size_t> pnp_id_offset;
+};
+
+std::optional<LfpTables> tables_from_ptrs(
+    const Bdb &bdb, const BlockView<LfpDataPtrs> &ptrs, const BlockView<LfpData> &data, Panel panel
+) {
+	size_t fp_size = ptrs.get<LfpDataPtrs::FpTimingSize>(panel);
+	if (ptrs.get<LfpDataPtrs::NumEntries>() != 3
+	    || ptrs.get<LfpDataPtrs::DtdSize>(panel) != LfpPanelData::dtd_size
 	    || fp_size < required_size<FpTiming>(bdb.version())) {
 		lil_log(WARNING, "VBT: the LFP data table pointers have unexpected table sizes\n");
 		return std::nullopt;
 	}
 
 	// The pointers count from the start of the BDB header, not from the LFP data block.
-	size_t base = bdb.offset_of(data->data());
-	auto locate = [&](size_t offset, size_t size) -> const uint8_t * {
-		if (offset < base || offset - base > data->size() || data->size() - (offset - base) < size)
-			return nullptr;
-		return data->data() + (offset - base);
+	size_t base = bdb.offset_of(data.data());
+	auto relative = [&](size_t offset) -> std::optional<size_t> {
+		if (offset < base)
+			return std::nullopt;
+		return offset - base;
 	};
 
-	auto fp = locate(ptrs->get<LfpDataPtrs::FpTimingOffset>(panel), fp_size);
-	auto dtd = locate(ptrs->get<LfpDataPtrs::DtdOffset>(panel), LfpPanelData::dtd_size);
+	auto fp = relative(ptrs.get<LfpDataPtrs::FpTimingOffset>(panel));
+	auto dtd = relative(ptrs.get<LfpDataPtrs::DtdOffset>(panel));
+	if (!fp || !dtd)
+		return std::nullopt;
+
+	std::optional<size_t> pnp_id;
+	if (ptrs.get<LfpDataPtrs::PnpIdSize>(panel) == LfpPanelData::pnp_id_size)
+		pnp_id = relative(ptrs.get<LfpDataPtrs::PnpIdOffset>(panel));
+
+	return LfpTables{
+	    .fp_offset = *fp,
+	    .fp_size = fp_size,
+	    .dtd_offset = *dtd,
+	    .pnp_id_offset = pnp_id,
+	};
+}
+
+// Recent VBTs have no LFP data table pointers; their LFP data block holds the FP timing table, the
+// DTD and the PnP ID of each panel back to back. Linux: intel_bios.c, generate_lfp_data_ptrs()
+std::optional<LfpTables>
+tables_without_ptrs(const Bdb &bdb, const BlockView<LfpData> &data, Panel panel) {
+	constexpr size_t fp_size = 38;
+	constexpr size_t entry_size = fp_size + LfpPanelData::dtd_size + LfpPanelData::pnp_id_size;
+
+	if (bdb.version() < 155 || data.size() < index_count<Panel> * entry_size) {
+		lil_log(WARNING, "VBT: no LFP data table pointers, and no tables of the known size\n");
+		return std::nullopt;
+	}
+
+	size_t entry = std::to_underlying(panel) * entry_size;
+	return LfpTables{
+	    .fp_offset = entry,
+	    .fp_size = fp_size,
+	    .dtd_offset = entry + fp_size,
+	    .pnp_id_offset = entry + fp_size + LfpPanelData::dtd_size,
+	};
+}
+
+} // namespace
+
+std::optional<LfpPanelData> lfp_panel_data(const Bdb &bdb, Panel panel) {
+	auto data = bdb.block<LfpData>();
+	if (!data)
+		return std::nullopt;
+
+	auto ptrs = bdb.block<LfpDataPtrs>();
+	auto tables =
+	    ptrs ? tables_from_ptrs(bdb, *ptrs, *data, panel) : tables_without_ptrs(bdb, *data, panel);
+	if (!tables)
+		return std::nullopt;
+
+	auto locate = [&](size_t offset, size_t size) -> const uint8_t * {
+		if (offset > data->size() || data->size() - offset < size)
+			return nullptr;
+		return data->data() + offset;
+	};
+
+	auto fp = locate(tables->fp_offset, tables->fp_size);
+	auto dtd = locate(tables->dtd_offset, LfpPanelData::dtd_size);
 	if (!fp || !dtd) {
 		lil_log(
 		    WARNING,
@@ -39,11 +103,11 @@ std::optional<LfpPanelData> lfp_panel_data(const Bdb &bdb, Panel panel) {
 	}
 
 	const uint8_t *pnp_id = nullptr;
-	if (ptrs->get<LfpDataPtrs::PnpIdSize>(panel) == LfpPanelData::pnp_id_size)
-		pnp_id = locate(ptrs->get<LfpDataPtrs::PnpIdOffset>(panel), LfpPanelData::pnp_id_size);
+	if (tables->pnp_id_offset)
+		pnp_id = locate(*tables->pnp_id_offset, LfpPanelData::pnp_id_size);
 
 	return LfpPanelData{
-	    .fp_timing = {fp, fp_size, bdb.version()},
+	    .fp_timing = {fp, tables->fp_size, bdb.version()},
 	    .dtd = dtd,
 	    .pnp_id = pnp_id,
 	};
