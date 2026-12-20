@@ -124,6 +124,9 @@ VbtBacklight vbt_backlight(const vbt::Bdb &bdb, vbt::Panel panel) {
 		backlight.min_level = block->get_if<LfpBacklight::MinBrightness>(panel).value_or(0);
 	}
 
+	if (auto edp = bdb.block<vbt::Edp>())
+		backlight.off_delay_us = uint32_t{edp->get<vbt::Edp::PowerSeqT9>(panel)} * 100;
+
 	return backlight;
 }
 

@@ -386,8 +386,7 @@ bool matches_unprogrammed_layers(const ModeConfig &config, const HwState &state)
 	       && state.timings == config.timings && state.pipe_width == config.pipe_width
 	       && state.pipe_height == config.pipe_height && state.hsync_high == config.hsync_high
 	       && state.vsync_high == config.vsync_high && state.bpc == config.bpc
-	       && state.pipe_bpc == config.bpc
-	       && (!config.backlight || *config.backlight == state.backlight);
+	       && state.pipe_bpc == config.bpc;
 }
 
 } // namespace ptl

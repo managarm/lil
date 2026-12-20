@@ -125,14 +125,15 @@ bool init_gpu(GpuImpl<G> *gpu) {
 		lil_log(
 		    INFO,
 		    "ptl: VBT backlight of type %u, control method %u, controller %u, %u Hz%s, level %u "
-		    "(at least %u)\n",
+		    "(at least %u), T9 %u us\n",
 		    b.type,
 		    b.control_method,
 		    static_cast<unsigned>(std::to_underlying(b.controller)),
 		    b.pwm_hz,
 		    b.active_low ? ", active low" : "",
 		    b.level,
-		    b.min_level
+		    b.min_level,
+		    b.off_delay_us
 		);
 		if (!b.display_pwm())
 			lil_log(WARNING, "ptl: the backlight is not driven by the display engine's PWM\n");
@@ -145,10 +146,13 @@ bool init_gpu(GpuImpl<G> *gpu) {
 	if (edp)
 		verify_boot_state(gpu);
 
-	// The first disable() turns off the firmware's plane.
+	// The first disable() turns off the firmware's plane and backlight.
 	if (gpu->boot_state.transcoder)
 		gpu->pipes[std::to_underlying(*gpu->boot_state.transcoder)].plane_enabled =
 		    gpu->boot_state.plane.enabled;
+	gpu->backlight_enabled =
+	    gpu->backlight.display_pwm()
+	    && (gpu->boot_state.backlight.pwm_enabled || gpu->boot_state.backlight.enabled);
 
 	gpu->scanout_needs_flush = true;
 
