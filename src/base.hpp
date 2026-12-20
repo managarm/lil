@@ -62,7 +62,7 @@ constexpr const char *generation_name(Generation g) {
 
 // State common to every generation; GpuImpl<G> (src/gpu.hpp) is the type that is allocated.
 struct Gpu : LilGpu, public Base {
-	Gpu(void *dev, uint16_t pch_dev) : pch_dev{pch_dev} { this->dev = dev; }
+	Gpu(void *dev, uint16_t pch_dev) : LilGpu{}, pch_dev{pch_dev} { this->dev = dev; }
 
 	template <PciAccessType T>
 	T pci_read(uint16_t offset) {

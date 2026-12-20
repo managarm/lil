@@ -253,6 +253,9 @@ typedef struct LilGpu {
 	uintptr_t gtt_address;
 	size_t gtt_size;
 	size_t stolen_memory_pages;
+	// The display engine does not snoop the CPU caches, so a buffer has to be flushed from them
+	// before it is scanned out and whenever its contents change while it is.
+	bool scanout_needs_flush;
 
 	void (*enable_display_interrupt)(struct LilGpu *gpu, uint32_t enable_mask);
 	void (*process_interrupt)(struct LilGpu *gpu);
