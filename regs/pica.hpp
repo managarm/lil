@@ -21,6 +21,17 @@ struct IndexValues<AuxChannel> {
 	static constexpr IndexValue values[] = {{"A", PTL}};
 };
 
+// The two lanes of a C10 PHY, each of which drives two of the port's transmitters and has its own
+// message bus.
+//
+// PTL: intel_cx0_phy.c, INTEL_CX0_LANE0 and INTEL_CX0_LANE1
+enum class PhyLane : uint8_t { Zero, One };
+
+template <>
+struct IndexValues<PhyLane> {
+	static constexpr IndexValue values[] = {{"0", PTL}, {"1", PTL}};
+};
+
 } // namespace regs
 
 namespace regs::pica {
@@ -73,5 +84,97 @@ struct DP_AUX_CH_CTL : Register<DP_AUX_CH_CTL> {
 };
 
 static_assert(check<DP_AUX_CH_CTL>());
+
+#pragma mark - Port buffers
+
+// Port buffer control 1 of port A, the PHY-side counterpart of DDI_BUF_CTL.
+//
+// PTL: intel_cx0_phy_regs.h, XELPDP_PORT_BUF_CTL1
+struct PORT_BUF_CTL1 : Register<PORT_BUF_CTL1> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x16FA00);
+
+	enum class Width : uint8_t {
+		X1 = 0,
+		X2 = 1,
+		X4 = 3,
+	};
+
+	struct SocPhyReady : RoField<bool, bit(24)> {};
+	// 0 for 10-bit data, used for 8b/10b links.
+	struct DataWidth : Field<uint8_t, bits(19, 18)> {};
+	struct PortReversal : Field<bool, bit(16)> {};
+	// Routes the port through Thunderbolt, which only Type-C ports do.
+	struct IoSelectTbt : Field<bool, bit(11)> {};
+	// Set while the port's PHY is idle: it clears once DDI_BUF_CTL's enable has taken effect.
+	struct PhyIdle : RoField<bool, bit(7)> {};
+	struct PortWidth : Field<Width, bits(3, 1)> {};
+
+	using fields = FieldList<SocPhyReady, DataWidth, PortReversal, IoSelectTbt, PhyIdle, PortWidth>;
+};
+
+static_assert(check<PORT_BUF_CTL1>());
+
+#pragma mark - PHY message bus
+
+// Message bus control of a lane of port A's PHY: a transaction from the display to the PHY.
+//
+// PTL: intel_cx0_phy_regs.h, XELPDP_PORT_M2P_MSGBUS_CTL
+struct M2P_MSGBUS_CTL : Register<M2P_MSGBUS_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<PhyLane>(0x16FA40).stride(4);
+
+	enum class Command : uint8_t {
+		WriteUncommitted = 0x1,
+		WriteCommitted = 0x2,
+		Read = 0x3,
+	};
+
+	// Starts a transaction, and reads 1 until the PHY has taken it.
+	struct TransactionPending : Field<bool, bit(31)> {};
+	struct CommandType : Field<Command, bits(30, 27)> {};
+	struct Data : Field<uint8_t, bits(23, 16)> {};
+	// Resets the bus, and reads 1 until it is idle.
+	struct TransactionReset : Field<bool, bit(15)> {};
+	struct Address : Field<uint16_t, bits(11, 0)> {};
+
+	using fields = FieldList<TransactionPending, CommandType, Data, TransactionReset, Address>;
+};
+
+// Message bus status of a lane of port A's PHY: the PHY's response.
+//
+// PTL: intel_cx0_phy_regs.h, XELPDP_PORT_P2M_MSGBUS_STATUS
+struct P2M_MSGBUS_STATUS : Register<P2M_MSGBUS_STATUS> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<PhyLane>(0x16FA48).stride(4);
+
+	enum class Command : uint8_t {
+		ReadAck = 0x4,
+		WriteAck = 0x5,
+	};
+
+	// Set with a response; cleared by writing 1, like ErrorSet.
+	struct ResponseReady : Field<bool, bit(31)> {};
+	struct CommandType : Field<Command, bits(30, 27)> {};
+	struct Data : Field<uint8_t, bits(23, 16)> {};
+	struct ErrorSet : Field<bool, bit(15)> {};
+
+	using fields = FieldList<ResponseReady, CommandType, Data, ErrorSet>;
+};
+
+// Message bus timer of a lane of port A's PHY: how long the hardware waits for a response.
+//
+// PTL: intel_cx0_phy_regs.h, XELPDP_PORT_MSGBUS_TIMER
+struct MSGBUS_TIMER : Register<MSGBUS_TIMER> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<PhyLane>(0x16FA58).stride(4);
+
+	struct TimedOut : Field<bool, bit(31)> {};
+	struct Timeout : Field<uint32_t, bits(23, 0)> {};
+
+	using fields = FieldList<TimedOut, Timeout>;
+};
+
+static_assert(check<M2P_MSGBUS_CTL, P2M_MSGBUS_STATUS, MSGBUS_TIMER>());
 
 } // namespace regs::pica

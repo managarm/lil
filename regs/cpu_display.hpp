@@ -1428,7 +1428,98 @@ struct DDI_CLK_VALFREQ : Register<DDI_CLK_VALFREQ> {
 	using fields = FieldList<Frequency>;
 };
 
-static_assert(check<DDI_CLK_VALFREQ>());
+// DDI buffer control
+//
+// PTL: intel_display_regs.h, DDI_BUF_CTL; intel_ddi.c, intel_ddi_init_dp_buf_reg()
+struct DDI_BUF_CTL : Register<DDI_BUF_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Port>(0x64000).stride(0x100);
+
+	enum class Width : uint8_t {
+		X1 = 0,
+		X2 = 1,
+		X4 = 3,
+	};
+
+	struct Enable : Field<bool, bit(31)> {};
+	// The die-to-die link to the PHY, which the port needs from display 20 on.
+	struct D2dLinkEnable : Field<bool, bit(29)> {};
+	struct D2dLinkState : RoField<bool, bit(28)> {};
+	// The buffer translation entry, which the C10 PHY ignores; Linux writes 0.
+	struct TransSelect : Field<uint8_t, bits(27, 24)> {};
+	// 0 for 10-bit data, used for 8b/10b links.
+	struct DataWidth : Field<uint8_t, bits(19, 18)> {};
+	struct PortReversal : Field<bool, bit(16)> {};
+	struct PortWidth : Field<Width, bits(3, 1)> {};
+
+	using fields = FieldList<
+	    Enable,
+	    D2dLinkEnable,
+	    D2dLinkState,
+	    TransSelect,
+	    DataWidth,
+	    PortReversal,
+	    PortWidth>;
+};
+
+static_assert(check<DDI_CLK_VALFREQ, DDI_BUF_CTL>());
+
+#pragma mark - DisplayPort transport
+
+// DisplayPort transport control of a transcoder: the training pattern or the stream it sends.
+//
+// PTL: intel_display_regs.h, TGL_DP_TP_CTL
+struct DP_TP_CTL : Register<DP_TP_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60540).stride(0x1000);
+
+	enum class Training : uint8_t {
+		Pattern1 = 0,
+		Pattern2 = 1,
+		Idle = 2,
+		Normal = 3,
+		Pattern3 = 4,
+		Pattern4 = 5,
+	};
+
+	struct Enable : Field<bool, bit(31)> {};
+	struct FecEnable : Field<bool, bit(30)> {};
+	// Set for MST and 128b/132b links.
+	struct ModeMst : Field<bool, bit(27)> {};
+	struct EnhancedFraming : Field<bool, bit(18)> {};
+	struct LinkTraining : Field<Training, bits(10, 8)> {};
+
+	using fields = FieldList<Enable, FecEnable, ModeMst, EnhancedFraming, LinkTraining>;
+};
+
+// DisplayPort transport status
+//
+// PTL: intel_display_regs.h, TGL_DP_TP_STATUS
+struct DP_TP_STATUS : Register<DP_TP_STATUS> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60544).stride(0x1000);
+
+	// Set once the minimum number of idle patterns has been sent.
+	struct IdleDone : RoField<bool, bit(25)> {};
+
+	using fields = FieldList<IdleDone>;
+};
+
+// Transcoder clock select: the port whose clock drives the transcoder. TRANS_CLK_SEL in
+// src/regs.hpp describes the register of KBL.
+//
+// PTL: intel_display_regs.h, TRANS_CLK_SEL and TGL_TRANS_CLK_SEL_PORT
+struct TRANSCODER_CLK_SEL : Register<TRANSCODER_CLK_SEL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x46140).stride(4);
+
+	// The PHY's index plus 1 (PHY A is 1); 0 selects no clock.
+	struct Phy : Field<uint8_t, bits(31, 28)> {};
+
+	using fields = FieldList<Phy>;
+};
+
+static_assert(check<DP_TP_CTL, DP_TP_STATUS, TRANSCODER_CLK_SEL>());
 
 #pragma mark - Display core clock
 
