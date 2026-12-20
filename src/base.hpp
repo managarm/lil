@@ -54,6 +54,8 @@ constexpr const char *generation_name(Generation g) {
 			return "Kaby Lake";
 		case Generation::CoffeeLake:
 			return "Coffee Lake";
+		case Generation::PantherLake:
+			return "Panther Lake";
 	}
 	return "unknown";
 }
