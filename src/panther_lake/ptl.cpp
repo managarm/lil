@@ -6,6 +6,7 @@
 #include "src/gpu.hpp"
 #include "src/gtt.hpp"
 #include "src/panther_lake/ptl.hpp"
+#include "src/vbt/blocks.hpp"
 
 namespace {
 
@@ -34,7 +35,7 @@ void verify_boot_state(GpuImpl<G> *gpu) {
 
 	const auto &modes = gpu->edp_modes;
 	for (size_t i = 0; i < gpu->num_edp_modes; i++) {
-		auto config = ptl::compute_config(modes[i]);
+		auto config = ptl::compute_config(gpu, modes[i]);
 		if (!config || config->timings != state.timings)
 			continue;
 		lil_log(
@@ -114,7 +115,28 @@ bool init_gpu(GpuImpl<G> *gpu) {
 		con.crtc = Crtc<G>::create(&con, 0, TRANSCODER_A, false);
 
 		power_up_edp_aux(gpu);
-		gpu->num_edp_modes = read_edid_modes(gpu, gpu->edp_modes.data(), gpu->edp_modes.size());
+		uint8_t pnp_id[vbt::LfpPanelData::pnp_id_size];
+		gpu->num_edp_modes =
+		    read_edid_modes(gpu, gpu->edp_modes.data(), gpu->edp_modes.size(), pnp_id);
+		gpu->panel = vbt::resolve_panel_type(*gpu->bdb, gpu->num_edp_modes ? pnp_id : nullptr);
+
+		gpu->backlight = vbt_backlight(*gpu->bdb, gpu->panel);
+		const auto &b = gpu->backlight;
+		lil_log(
+		    INFO,
+		    "ptl: VBT backlight of type %u, control method %u, controller %u, %u Hz%s, level %u "
+		    "(at least %u), T9 %u us\n",
+		    b.type,
+		    b.control_method,
+		    static_cast<unsigned>(std::to_underlying(b.controller)),
+		    b.pwm_hz,
+		    b.active_low ? ", active low" : "",
+		    b.level,
+		    b.min_level,
+		    b.off_delay_us
+		);
+		if (!b.display_pwm())
+			lil_log(WARNING, "ptl: the backlight is not driven by the display engine's PWM\n");
 	} else {
 		lil_log(WARNING, "ptl: the VBT has no eDP panel on port A; no outputs are supported\n");
 	}
@@ -124,10 +146,13 @@ bool init_gpu(GpuImpl<G> *gpu) {
 	if (edp)
 		verify_boot_state(gpu);
 
-	// The first disable() turns off the firmware's plane.
+	// The first disable() turns off the firmware's plane and backlight.
 	if (gpu->boot_state.transcoder)
 		gpu->pipes[std::to_underlying(*gpu->boot_state.transcoder)].plane_enabled =
 		    gpu->boot_state.plane.enabled;
+	gpu->backlight_enabled =
+	    gpu->backlight.display_pwm()
+	    && (gpu->boot_state.backlight.pwm_enabled || gpu->boot_state.backlight.enabled);
 
 	gpu->scanout_needs_flush = true;
 

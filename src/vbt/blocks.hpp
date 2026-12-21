@@ -684,13 +684,26 @@ struct LfpPanelData {
 	// The size of an EDID detailed timing descriptor.
 	static constexpr size_t dtd_size = 18;
 
+	// The size of the panel's PnP ID: the EDID's manufacturer, product code, serial number and
+	// week and year of manufacture.
+	static constexpr size_t pnp_id_size = 10;
+
 	View<FpTiming, BlockView<LfpData>::versions> fp_timing;
 	// The panel's mode, as an EDID detailed timing descriptor of dtd_size bytes.
 	const uint8_t *dtd;
+	// The panel's PnP ID of pnp_id_size bytes, laid out like bytes 8 to 17 of an EDID; nullptr if
+	// the table has another size or lies outside the block.
+	const uint8_t *pnp_id;
 };
 
 // The tables of a panel, if the LFP data table pointers place them inside the LFP data block.
 std::optional<LfpPanelData> lfp_panel_data(const Bdb &bdb, Panel panel);
+
+// The panel that describes the internal panel, in Linux's order (intel_bios.c, get_panel_type()):
+// LfpOptions::PanelType, unless it is 0xFF, which selects the panel whose PnP ID is that of the
+// EDID (edid_pnp_id, bytes 8 to 17 of the EDID; nullptr without an EDID); panel 0 if neither
+// gives one. Linux prefers the OpRegion's panel type to both, which lil does not read.
+Panel resolve_panel_type(const Bdb &bdb, const uint8_t *edid_pnp_id);
 
 #pragma mark - Block 43: LFP backlight
 

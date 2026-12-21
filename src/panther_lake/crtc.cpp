@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <lil/imports.h>
 
 #include "src/gpu.hpp"
@@ -12,7 +13,7 @@ GpuOps<G>::check_crtc_modes(size_t count, LilCrtc *const *crtcs, const LilModeIn
 
 	auto state = ptl::read_hw_state(GpuImpl<G>::from(this));
 	for (size_t i = 0; i < count; i++) {
-		auto config = ptl::compute_config(modes[i]);
+		auto config = ptl::compute_config(GpuImpl<G>::from(this), modes[i]);
 		if (!config)
 			return config.error();
 		if (!ptl::matches_unprogrammed_layers(*config, state)) {
@@ -32,7 +33,7 @@ GpuOps<Generation::PantherLake>::check_crtc_modes(size_t, LilCrtc *const *, cons
 template <Generation G>
     requires GenIn<G, regs::PTL>
 LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
-	auto config = ptl::compute_config(current_mode);
+	auto config = ptl::compute_config(gpu, current_mode);
 	if (!config)
 		return config.error();
 	if (!ptl::matches_unprogrammed_layers(*config, ptl::read_hw_state(gpu)))
@@ -48,17 +49,44 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	if (state.stride) {
 		ptl::enable_plane(gpu, pipe, config->plane, state.surface, state.stride);
 		state.plane_enabled = true;
-		ptl::verify(*config, ptl::read_hw_state(gpu));
 	} else if (state.plane_enabled) {
 		ptl::disable_plane(gpu, pipe);
 		state.plane_enabled = false;
 	}
+
+	if (config->backlight) {
+		// Keep the firmware's duty cycle, as Linux does. Without one, take the VBT's initial level,
+		// which Linux only logs, or full brightness if the VBT has none.
+		uint32_t period = config->backlight->period;
+		const auto &boot = gpu->boot_state;
+		const auto &vbt = gpu->backlight;
+		uint64_t duty;
+		if (boot.backlight.pwm_enabled && boot.backlight_duty && boot.backlight_duty <= period) {
+			duty = boot.backlight_duty;
+		} else {
+			duty = uint64_t{period} * (vbt.level ? vbt.level : 255) / 255;
+		}
+		// The VBT's minimum, of which some are bogus and as high as the maximum. Linux:
+		// intel_backlight.c, get_backlight_min_vbt()
+		uint32_t min_level = std::min<uint32_t>(vbt.min_level, 64);
+		duty = std::max(duty, uint64_t{period} * min_level / 255);
+		ptl::enable_backlight(gpu, *config->backlight, static_cast<uint32_t>(duty));
+		gpu->backlight_enabled = true;
+	}
+
+	if (state.plane_enabled)
+		ptl::verify(*config, ptl::read_hw_state(gpu));
 	return LIL_SUCCESS;
 }
 
 template <Generation G>
     requires GenIn<G, regs::PTL>
 void CrtcOps<G>::disable(GpuImpl<G> *gpu) {
+	if (gpu->backlight_enabled) {
+		ptl::disable_backlight(gpu, gpu->backlight.controller, gpu->backlight.off_delay_us);
+		gpu->backlight_enabled = false;
+	}
+
 	auto &state = gpu->pipes[pipe_id];
 	if (state.plane_enabled) {
 		ptl::disable_plane(gpu, static_cast<regs::Pipe>(pipe_id));

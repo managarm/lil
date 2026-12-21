@@ -59,6 +59,10 @@ public:
 	size_t offset_of(const uint8_t *p) const { return static_cast<size_t>(p - start_); }
 
 private:
+	// The size of the block whose header is at offset; std::nullopt if there is none or it runs
+	// past the end of the BDB.
+	std::optional<size_t> block_size(size_t offset) const;
+
 	Bdb(const uint8_t *start, size_t header_size, size_t size, Version version)
 	: start_{start},
 	  blocks_{start + header_size},
@@ -69,7 +73,8 @@ private:
 	const uint8_t *start_;
 	// The first block header, after the BDB header.
 	const uint8_t *blocks_;
-	// Bytes from the first block header to the end of the BDB.
+	// Bytes from the first block header to the end of the BDB, or to the first block that runs
+	// past it.
 	size_t size_;
 	Version version_;
 };

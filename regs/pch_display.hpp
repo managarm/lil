@@ -4,6 +4,7 @@
 //
 // SNB: IHD-OS-V3 Pt3-05 11, PCH Display Registers
 // IVB: IHD-OS-V3 Pt4-05 12, South Display Engine Registers
+// PTL: Linux v7.3, drivers/gpu/drm/i915/display/ (cited per register)
 
 #include <stdint.h>
 
@@ -35,6 +36,17 @@ enum class DigitalPort : uint8_t { B, C, D };
 template <>
 struct IndexValues<DigitalPort> {
 	static constexpr IndexValue values[] = {{"B"}, {"C"}, {"D"}};
+};
+
+// The panel controllers of PTL, each with a backlight PWM and a panel power sequencer. The VBT's
+// backlight entry selects the one of the eDP panel.
+//
+// PTL: intel_backlight.c, cnp_setup_backlight(); intel_pps.c, pps_init_late()
+enum class PanelController : uint8_t { First, Second };
+
+template <>
+struct IndexValues<PanelController> {
+	static constexpr IndexValue values[] = {{"0", PTL}, {"1", PTL}};
 };
 
 } // namespace regs
@@ -547,6 +559,91 @@ struct PP_CONTROL : Register<PP_CONTROL> {
 };
 
 static_assert(check<PP_STATUS, PP_CONTROL>());
+
+// Panel power sequencer status
+//
+// PTL: intel_pps_regs.h, PP_STATUS
+struct PPS_STATUS : Register<PPS_STATUS> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<PanelController>(0xC7200).stride(0x100);
+	static constexpr Access access = Access::RO;
+
+	enum class Sequence : uint8_t {
+		None = 0b00,
+		PowerUp = 0b01,
+		PowerDown = 0b10,
+	};
+
+	struct PanelPowerOn : Field<bool, bit(31)> {};
+	struct SequenceProgress : Field<Sequence, bits(29, 28)> {};
+	struct PowerCycleDelayActive : Field<bool, bit(27)> {};
+
+	using fields = FieldList<PanelPowerOn, SequenceProgress, PowerCycleDelayActive>;
+};
+
+// Panel power sequencer control
+//
+// PTL: intel_pps_regs.h, PP_CONTROL
+struct PPS_CONTROL : Register<PPS_CONTROL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<PanelController>(0xC7204).stride(0x100);
+
+	// In units of 100 ms, plus 1.
+	struct PowerCycleDelay : Field<uint8_t, bits(8, 4)> {};
+	// Powers the panel's logic for AUX transactions without the panel power sequence.
+	struct ForceVdd : Field<bool, bit(3)> {};
+	struct BacklightEnable : Field<bool, bit(2)> {};
+	struct PowerDownOnReset : Field<bool, bit(1)> {};
+	// Powers the panel up through the panel power sequence, or down.
+	struct PowerStateTarget : Field<bool, bit(0)> {};
+
+	using fields =
+	    FieldList<PowerCycleDelay, ForceVdd, BacklightEnable, PowerDownOnReset, PowerStateTarget>;
+};
+
+static_assert(check<PPS_STATUS, PPS_CONTROL>());
+
+#pragma mark - Backlight
+
+// Backlight PWM control
+//
+// PTL: intel_backlight_regs.h, BXT_BLC_PWM_CTL
+struct BXT_BLC_PWM_CTL : Register<BXT_BLC_PWM_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<PanelController>(0xC8250).stride(0x100);
+
+	struct Enable : Field<bool, bit(31)> {};
+	// Inverts the PWM signal, for panels whose backlight input is active low.
+	struct Polarity : Field<bool, bit(29)> {};
+
+	using fields = FieldList<Enable, Polarity>;
+};
+
+// Backlight PWM period, in raw clock cycles (38.4 MHz on PTL).
+//
+// PTL: intel_backlight_regs.h, BXT_BLC_PWM_FREQ; intel_backlight.c, cnp_hz_to_pwm()
+struct BXT_BLC_PWM_FREQ : Register<BXT_BLC_PWM_FREQ> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<PanelController>(0xC8254).stride(0x100);
+
+	struct Period : Field<uint32_t, bits(31, 0)> {};
+
+	using fields = FieldList<Period>;
+};
+
+// Backlight PWM duty cycle, in raw clock cycles of the period.
+//
+// PTL: intel_backlight_regs.h, BXT_BLC_PWM_DUTY
+struct BXT_BLC_PWM_DUTY : Register<BXT_BLC_PWM_DUTY> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<PanelController>(0xC8258).stride(0x100);
+
+	struct DutyCycle : Field<uint32_t, bits(31, 0)> {};
+
+	using fields = FieldList<DutyCycle>;
+};
+
+static_assert(check<BXT_BLC_PWM_CTL, BXT_BLC_PWM_FREQ, BXT_BLC_PWM_DUTY>());
 
 #pragma mark - Analog port
 

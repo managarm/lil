@@ -60,38 +60,50 @@ std::optional<Bdb> Bdb::parse(const struct vbt_header *vbt) {
 
 	lil_log(VERBOSE, "VBT: BDB version %u\n", static_cast<unsigned>(version));
 
-	return Bdb{bdb, header_size, bdb_size - header_size, version};
+	// Blocks from one that runs past the end of the BDB on cannot be found.
+	Bdb result{bdb, header_size, bdb_size - header_size, version};
+	size_t offset = 0;
+	while (auto size = result.block_size(offset)) {
+		offset += 3 + *size;
+	}
+	if (offset + 3 <= result.size_) {
+		lil_log(
+		    WARNING,
+		    "VBT: block %u at BDB offset %zu runs past the end of the BDB\n",
+		    static_cast<unsigned>(result.blocks_[offset]),
+		    offset
+		);
+		result.size_ = offset;
+	}
+	return result;
+}
+
+std::optional<size_t> Bdb::block_size(size_t offset) const {
+	if (offset + 3 > size_)
+		return std::nullopt;
+
+	const uint8_t *header = blocks_ + offset;
+	size_t size = le16(header + 1);
+
+	// MIPI sequence blocks of sequence version 3 and later hold a 32-bit size after their
+	// version byte; the 16-bit size in the block header is not used then.
+	if (header[0] == static_cast<uint8_t>(BlockId::MipiSequence) && offset + 8 <= size_
+	    && header[3] >= 3)
+		size = le32(header + 4);
+
+	if (size > size_ - offset - 3)
+		return std::nullopt;
+	return size;
 }
 
 std::optional<Bdb::RawBlock> Bdb::find(BlockId id) const {
 	size_t offset = 0;
-
-	while (offset + 3 <= size_) {
+	while (auto size = block_size(offset)) {
 		const uint8_t *header = blocks_ + offset;
-		size_t size = le16(header + 1);
-
-		// MIPI sequence blocks of sequence version 3 and later hold a 32-bit size after their
-		// version byte; the 16-bit size in the block header is not used then.
-		if (header[0] == static_cast<uint8_t>(BlockId::MipiSequence) && offset + 8 <= size_
-		    && header[3] >= 3)
-			size = le32(header + 4);
-
-		if (size > size_ - offset - 3) {
-			lil_log(
-			    WARNING,
-			    "VBT: block %u at BDB offset %zu runs past the end of the BDB\n",
-			    static_cast<unsigned>(header[0]),
-			    offset
-			);
-			return std::nullopt;
-		}
-
 		if (header[0] == static_cast<uint8_t>(id))
-			return RawBlock{header + 3, size};
-
-		offset += 3 + size;
+			return RawBlock{header + 3, *size};
+		offset += 3 + *size;
 	}
-
 	return std::nullopt;
 }
 
