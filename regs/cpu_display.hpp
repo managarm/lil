@@ -40,6 +40,16 @@ struct IndexValues<Cmtg> {
 	static constexpr IndexValue values[] = {{"A", PTL}, {"B", PTL}};
 };
 
+// The DDI ports of PTL that lil drives: port A, the one with a C10 PHY.
+//
+// PTL: intel_display.c, intel_encoder_is_c10phy()
+enum class Port : uint8_t { A };
+
+template <>
+struct IndexValues<Port> {
+	static constexpr IndexValue values[] = {{"A", PTL}};
+};
+
 } // namespace regs
 
 namespace regs::cpu {
@@ -445,11 +455,234 @@ struct TRANSCODER_CONF : Register<TRANSCODER_CONF> {
 	struct Enable : Field<bool, bit(31)> {};
 	// Whether the transcoder actually runs, which lags Enable until it has stopped.
 	struct State : RoField<bool, bit(30)> {};
+	// 0 for progressive output.
+	struct Interlace : Field<uint8_t, bits(23, 21)> {};
 
-	using fields = FieldList<Enable, State>;
+	using fields = FieldList<Enable, State, Interlace>;
 };
 
-static_assert(check<TRANSCODER_DDI_FUNC_CTL, TRANSCODER_CONF>());
+// Transcoder DDI function control 2: port synchronization and the common timing generator.
+//
+// PTL: intel_display_regs.h, TRANS_DDI_FUNC_CTL2
+struct TRANSCODER_DDI_FUNC_CTL2 : Register<TRANSCODER_DDI_FUNC_CTL2> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60404).stride(0x1000);
+
+	struct PortSyncEnable : Field<bool, bit(4)> {};
+	struct CmtgSecondary : Field<bool, bit(3)> {};
+	struct PortSyncMasterSelect : Field<uint8_t, bits(2, 0)> {};
+
+	using fields = FieldList<PortSyncEnable, CmtgSecondary, PortSyncMasterSelect>;
+};
+
+// Transcoder vertical sync shift, for interlaced modes.
+//
+// PTL: intel_display_regs.h, TRANS_VSYNCSHIFT
+struct TRANSCODER_VSYNCSHIFT : Register<TRANSCODER_VSYNCSHIFT> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60028).stride(0x1000);
+
+	// Linux writes the value to the whole register.
+	struct Shift : Field<uint32_t, bits(31, 0)> {};
+
+	using fields = FieldList<Shift>;
+};
+
+// Transcoder pixel multiplier
+//
+// PTL: intel_display_regs.h, TRANS_MULT
+struct TRANSCODER_MULT : Register<TRANSCODER_MULT> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x6002C).stride(0x1000);
+
+	// Each pixel is sent this many times plus 1.
+	struct Multiplier : Field<uint8_t, bits(2, 0)> {};
+
+	using fields = FieldList<Multiplier>;
+};
+
+// Transcoder set context latency: the lines between the end of the active area and the start of
+// vertical blank, during which double-buffered registers are latched.
+//
+// PTL: intel_display_regs.h, TRANS_SET_CONTEXT_LATENCY
+struct TRANSCODER_SET_CONTEXT_LATENCY : Register<TRANSCODER_SET_CONTEXT_LATENCY> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x6007C).stride(0x1000);
+
+	struct Lines : Field<uint16_t, bits(15, 0)> {};
+
+	using fields = FieldList<Lines>;
+};
+
+// Transcoder chicken bits
+//
+// PTL: intel_display_regs.h, CHICKEN_TRANS (_MTL_CHICKEN_TRANS from display 14 on)
+struct TRANSCODER_CHICKEN : Register<TRANSCODER_CHICKEN> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x604E0).stride(0x1000);
+
+	// The frame start delay in lines, minus 1.
+	struct FrameStartDelay : Field<uint8_t, bits(28, 27)> {};
+	// Linux clears it when it disables the transcoder (intel_display.c,
+	// intel_disable_transcoder()).
+	struct FecStallDisable : Field<bool, bit(23)> {};
+	// A DSC workaround that Linux clears when it enables the transcoder on display 14 and later
+	// (intel_display.c, intel_enable_transcoder()).
+	struct DscInsertSfAtEol : Field<bool, bit(4)> {};
+
+	using fields = FieldList<FrameStartDelay, FecStallDisable, DscInsertSfAtEol>;
+};
+
+// The least horizontal blank, in link symbol cycles, that the transcoder leaves on a DisplayPort
+// link. Linux only sets it for 128b/132b links and for MST (intel_dp.c,
+// intel_dp_compute_min_hblank()).
+//
+// PTL: intel_display_regs.h, DP_MIN_HBLANK_CTL
+struct DP_MIN_HBLANK_CTL : Register<DP_MIN_HBLANK_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x600AC).stride(0x1000);
+
+	// Linux writes the value to the whole register.
+	struct SymbolCycles : Field<uint32_t, bits(31, 0)> {};
+
+	using fields = FieldList<SymbolCycles>;
+};
+
+static_assert(check<
+              TRANSCODER_DDI_FUNC_CTL,
+              TRANSCODER_CONF,
+              TRANSCODER_DDI_FUNC_CTL2,
+              TRANSCODER_VSYNCSHIFT,
+              TRANSCODER_MULT,
+              TRANSCODER_SET_CONTEXT_LATENCY,
+              TRANSCODER_CHICKEN,
+              DP_MIN_HBLANK_CTL>());
+
+#pragma mark - VRR timing generator
+
+// Transcoder VRR control
+//
+// From display 30 on, the transcoder's timings always come from the VRR timing generator, also at
+// a fixed refresh rate, which sets VMIN = VMAX = FLIPLINE = vtotal (intel_vrr.c,
+// intel_vrr_always_use_vrr_tg()).
+//
+// PTL: intel_vrr_regs.h, TRANS_VRR_CTL
+struct TRANSCODER_VRR_CTL : Register<TRANSCODER_VRR_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60420).stride(0x1000);
+
+	struct Enable : Field<bool, bit(31)> {};
+	struct IgnoreMaxShift : Field<bool, bit(30)> {};
+	struct FlipLineEnable : Field<bool, bit(29)> {};
+	struct DcBalanceAdjustEnable : Field<bool, bit(28)> {};
+	struct CmrrEnable : Field<bool, bit(27)> {};
+	// The lines before vtotal from which a frame can no longer be extended: vertical blank starts
+	// this many lines before the end of the frame.
+	struct Guardband : Field<uint16_t, bits(15, 0)> {};
+
+	using fields = FieldList<
+	    Enable,
+	    IgnoreMaxShift,
+	    FlipLineEnable,
+	    DcBalanceAdjustEnable,
+	    CmrrEnable,
+	    Guardband>;
+};
+
+// The longest frame of the VRR timing generator, in lines minus 1.
+//
+// PTL: intel_vrr_regs.h, TRANS_VRR_VMAX
+struct TRANSCODER_VRR_VMAX : Register<TRANSCODER_VRR_VMAX> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60424).stride(0x1000);
+
+	struct Lines : Field<uint32_t, bits(19, 0)> {};
+
+	using fields = FieldList<Lines>;
+};
+
+// The shortest frame of the VRR timing generator, in lines minus 1.
+//
+// PTL: intel_vrr_regs.h, TRANS_VRR_VMIN
+struct TRANSCODER_VRR_VMIN : Register<TRANSCODER_VRR_VMIN> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60434).stride(0x1000);
+
+	struct Lines : Field<uint16_t, bits(15, 0)> {};
+
+	using fields = FieldList<Lines>;
+};
+
+// The line until which a flip still ends the current frame, in lines minus 1.
+//
+// PTL: intel_vrr_regs.h, TRANS_VRR_FLIPLINE
+struct TRANSCODER_VRR_FLIPLINE : Like<TRANSCODER_VRR_FLIPLINE, TRANSCODER_VRR_VMAX> {
+	static constexpr auto addresses = per<Transcoder>(0x60438).stride(0x1000);
+};
+
+// The position of the vertical sync pulse for the VRR timing generator, in lines before vtotal.
+//
+// PTL: intel_vrr_regs.h, TRANS_VRR_VSYNC
+struct TRANSCODER_VRR_VSYNC : Register<TRANSCODER_VRR_VSYNC> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60078).stride(0x1000);
+
+	struct End : Field<uint16_t, bits(28, 16)> {};
+	struct Start : Field<uint16_t, bits(12, 0)> {};
+
+	using fields = FieldList<End, Start>;
+};
+
+// Transcoder VRR status
+//
+// PTL: intel_vrr_regs.h, TRANS_VRR_STATUS
+struct TRANSCODER_VRR_STATUS : Register<TRANSCODER_VRR_STATUS> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x6042C).stride(0x1000);
+	static constexpr Access access = Access::RO;
+
+	// Whether the VRR timing generator runs, which lags TRANSCODER_VRR_CTL's enable.
+	struct EnableLive : Field<bool, bit(27)> {};
+
+	using fields = FieldList<EnableLive>;
+};
+
+// Transcoder push: a push ends a frame of variable length early.
+//
+// PTL: intel_vrr_regs.h, TRANS_PUSH
+struct TRANSCODER_PUSH : Register<TRANSCODER_PUSH> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60A70).stride(0x1000);
+
+	struct Enable : Field<bool, bit(31)> {};
+	struct Send : Field<bool, bit(30)> {};
+	// Lets PSR and panel replay push frames.
+	struct PsrPanelReplayEnable : Field<bool, bit(16)> {};
+
+	using fields = FieldList<Enable, Send, PsrPanelReplayEnable>;
+};
+
+// The line, before vtotal, at which the adaptive sync SDP is double-buffered and sent.
+//
+// PTL: intel_vrr_regs.h, EMP_AS_SDP_TL
+struct EMP_AS_SDP_TL : Register<EMP_AS_SDP_TL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60204).stride(0x1000);
+
+	struct TransmissionLine : Field<uint16_t, bits(12, 0)> {};
+
+	using fields = FieldList<TransmissionLine>;
+};
+
+static_assert(check<
+              TRANSCODER_VRR_CTL,
+              TRANSCODER_VRR_VMAX,
+              TRANSCODER_VRR_VMIN,
+              TRANSCODER_VRR_FLIPLINE,
+              TRANSCODER_VRR_VSYNC,
+              TRANSCODER_VRR_STATUS,
+              TRANSCODER_PUSH,
+              EMP_AS_SDP_TL>());
 
 #pragma mark - Pipe configuration
 
@@ -467,11 +700,67 @@ struct PIPE_MISC : Register<PIPE_MISC> {
 		Twelve = 0b100,
 	};
 
+	// Linux sets it while only planes 1 to 3 and the cursor are active (intel_display.c,
+	// is_hdr_mode()).
+	struct HdrModePrecision : Field<bool, bit(23)> {};
+	struct OutputColorspaceYuv : Field<bool, bit(11)> {};
+	struct PixelRoundingTruncate : Field<bool, bit(8)> {};
 	// The bits per color of the port's output, which the pipe dithers down to if enabled.
 	struct Bpc : Field<BitsPerColor, bits(7, 5)> {};
 	struct DitheringEnable : Field<bool, bit(4)> {};
+	// 0 is spatial dithering.
+	struct DitheringType : Field<uint8_t, bits(3, 2)> {};
 
-	using fields = FieldList<Bpc, DitheringEnable>;
+	using fields = FieldList<
+	    HdrModePrecision,
+	    OutputColorspaceYuv,
+	    PixelRoundingTruncate,
+	    Bpc,
+	    DitheringEnable,
+	    DitheringType>;
+};
+
+// Pipe chicken bits
+//
+// PTL: intel_display_regs.h, PIPE_CHICKEN
+struct PIPE_CHICKEN : Register<PIPE_CHICKEN> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x70038).stride(0x1000);
+
+	// Passes the framebuffer's pixels through the pipe unmodified.
+	struct PixelRoundingTruncateFbPassthrough : Field<bool, bit(15)> {};
+	// Bypasses the alpha blending math for pixels whose alpha is 0 or 0xFF.
+	struct PerPixelAlphaBypass : Field<bool, bit(7)> {};
+
+	using fields = FieldList<PixelRoundingTruncateFbPassthrough, PerPixelAlphaBypass>;
+};
+
+// Pipe gamma mode
+//
+// PTL: intel_color_regs.h, GAMMA_MODE
+struct GAMMA_MODE : Register<GAMMA_MODE> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x4A480).stride(0x800);
+
+	struct PreCscGammaEnable : Field<bool, bit(31)> {};
+	struct PostCscGammaEnable : Field<bool, bit(30)> {};
+	// 0 is the 8-bit legacy LUT.
+	struct Mode : Field<uint8_t, bits(1, 0)> {};
+
+	using fields = FieldList<PreCscGammaEnable, PostCscGammaEnable, Mode>;
+};
+
+// Pipe color space conversion mode
+//
+// PTL: intel_color_regs.h, PIPE_CSC_MODE
+struct PIPE_CSC_MODE : Register<PIPE_CSC_MODE> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x49028).stride(0x100);
+
+	struct CscEnable : Field<bool, bit(31)> {};
+	struct OutputCscEnable : Field<bool, bit(30)> {};
+
+	using fields = FieldList<CscEnable, OutputCscEnable>;
 };
 
 // Pipe frame counter, which counts up at the start of each vertical blank.
@@ -487,7 +776,7 @@ struct PIPE_FRMCOUNT : Register<PIPE_FRMCOUNT> {
 	using fields = FieldList<Count>;
 };
 
-static_assert(check<PIPE_MISC, PIPE_FRMCOUNT>());
+static_assert(check<PIPE_MISC, PIPE_FRMCOUNT, PIPE_CHICKEN, GAMMA_MODE, PIPE_CSC_MODE>());
 
 #pragma mark - Pipe scalers
 
@@ -695,6 +984,39 @@ struct PIPE_LINK_N1 : Register<PIPE_LINK_N1> {
 };
 
 static_assert(check<PIPE_DATA_M1, PIPE_DATA_N1, PIPE_LINK_M1, PIPE_LINK_N1>());
+
+#pragma mark - Transcoder M/N values
+
+// Transcoder data M value 1, with the layout of PIPE_DATA_M1: the M/N values moved to the
+// transcoders. Writing TRANSCODER_LINK_N1 arms all four.
+//
+// PTL: intel_display_regs.h, PIPE_DATA_M1; intel_display.c, intel_set_m_n()
+struct TRANSCODER_DATA_M1 : Like<TRANSCODER_DATA_M1, PIPE_DATA_M1> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60030).stride(0x1000);
+};
+
+// PTL: intel_display_regs.h, PIPE_DATA_N1
+struct TRANSCODER_DATA_N1 : Like<TRANSCODER_DATA_N1, PIPE_DATA_N1> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60034).stride(0x1000);
+};
+
+// PTL: intel_display_regs.h, PIPE_LINK_M1
+struct TRANSCODER_LINK_M1 : Like<TRANSCODER_LINK_M1, PIPE_LINK_M1> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60040).stride(0x1000);
+};
+
+// PTL: intel_display_regs.h, PIPE_LINK_N1
+struct TRANSCODER_LINK_N1 : Like<TRANSCODER_LINK_N1, PIPE_LINK_N1> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60044).stride(0x1000);
+};
+
+static_assert(
+    check<TRANSCODER_DATA_M1, TRANSCODER_DATA_N1, TRANSCODER_LINK_M1, TRANSCODER_LINK_N1>()
+);
 
 #pragma mark - FDI
 
@@ -1091,5 +1413,345 @@ static_assert(check<
               PLANE_SURF_N<3>,
               PLANE_SURF_N<4>,
               PLANE_SURF_N<5>>());
+
+#pragma mark - DDI ports
+
+// The link rate that the DDI port's PHY is clocked for, in kHz; 0 while its PLL is off.
+//
+// PTL: intel_cx0_phy_regs.h, DDI_CLK_VALFREQ; intel_cx0_phy.c, intel_cx0pll_enable()
+struct DDI_CLK_VALFREQ : Register<DDI_CLK_VALFREQ> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Port>(0x64030).stride(0x100);
+
+	struct Frequency : Field<uint32_t, bits(31, 0)> {};
+
+	using fields = FieldList<Frequency>;
+};
+
+static_assert(check<DDI_CLK_VALFREQ>());
+
+#pragma mark - Display core clock
+
+// CDCLK control. CDCLK_CTL in src/regs.hpp describes the register of KBL.
+//
+// PTL: intel_display_regs.h, CDCLK_CTL; intel_cdclk.c, bxt_get_cdclk()
+struct CDCLK_CONTROL : Register<CDCLK_CONTROL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x46000);
+
+	enum class Cd2xDivider : uint8_t {
+		One = 0b00,
+		OneAndHalf = 0b01,
+		Two = 0b10,
+		Four = 0b11,
+	};
+
+	// CDCLK is the CDCLK PLL's frequency divided by twice this divider.
+	struct Cd2xDividerSelect : Field<Cd2xDivider, bits(23, 22)> {};
+
+	using fields = FieldList<Cd2xDividerSelect>;
+};
+
+// CDCLK squashing: CDCLK passes only the cycles of the PLL's output whose bit is set in the
+// waveform, of the window's size.
+//
+// PTL: intel_display_regs.h, CDCLK_SQUASH_CTL
+struct CDCLK_SQUASH_CTL : Register<CDCLK_SQUASH_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x46008);
+
+	struct Enable : Field<bool, bit(31)> {};
+	// The window's size, minus 1.
+	struct WindowSize : Field<uint8_t, bits(27, 24)> {};
+	// The window's cycles from the most significant bit on.
+	struct Waveform : Field<uint16_t, bits(15, 0)> {};
+
+	using fields = FieldList<Enable, WindowSize, Waveform>;
+};
+
+// CDCLK PLL enable
+//
+// PTL: intel_display_regs.h, BXT_DE_PLL_ENABLE
+struct BXT_DE_PLL_ENABLE : Register<BXT_DE_PLL_ENABLE> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x46070);
+
+	struct Enable : Field<bool, bit(31)> {};
+	struct Lock : RoField<bool, bit(30)> {};
+	// The PLL's frequency as a multiple of its reference clock.
+	struct Ratio : Field<uint8_t, bits(7, 0)> {};
+
+	using fields = FieldList<Enable, Lock, Ratio>;
+};
+
+// Display strap state
+//
+// PTL: intel_display_regs.h, SKL_DSSM
+struct SKL_DSSM : Register<SKL_DSSM> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x51004);
+	static constexpr Access access = Access::RO;
+
+	enum class RefClock : uint8_t {
+		Mhz24 = 0,
+		Mhz19_2 = 1,
+		Mhz38_4 = 2,
+	};
+
+	// The CDCLK PLL's reference clock.
+	struct CdclkPllRefClock : Field<RefClock, bits(31, 29)> {};
+
+	using fields = FieldList<CdclkPllRefClock>;
+};
+
+static_assert(check<CDCLK_CONTROL, CDCLK_SQUASH_CTL, BXT_DE_PLL_ENABLE, SKL_DSSM>());
+
+#pragma mark - Plane watermarks and DBUF allocations
+
+// Watermark level L (0 to 5) of plane 1: how much of the plane's DBUF allocation must be filled
+// before the display engine lets memory enter the power state of the level's latency.
+//
+// PTL: skl_universal_plane_regs.h, PLANE_WM
+template <unsigned L>
+struct PLANE_WM : Register<PLANE_WM<L>> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x70240 + L * 4).stride(0x1000);
+
+	template <FieldValueType T, Bits... Ps>
+	using Field = typename Register<PLANE_WM<L>>::template Field<T, Ps...>;
+
+	struct Enable : Field<bool, bit(31)> {};
+	struct IgnoreLines : Field<bool, bit(30)> {};
+	// Lets the hardware allocate the plane's minimum DBUF blocks on its own (PLANE_MIN_BUF_CFG).
+	struct AutoMinAllocEnable : Field<bool, bit(29)> {};
+	struct Lines : Field<uint16_t, bits(26, 14)> {};
+	struct Blocks : Field<uint16_t, bits(12, 0)> {};
+
+	using fields = FieldList<Enable, IgnoreLines, AutoMinAllocEnable, Lines, Blocks>;
+};
+
+// Plane 1's transition watermark, with the layout of PLANE_WM.
+//
+// PTL: skl_universal_plane_regs.h, PLANE_WM_TRANS
+struct PLANE_WM_TRANS : Like<PLANE_WM_TRANS, PLANE_WM<0>> {
+	static constexpr auto addresses = per<Pipe>(0x70268).stride(0x1000);
+};
+
+// Plane 1's level 0 watermark while SAGV is enabled.
+//
+// PTL: skl_universal_plane_regs.h, PLANE_WM_SAGV
+struct PLANE_WM_SAGV : Like<PLANE_WM_SAGV, PLANE_WM<0>> {
+	static constexpr auto addresses = per<Pipe>(0x70258).stride(0x1000);
+};
+
+// Plane 1's transition watermark while SAGV is enabled.
+//
+// PTL: skl_universal_plane_regs.h, PLANE_WM_SAGV_TRANS
+struct PLANE_WM_SAGV_TRANS : Like<PLANE_WM_SAGV_TRANS, PLANE_WM<0>> {
+	static constexpr auto addresses = per<Pipe>(0x7025C).stride(0x1000);
+};
+
+// Plane 1's DBUF allocation, in blocks of 512 bytes.
+//
+// PTL: skl_universal_plane_regs.h, PLANE_BUF_CFG
+struct PLANE_BUF_CFG : Register<PLANE_BUF_CFG> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x7027C).stride(0x1000);
+
+	// The last block, inclusive.
+	struct End : Field<uint16_t, bits(28, 16)> {};
+	struct Start : Field<uint16_t, bits(12, 0)> {};
+
+	using fields = FieldList<End, Start>;
+};
+
+// PLANE_BUF_CFG of plane N (2 to 5) of a pipe.
+//
+// PTL: skl_universal_plane_regs.h, PLANE_BUF_CFG
+template <unsigned N>
+struct PLANE_BUF_CFG_N : Like<PLANE_BUF_CFG_N<N>, PLANE_BUF_CFG> {
+	static constexpr auto addresses = per<Pipe>(0x7027C + (N - 1) * 0x100).stride(0x1000);
+};
+
+// The DBUF blocks that plane 1 needs at least, with and without SAGV, which the hardware
+// allocates on its own if enabled.
+//
+// PTL: skl_universal_plane_regs.h, PLANE_MIN_BUF_CFG
+struct PLANE_MIN_BUF_CFG : Register<PLANE_MIN_BUF_CFG> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x70274).stride(0x1000);
+
+	struct AutoMinEnable : Field<bool, bit(31)> {};
+	struct MinBlocks : Field<uint16_t, bits(28, 16)> {};
+	struct InterimBlocks : Field<uint16_t, bits(12, 0)> {};
+
+	using fields = FieldList<AutoMinEnable, MinBlocks, InterimBlocks>;
+};
+
+// Watermark level L (0 to 5) of the cursor.
+//
+// PTL: intel_cursor_regs.h, CUR_WM
+template <unsigned L>
+struct CUR_WM : Register<CUR_WM<L>> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x70140 + L * 4).stride(0x1000);
+
+	template <FieldValueType T, Bits... Ps>
+	using Field = typename Register<CUR_WM<L>>::template Field<T, Ps...>;
+
+	struct Enable : Field<bool, bit(31)> {};
+	struct IgnoreLines : Field<bool, bit(30)> {};
+	struct Lines : Field<uint16_t, bits(26, 14)> {};
+	struct Blocks : Field<uint16_t, bits(11, 0)> {};
+
+	using fields = FieldList<Enable, IgnoreLines, Lines, Blocks>;
+};
+
+// PTL: intel_cursor_regs.h, CUR_WM_TRANS
+struct CUR_WM_TRANS : Like<CUR_WM_TRANS, CUR_WM<0>> {
+	static constexpr auto addresses = per<Pipe>(0x70168).stride(0x1000);
+};
+
+// PTL: intel_cursor_regs.h, CUR_WM_SAGV
+struct CUR_WM_SAGV : Like<CUR_WM_SAGV, CUR_WM<0>> {
+	static constexpr auto addresses = per<Pipe>(0x70158).stride(0x1000);
+};
+
+// PTL: intel_cursor_regs.h, CUR_WM_SAGV_TRANS
+struct CUR_WM_SAGV_TRANS : Like<CUR_WM_SAGV_TRANS, CUR_WM<0>> {
+	static constexpr auto addresses = per<Pipe>(0x7015C).stride(0x1000);
+};
+
+// The cursor's DBUF allocation, which it keeps also while it is disabled.
+//
+// PTL: intel_cursor_regs.h, CUR_BUF_CFG
+struct CUR_BUF_CFG : Register<CUR_BUF_CFG> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x7017C).stride(0x1000);
+
+	// The last block, inclusive.
+	struct End : Field<uint16_t, bits(27, 16)> {};
+	struct Start : Field<uint16_t, bits(11, 0)> {};
+
+	using fields = FieldList<End, Start>;
+};
+
+static_assert(check<
+              PLANE_WM<0>,
+              PLANE_WM<1>,
+              PLANE_WM<2>,
+              PLANE_WM<3>,
+              PLANE_WM<4>,
+              PLANE_WM<5>,
+              PLANE_WM_TRANS,
+              PLANE_WM_SAGV,
+              PLANE_WM_SAGV_TRANS,
+              PLANE_BUF_CFG,
+              PLANE_BUF_CFG_N<2>,
+              PLANE_BUF_CFG_N<3>,
+              PLANE_BUF_CFG_N<4>,
+              PLANE_BUF_CFG_N<5>,
+              PLANE_MIN_BUF_CFG,
+              CUR_WM<0>,
+              CUR_WM<1>,
+              CUR_WM<2>,
+              CUR_WM<3>,
+              CUR_WM<4>,
+              CUR_WM<5>,
+              CUR_WM_TRANS,
+              CUR_WM_SAGV,
+              CUR_WM_SAGV_TRANS,
+              CUR_BUF_CFG>());
+
+#pragma mark - Memory latencies
+
+// The pipe's line time, in units of 0.125 us, which the watermark logic and package C-states use.
+//
+// PTL: intel_display_regs.h, WM_LINETIME
+struct WM_LINETIME : Register<WM_LINETIME> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x45270).stride(4);
+
+	struct IpsLinetime : Field<uint16_t, bits(24, 16)> {};
+	struct Linetime : Field<uint16_t, bits(8, 0)> {};
+
+	using fields = FieldList<IpsLinetime, Linetime>;
+};
+
+// The memory latencies of watermark levels 0 and 1, in us.
+//
+// PTL: skl_watermark_regs.h, MTL_LATENCY_LP0_LP1
+struct MTL_LATENCY_LP0_LP1 : Register<MTL_LATENCY_LP0_LP1> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x45780);
+	static constexpr Access access = Access::RO;
+
+	struct Odd : Field<uint16_t, bits(28, 16)> {};
+	struct Even : Field<uint16_t, bits(12, 0)> {};
+
+	using fields = FieldList<Odd, Even>;
+};
+
+// The memory latencies of watermark levels 2 and 3.
+//
+// PTL: skl_watermark_regs.h, MTL_LATENCY_LP2_LP3
+struct MTL_LATENCY_LP2_LP3 : Like<MTL_LATENCY_LP2_LP3, MTL_LATENCY_LP0_LP1> {
+	static constexpr auto addresses = at(0x45784);
+};
+
+// The memory latencies of watermark levels 4 and 5.
+//
+// PTL: skl_watermark_regs.h, MTL_LATENCY_LP4_LP5
+struct MTL_LATENCY_LP4_LP5 : Like<MTL_LATENCY_LP4_LP5, MTL_LATENCY_LP0_LP1> {
+	static constexpr auto addresses = at(0x45788);
+};
+
+// How long SAGV blocks memory access, in us.
+//
+// PTL: skl_watermark_regs.h, MTL_LATENCY_SAGV
+struct MTL_LATENCY_SAGV : Register<MTL_LATENCY_SAGV> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x4578C);
+	static constexpr Access access = Access::RO;
+
+	struct QclkSagv : Field<uint16_t, bits(12, 0)> {};
+
+	using fields = FieldList<QclkSagv>;
+};
+
+// The latency, in us, that the display tolerates when the package enters a C-state.
+//
+// PTL: skl_watermark_regs.h, LNL_PKG_C_LATENCY
+struct LNL_PKG_C_LATENCY : Register<LNL_PKG_C_LATENCY> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x46460);
+
+	struct AddedWakeTime : Field<uint16_t, bits(28, 16)> {};
+	struct Latency : Field<uint16_t, bits(12, 0)> {};
+
+	using fields = FieldList<AddedWakeTime, Latency>;
+};
+
+// Display arbitration control 2
+//
+// PTL: intel_display_regs.h, DISP_ARB_CTL2
+struct DISP_ARB_CTL2 : Register<DISP_ARB_CTL2> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x45004);
+
+	// Isochronous priority control, which the transition watermarks are for.
+	struct IpcEnable : Field<bool, bit(3)> {};
+
+	using fields = FieldList<IpcEnable>;
+};
+
+static_assert(check<
+              WM_LINETIME,
+              MTL_LATENCY_LP0_LP1,
+              MTL_LATENCY_LP2_LP3,
+              MTL_LATENCY_LP4_LP5,
+              MTL_LATENCY_SAGV,
+              LNL_PKG_C_LATENCY,
+              DISP_ARB_CTL2>());
 
 } // namespace regs::cpu

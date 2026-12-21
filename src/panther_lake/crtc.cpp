@@ -18,8 +18,7 @@ GpuOps<G>::check_crtc_modes(size_t count, LilCrtc *const *crtcs, const LilModeIn
 			return config.error();
 		if (!ptl::matches_unprogrammed_layers(*config, state)) {
 			lil_log(
-			    WARNING,
-			    "ptl: the mode needs a change beyond the plane, which lil cannot make yet\n"
+			    WARNING, "ptl: the mode needs a change beyond the pipe, which lil cannot make yet\n"
 			);
 			return LIL_UNSUPPORTED;
 		}
@@ -30,6 +29,30 @@ GpuOps<G>::check_crtc_modes(size_t count, LilCrtc *const *crtcs, const LilModeIn
 template LilError
 GpuOps<Generation::PantherLake>::check_crtc_modes(size_t, LilCrtc *const *, const LilModeInfo *);
 
+namespace {
+
+// Turns off what is enabled of the CRTC's backlight, plane and pipe, in that order.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void tear_down(GpuImpl<G> *gpu, unsigned pipe_id) {
+	if (gpu->backlight_enabled) {
+		ptl::disable_backlight(gpu, gpu->backlight.controller, gpu->backlight.off_delay_us);
+		gpu->backlight_enabled = false;
+	}
+
+	auto &state = gpu->pipes[pipe_id];
+	if (state.plane_enabled) {
+		ptl::disable_plane(gpu, static_cast<regs::Pipe>(pipe_id));
+		state.plane_enabled = false;
+	}
+	if (state.transcoder_enabled) {
+		ptl::disable_pipe(gpu, static_cast<regs::Transcoder>(pipe_id));
+		state.transcoder_enabled = false;
+	}
+}
+
+} // namespace
+
 template <Generation G>
     requires GenIn<G, regs::PTL>
 LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
@@ -39,19 +62,21 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	if (!ptl::matches_unprogrammed_layers(*config, ptl::read_hw_state(gpu)))
 		return LIL_UNSUPPORTED;
 
+	// What is still enabled, such as the firmware's configuration when disable() was skipped, is
+	// turned off first, so that the modeset programs everything in full.
+	tear_down(gpu, pipe_id);
+
 	auto &state = gpu->pipes[pipe_id];
 	state.config = *config;
+	ptl::enable_pipe(gpu, *config);
+	state.transcoder_enabled = true;
 
-	// The plane is enabled once it has a surface. One that is still enabled without one, such as
-	// the firmware's when disable() was skipped, is turned off, so that set_surface() programs it
-	// in full rather than only flipping it.
-	auto pipe = static_cast<regs::Pipe>(pipe_id);
+	// The plane is enabled once it has a surface.
 	if (state.stride) {
-		ptl::enable_plane(gpu, pipe, config->plane, state.surface, state.stride);
+		ptl::enable_plane(
+		    gpu, static_cast<regs::Pipe>(pipe_id), config->plane, state.surface, state.stride
+		);
 		state.plane_enabled = true;
-	} else if (state.plane_enabled) {
-		ptl::disable_plane(gpu, pipe);
-		state.plane_enabled = false;
 	}
 
 	if (config->backlight) {
@@ -82,16 +107,9 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 template <Generation G>
     requires GenIn<G, regs::PTL>
 void CrtcOps<G>::disable(GpuImpl<G> *gpu) {
-	if (gpu->backlight_enabled) {
-		ptl::disable_backlight(gpu, gpu->backlight.controller, gpu->backlight.off_delay_us);
-		gpu->backlight_enabled = false;
-	}
+	tear_down(gpu, pipe_id);
 
 	auto &state = gpu->pipes[pipe_id];
-	if (state.plane_enabled) {
-		ptl::disable_plane(gpu, static_cast<regs::Pipe>(pipe_id));
-		state.plane_enabled = false;
-	}
 	state.config.reset();
 	// The surface may be freed while the CRTC is off; the next one comes with set_surface().
 	state.surface = 0;

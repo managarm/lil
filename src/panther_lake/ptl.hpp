@@ -8,11 +8,15 @@
 #include <stdint.h>
 
 #include "regs/cpu_display.hpp"
+#include "regs/mmio.hpp"
 #include "regs/pch_display.hpp"
 #include "src/base.hpp"
 #include "src/dp-aux.hpp"
 
 namespace ptl {
+
+// Port A as TRANSCODER_DDI_FUNC_CTL selects it.
+inline constexpr uint8_t trans_ddi_port_a = 1;
 
 // The timings of a transcoder, in pixels and lines (not minus 1).
 struct Timings {
@@ -60,6 +64,119 @@ struct BacklightConfig {
 	bool operator==(const BacklightConfig &) const = default;
 };
 
+// The ratios of a transcoder's pixel stream to its DisplayPort link: data M/N is the share of the
+// link's bandwidth that the pixel data takes, link M/N the ratio of the pixel clock to the link's
+// symbol clock.
+struct LinkMN {
+	// The transfer unit size, in symbols.
+	uint8_t tu = 0;
+	uint32_t data_m = 0;
+	uint32_t data_n = 0;
+	uint32_t link_m = 0;
+	uint32_t link_n = 0;
+
+	bool operator==(const LinkMN &) const = default;
+};
+
+// The VRR timing generator of a transcoder, in lines (not minus 1). lil runs it at a fixed refresh
+// rate, as Linux does on display 30.
+struct VrrConfig {
+	bool enabled = false;
+	bool flipline_enabled = false;
+	// Vertical blank starts this many lines before the end of the frame.
+	uint16_t guardband = 0;
+	uint32_t vmin = 0;
+	uint32_t vmax = 0;
+	uint32_t flipline = 0;
+	bool push_enabled = false;
+	bool push_psr_enabled = false;
+	// The vertical sync pulse, in lines before the end of the frame.
+	uint16_t vsync_start = 0;
+	uint16_t vsync_end = 0;
+	// The line before the end of the frame at which the adaptive sync SDP goes out.
+	uint16_t sdp_line = 0;
+
+	bool operator==(const VrrConfig &) const = default;
+};
+
+// The transcoder and pipe configuration beyond the timings: what layer 3 programs.
+struct PipeConfig {
+	LinkMN m_n;
+	// In lines.
+	uint16_t set_context_latency = 0;
+	uint8_t frame_start_delay = 0;
+	uint8_t pixel_multiplier = 0;
+	uint32_t min_hblank = 0;
+	VrrConfig vrr;
+	bool dithering = false;
+	uint8_t dithering_type = 0;
+	bool output_yuv = false;
+	bool hdr_precision = false;
+	bool pixel_rounding_truncate = false;
+	bool fb_passthrough = false;
+	bool alpha_bypass = false;
+	bool pre_csc_gamma = false;
+	bool post_csc_gamma = false;
+	uint8_t gamma_mode = 0;
+	bool csc = false;
+	bool output_csc = false;
+
+	bool operator==(const PipeConfig &) const = default;
+};
+
+// The watermark levels that the display engine has on PTL.
+inline constexpr size_t num_wm_levels = 6;
+
+// A watermark of a plane. Linux: skl_watermark.h, struct skl_wm_level
+struct WmLevel {
+	bool enabled = false;
+	bool ignore_lines = false;
+	bool auto_min_alloc = false;
+	uint16_t blocks = 0;
+	uint16_t lines = 0;
+
+	bool operator==(const WmLevel &) const = default;
+};
+
+// A range of DBUF blocks, without its end.
+struct DdbRange {
+	uint16_t start = 0;
+	uint16_t end = 0;
+
+	uint16_t size() const { return end - start; }
+
+	bool operator==(const DdbRange &) const = default;
+};
+
+// The watermarks and DBUF allocation of a plane or a cursor.
+struct PlaneWm {
+	std::array<WmLevel, num_wm_levels> levels{};
+	WmLevel trans;
+	WmLevel sagv;
+	WmLevel sagv_trans;
+	DdbRange ddb;
+	// The blocks that the plane needs at least, without and with SAGV; 0 for cursors.
+	uint16_t min_ddb = 0;
+	uint16_t interim_ddb = 0;
+
+	bool operator==(const PlaneWm &) const = default;
+};
+
+// The value of LNL_PKG_C_LATENCY's latency that leaves package C-states unrestricted.
+inline constexpr uint16_t pkgc_latency_max = 0x1FFF;
+
+// The watermarks of the eDP pipe, and the package C-state latency that depends on them.
+struct Watermarks {
+	PlaneWm plane;
+	PlaneWm cursor;
+	// In units of 0.125 us.
+	uint16_t linetime = 0;
+	// In us.
+	uint16_t pkgc_latency = 0;
+
+	bool operator==(const Watermarks &) const = default;
+};
+
 // The display hardware's state that a CRTC's mode determines, as compute_config() computes it.
 struct ModeConfig {
 	// Also the index of the pipe.
@@ -70,6 +187,14 @@ struct ModeConfig {
 	bool hsync_high = false;
 	bool vsync_high = false;
 	uint8_t bpc = 0;
+	// In kHz.
+	uint32_t pixel_clock = 0;
+	// The link of port A, which is the firmware's until lil programs the port and its PLL.
+	uint8_t lanes = 0;
+	// In kHz.
+	uint32_t link_rate = 0;
+	PipeConfig pipe;
+	Watermarks wm;
 	PlaneConfig plane;
 	// Without a value if the display engine's PWM does not drive the backlight.
 	std::optional<BacklightConfig> backlight;
@@ -79,6 +204,8 @@ struct ModeConfig {
 struct PipeState {
 	// The configuration of the CRTC that holds the pipe, while it is enabled.
 	std::optional<ModeConfig> config;
+	// Whether the transcoder is enabled, together with its pipe.
+	bool transcoder_enabled = false;
 	// Whether plane 1 is enabled, which takes a CRTC and a surface.
 	bool plane_enabled = false;
 	GpuAddr surface = 0;
@@ -100,6 +227,12 @@ struct HwState {
 	uint8_t bpc = 0;
 	uint8_t pipe_bpc = 0;
 	uint8_t lanes = 0;
+	// The link rate that port A's PHY is clocked for, in kHz.
+	uint32_t link_rate = 0;
+	PipeConfig pipe;
+	Watermarks wm;
+	// The DBUF blocks of the transcoder's pipe: the union of its planes' allocations.
+	DdbRange pipe_ddb;
 	PlaneConfig plane;
 	bool plane_gamma_disabled = false;
 	// In bytes.
@@ -108,6 +241,14 @@ struct HwState {
 	// Of the panel controller that the VBT selects for the eDP panel.
 	BacklightConfig backlight;
 	uint32_t backlight_duty = 0;
+
+	// Of the display as a whole, which lil keeps as the firmware set it up. In kHz.
+	uint32_t cdclk = 0;
+	// The memory latency of each watermark level, in us, as the hardware reports it.
+	std::array<uint16_t, num_wm_levels> wm_latency{};
+	// In us.
+	uint16_t sagv_block_time = 0;
+	bool ipc_enabled = false;
 };
 
 // The most modes that lil takes from the eDP panel's EDID.
@@ -218,6 +359,29 @@ HwState read_hw_state(GpuImpl<G> *gpu);
 
 void log_hw_state(const HwState &state);
 
+// Reads the watermarks and DBUF allocations of the pipe's plane 1 and cursor into state.wm, and the
+// pipe's DBUF blocks into state.pipe_ddb.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void read_watermarks(regs::Mmio<G> mmio, regs::Pipe pipe, HwState &state);
+
+void log_watermarks(const HwState &state);
+
+// Programs the watermarks and DBUF allocations of the pipe's plane 1 and cursor.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void write_watermarks(regs::Mmio<G> mmio, regs::Pipe pipe, const Watermarks &wm);
+
+// Logs every watermark in which state differs from config; true if there is none.
+bool verify_watermarks(const Watermarks &config, const Watermarks &state);
+
+// The memory latency of each watermark level, adjusted as Linux does; 0 for unusable levels.
+std::array<uint16_t, num_wm_levels> wm_latencies(const HwState &state);
+
+// The watermarks of plane 1 and the cursor for config's timings and plane, within the pipe's DBUF
+// blocks of state; std::nullopt if plane 1 does not fit.
+std::optional<Watermarks> compute_watermarks(const ModeConfig &config, const HwState &state);
+
 // The configuration of the eDP CRTC for mode.
 template <Generation G>
     requires GenIn<G, regs::PTL>
@@ -229,6 +393,16 @@ bool verify(const ModeConfig &config, const HwState &state);
 // Whether the hardware already has config in every layer that lil does not program yet, which a
 // modeset has to keep as the firmware left it.
 bool matches_unprogrammed_layers(const ModeConfig &config, const HwState &state);
+
+// Enables the transcoder and pipe of config on port A's link as it is, without planes.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void enable_pipe(GpuImpl<G> *gpu, const ModeConfig &config);
+
+// Disables the transcoder and pipe, whose planes are already disabled, and deselects its port.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void disable_pipe(GpuImpl<G> *gpu, regs::Transcoder transcoder);
 
 // Enables plane 1 of the pipe, which takes effect at the next vertical blank.
 template <Generation G>

@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <bit>
 #include <lil/imports.h>
 #include <utility>
 
@@ -13,9 +15,6 @@ using regs::get;
 using regs::Transcoder;
 
 namespace {
-
-// Port A as TRANSCODER_DDI_FUNC_CTL selects it.
-constexpr uint8_t trans_ddi_port_a = 1;
 
 // The bits per color of TRANSCODER_DDI_FUNC_CTL and PIPE_MISC; 0 for reserved values.
 uint8_t trans_ddi_bpc(TRANSCODER_DDI_FUNC_CTL::BitsPerColor bpc) {
@@ -54,6 +53,83 @@ constexpr uint32_t rawclk_hz = 38'400'000;
 
 // The backlight's PWM frequency if the VBT has none. Linux: intel_backlight.c, get_vbt_pwm_freq()
 constexpr uint32_t default_pwm_hz = 200;
+
+// The set context latency that Linux uses without PSR; on display 30 at least 1 line, so that
+// registers have a window in which they are latched (intel_display.c,
+// intel_crtc_set_context_latency()).
+constexpr uint16_t set_context_latency = 1;
+
+// Linux: intel_display.c, DATA_LINK_M_N_MASK, compute_m_n() and intel_reduce_m_n_ratio()
+constexpr uint32_t m_n_max = 0xFF'FFFF;
+
+void compute_m_n(uint32_t &ret_m, uint32_t &ret_n, uint32_t m, uint32_t n, uint32_t constant_n) {
+	ret_n = constant_n;
+	ret_m = static_cast<uint32_t>(uint64_t{m} * ret_n / n);
+	while (ret_m > m_n_max || ret_n > m_n_max) {
+		ret_m >>= 1;
+		ret_n >>= 1;
+	}
+}
+
+// The M/N values of an 8b/10b SST link of rate kHz (the symbol clock) over lanes, at bpp bits per
+// pixel. Like Windows and the firmware, Linux uses fixed N values. Linux: intel_display.c,
+// intel_link_compute_m_n()
+ptl::LinkMN link_m_n(uint32_t bpp, uint32_t lanes, uint32_t pixel_clock, uint32_t rate) {
+	// The pixel data and the link's capacity in kB/s: 8b/10b carries a byte per symbol and lane.
+	auto data_m = static_cast<uint32_t>((uint64_t{pixel_clock} * bpp + 7) / 8);
+	uint32_t data_n = rate * lanes;
+
+	ptl::LinkMN m_n{.tu = 64};
+	compute_m_n(m_n.data_m, m_n.data_n, data_m, data_n, 0x800'0000);
+	compute_m_n(m_n.link_m, m_n.link_n, pixel_clock, rate, 0x8'0000);
+	return m_n;
+}
+
+// Linux: intel_cdclk.c, bxt_get_cdclk(), bxt_de_pll_readout() and icl_readout_refclk()
+template <Generation G>
+uint32_t read_cdclk(regs::Mmio<G> mmio) {
+	uint32_t ref = 24'000;
+	switch (get<SKL_DSSM::CdclkPllRefClock>(regs::read<SKL_DSSM>(mmio))) {
+		case SKL_DSSM::RefClock::Mhz19_2:
+			ref = 19'200;
+			break;
+		case SKL_DSSM::RefClock::Mhz38_4:
+			ref = 38'400;
+			break;
+		default:
+			break;
+	}
+
+	auto pll = regs::read<BXT_DE_PLL_ENABLE>(mmio);
+	if (!get<BXT_DE_PLL_ENABLE::Enable>(pll) || !get<BXT_DE_PLL_ENABLE::Lock>(pll))
+		return ref / 2;
+	uint32_t vco = get<BXT_DE_PLL_ENABLE::Ratio>(pll) * ref;
+
+	// Twice the CD2X divider.
+	uint32_t div = 2;
+	switch (get<CDCLK_CONTROL::Cd2xDividerSelect>(regs::read<CDCLK_CONTROL>(mmio))) {
+		case CDCLK_CONTROL::Cd2xDivider::One:
+			div = 2;
+			break;
+		case CDCLK_CONTROL::Cd2xDivider::OneAndHalf:
+			div = 3;
+			break;
+		case CDCLK_CONTROL::Cd2xDivider::Two:
+			div = 4;
+			break;
+		case CDCLK_CONTROL::Cd2xDivider::Four:
+			div = 8;
+			break;
+	}
+
+	auto squash = regs::read<CDCLK_SQUASH_CTL>(mmio);
+	if (!get<CDCLK_SQUASH_CTL::Enable>(squash))
+		return (vco + div / 2) / div;
+	uint32_t size = get<CDCLK_SQUASH_CTL::WindowSize>(squash) + 1;
+	uint32_t waveform = get<CDCLK_SQUASH_CTL::Waveform>(squash) >> (16 - size);
+	uint32_t num = std::popcount(waveform) * vco;
+	return (num + size * div / 2) / (size * div);
+}
 
 } // namespace
 
@@ -99,6 +175,24 @@ HwState read_hw_state(GpuImpl<G> *gpu) {
 	state.backlight_duty =
 	    get<BXT_BLC_PWM_DUTY::DutyCycle>(regs::read<BXT_BLC_PWM_DUTY>(mmio, controller));
 
+	state.cdclk = read_cdclk(mmio);
+	auto lp0_lp1 = regs::read<MTL_LATENCY_LP0_LP1>(mmio);
+	auto lp2_lp3 = regs::read<MTL_LATENCY_LP2_LP3>(mmio);
+	auto lp4_lp5 = regs::read<MTL_LATENCY_LP4_LP5>(mmio);
+	state.wm_latency = {
+	    get<MTL_LATENCY_LP0_LP1::Even>(lp0_lp1),
+	    get<MTL_LATENCY_LP0_LP1::Odd>(lp0_lp1),
+	    get<MTL_LATENCY_LP0_LP1::Even>(lp2_lp3),
+	    get<MTL_LATENCY_LP0_LP1::Odd>(lp2_lp3),
+	    get<MTL_LATENCY_LP0_LP1::Even>(lp4_lp5),
+	    get<MTL_LATENCY_LP0_LP1::Odd>(lp4_lp5),
+	};
+	state.sagv_block_time = get<MTL_LATENCY_SAGV::QclkSagv>(regs::read<MTL_LATENCY_SAGV>(mmio));
+	state.ipc_enabled = get<DISP_ARB_CTL2::IpcEnable>(regs::read<DISP_ARB_CTL2>(mmio));
+	state.wm.pkgc_latency = get<LNL_PKG_C_LATENCY::Latency>(regs::read<LNL_PKG_C_LATENCY>(mmio));
+	state.link_rate =
+	    get<DDI_CLK_VALFREQ::Frequency>(regs::read<DDI_CLK_VALFREQ>(mmio, regs::Port::A));
+
 	if (!state.transcoder)
 		return state;
 
@@ -131,7 +225,75 @@ HwState read_hw_state(GpuImpl<G> *gpu) {
 	auto srcsz = regs::read<SRCSZ>(mmio, pipe);
 	state.pipe_width = get<SRCSZ::Width>(srcsz) + 1;
 	state.pipe_height = get<SRCSZ::Height>(srcsz) + 1;
-	state.pipe_bpc = pipe_misc_bpc(get<PIPE_MISC::Bpc>(regs::read<PIPE_MISC>(mmio, pipe)));
+	auto misc = regs::read<PIPE_MISC>(mmio, pipe);
+	state.pipe_bpc = pipe_misc_bpc(get<PIPE_MISC::Bpc>(misc));
+
+	auto &p = state.pipe;
+	auto data_m = regs::read<TRANSCODER_DATA_M1>(mmio, transcoder);
+	p.m_n = {
+	    .tu = static_cast<uint8_t>(get<PIPE_DATA_M1::TuSize>(data_m) + 1),
+	    .data_m = get<PIPE_DATA_M1::DataM>(data_m),
+	    .data_n = get<PIPE_DATA_N1::DataN>(regs::read<TRANSCODER_DATA_N1>(mmio, transcoder)),
+	    .link_m = get<PIPE_LINK_M1::LinkM>(regs::read<TRANSCODER_LINK_M1>(mmio, transcoder)),
+	    .link_n = get<PIPE_LINK_N1::LinkN>(regs::read<TRANSCODER_LINK_N1>(mmio, transcoder)),
+	};
+	p.set_context_latency = get<TRANSCODER_SET_CONTEXT_LATENCY::Lines>(
+	    regs::read<TRANSCODER_SET_CONTEXT_LATENCY>(mmio, transcoder)
+	);
+	p.frame_start_delay =
+	    get<TRANSCODER_CHICKEN::FrameStartDelay>(regs::read<TRANSCODER_CHICKEN>(mmio, transcoder))
+	    + 1;
+	p.pixel_multiplier =
+	    get<TRANSCODER_MULT::Multiplier>(regs::read<TRANSCODER_MULT>(mmio, transcoder)) + 1;
+	p.min_hblank =
+	    get<DP_MIN_HBLANK_CTL::SymbolCycles>(regs::read<DP_MIN_HBLANK_CTL>(mmio, transcoder));
+
+	auto vrr_ctl = regs::read<TRANSCODER_VRR_CTL>(mmio, transcoder);
+	auto push = regs::read<TRANSCODER_PUSH>(mmio, transcoder);
+	auto vrr_vsync = regs::read<TRANSCODER_VRR_VSYNC>(mmio, transcoder);
+	p.vrr = {
+	    .enabled = get<TRANSCODER_VRR_CTL::Enable>(vrr_ctl),
+	    .flipline_enabled = get<TRANSCODER_VRR_CTL::FlipLineEnable>(vrr_ctl),
+	    .guardband = get<TRANSCODER_VRR_CTL::Guardband>(vrr_ctl),
+	    .vmin = uint32_t{get<TRANSCODER_VRR_VMIN::Lines>(
+	                regs::read<TRANSCODER_VRR_VMIN>(mmio, transcoder)
+	            )}
+	            + 1,
+	    .vmax =
+	        get<TRANSCODER_VRR_VMAX::Lines>(regs::read<TRANSCODER_VRR_VMAX>(mmio, transcoder)) + 1,
+	    .flipline =
+	        get<TRANSCODER_VRR_VMAX::Lines>(regs::read<TRANSCODER_VRR_FLIPLINE>(mmio, transcoder))
+	        + 1,
+	    .push_enabled = get<TRANSCODER_PUSH::Enable>(push),
+	    .push_psr_enabled = get<TRANSCODER_PUSH::PsrPanelReplayEnable>(push),
+	    .vsync_start = get<TRANSCODER_VRR_VSYNC::Start>(vrr_vsync),
+	    .vsync_end = get<TRANSCODER_VRR_VSYNC::End>(vrr_vsync),
+	    .sdp_line =
+	        get<EMP_AS_SDP_TL::TransmissionLine>(regs::read<EMP_AS_SDP_TL>(mmio, transcoder)),
+	};
+	if (get<TRANSCODER_VRR_CTL::IgnoreMaxShift>(vrr_ctl)
+	    || get<TRANSCODER_VRR_CTL::DcBalanceAdjustEnable>(vrr_ctl)
+	    || get<TRANSCODER_VRR_CTL::CmrrEnable>(vrr_ctl))
+		lil_log(WARNING, "ptl: the VRR timing generator uses features that lil does not\n");
+
+	p.dithering = get<PIPE_MISC::DitheringEnable>(misc);
+	p.dithering_type = get<PIPE_MISC::DitheringType>(misc);
+	p.output_yuv = get<PIPE_MISC::OutputColorspaceYuv>(misc);
+	p.hdr_precision = get<PIPE_MISC::HdrModePrecision>(misc);
+	p.pixel_rounding_truncate = get<PIPE_MISC::PixelRoundingTruncate>(misc);
+	auto chicken = regs::read<PIPE_CHICKEN>(mmio, pipe);
+	p.fb_passthrough = get<PIPE_CHICKEN::PixelRoundingTruncateFbPassthrough>(chicken);
+	p.alpha_bypass = get<PIPE_CHICKEN::PerPixelAlphaBypass>(chicken);
+	auto gamma = regs::read<GAMMA_MODE>(mmio, pipe);
+	p.pre_csc_gamma = get<GAMMA_MODE::PreCscGammaEnable>(gamma);
+	p.post_csc_gamma = get<GAMMA_MODE::PostCscGammaEnable>(gamma);
+	p.gamma_mode = get<GAMMA_MODE::Mode>(gamma);
+	auto csc = regs::read<PIPE_CSC_MODE>(mmio, pipe);
+	p.csc = get<PIPE_CSC_MODE::CscEnable>(csc);
+	p.output_csc = get<PIPE_CSC_MODE::OutputCscEnable>(csc);
+
+	state.wm.linetime = get<WM_LINETIME::Linetime>(regs::read<WM_LINETIME>(mmio, pipe));
+	read_watermarks(mmio, pipe, state);
 
 	auto ctl = regs::read<PLANE_CTL>(mmio, pipe);
 	auto pos = regs::read<PLANE_POS>(mmio, pipe);
@@ -165,6 +327,21 @@ template HwState read_hw_state(GpuImpl<Generation::PantherLake> *);
 
 void log_hw_state(const HwState &state) {
 	const auto &b = state.backlight;
+	lil_log(INFO, "ptl: CDCLK %u kHz\n", state.cdclk);
+	lil_log(
+	    INFO,
+	    "ptl: memory latencies %u/%u/%u/%u/%u/%u us, SAGV %u us, IPC %s, package C-state latency "
+	    "%u us\n",
+	    state.wm_latency[0],
+	    state.wm_latency[1],
+	    state.wm_latency[2],
+	    state.wm_latency[3],
+	    state.wm_latency[4],
+	    state.wm_latency[5],
+	    state.sagv_block_time,
+	    state.ipc_enabled ? "enabled" : "disabled",
+	    state.wm.pkgc_latency
+	);
 	lil_log(
 	    INFO,
 	    "ptl: backlight controller %u: PWM %s%s, duty %u of %u, backlight %s\n",
@@ -215,6 +392,59 @@ void log_hw_state(const HwState &state) {
 	);
 	lil_log(INFO, "ptl: pipe source %ux%u\n", state.pipe_width, state.pipe_height);
 
+	const auto &pc = state.pipe;
+	lil_log(
+	    INFO,
+	    "ptl: link rate %u kHz, data M/N %u/%u, link M/N %u/%u, TU %u\n",
+	    state.link_rate,
+	    pc.m_n.data_m,
+	    pc.m_n.data_n,
+	    pc.m_n.link_m,
+	    pc.m_n.link_n,
+	    pc.m_n.tu
+	);
+	lil_log(
+	    INFO,
+	    "ptl: set context latency %u, frame start delay %u, pixel multiplier %u, min hblank %u\n",
+	    pc.set_context_latency,
+	    pc.frame_start_delay,
+	    pc.pixel_multiplier,
+	    pc.min_hblank
+	);
+	const auto &v = pc.vrr;
+	lil_log(
+	    INFO,
+	    "ptl: VRR timing generator %s, flip line %s, guardband %u, vmin %u, vmax %u, flip line %u, "
+	    "push %s%s, vsync %u-%u before vtotal, SDP line %u\n",
+	    v.enabled ? "enabled" : "disabled",
+	    v.flipline_enabled ? "enabled" : "disabled",
+	    v.guardband,
+	    v.vmin,
+	    v.vmax,
+	    v.flipline,
+	    v.push_enabled ? "enabled" : "disabled",
+	    v.push_psr_enabled ? " (also for PSR)" : "",
+	    v.vsync_start,
+	    v.vsync_end,
+	    v.sdp_line
+	);
+	lil_log(
+	    INFO,
+	    "ptl: pipe dithering %s (type %u)%s%s%s%s, gamma %s%s mode %u, CSC %s, output CSC %s\n",
+	    pc.dithering ? "enabled" : "disabled",
+	    pc.dithering_type,
+	    pc.output_yuv ? ", YUV output" : "",
+	    pc.pixel_rounding_truncate ? ", rounding truncated" : "",
+	    pc.fb_passthrough ? ", framebuffer pass-through" : "",
+	    pc.alpha_bypass ? ", alpha bypass" : "",
+	    pc.pre_csc_gamma ? "pre-CSC" : "",
+	    pc.post_csc_gamma ? " post-CSC" : "",
+	    pc.gamma_mode,
+	    pc.csc ? "enabled" : "disabled",
+	    pc.output_csc ? "enabled" : "disabled"
+	);
+	log_watermarks(state);
+
 	const auto &p = state.plane;
 	lil_log(
 	    INFO,
@@ -251,6 +481,46 @@ std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilMod
 	    || !fits(mode.vsyncEnd))
 		return std::unexpected(LIL_UNSUPPORTED);
 
+	// Until lil programs the port, the link is the one that the firmware trained.
+	const auto &boot = gpu->boot_state;
+	if (!boot.transcoder || !boot.link_rate || !boot.lanes || !mode.clock)
+		return std::unexpected(LIL_UNSUPPORTED);
+
+	auto pixel_clock = static_cast<uint32_t>(mode.clock);
+
+	// Like Linux, reject what the firmware's CDCLK cannot carry at 2 pixels per clock. Linux:
+	// intel_cdclk.c, _intel_pixel_rate_to_cdclk()
+	if ((pixel_clock + 1) / 2 > boot.cdclk)
+		return std::unexpected(LIL_UNSUPPORTED);
+
+	// The most bits per color that the panel takes and the link carries, down to 6; lil has no
+	// DSC. Linux: intel_dp.c, intel_dp_max_bpp() and intel_dp_compute_link_config_wide()
+	// In steps of 2, as Linux tries bpp in steps of 6.
+	uint32_t bpc = mode.bpc > 0 ? static_cast<uint32_t>(std::clamp(mode.bpc, 6, 12)) & ~1u : 8;
+	uint64_t link_capacity = uint64_t{boot.link_rate} * boot.lanes;
+	while (bpc >= 6 && (uint64_t{pixel_clock} * bpc * 3 + 7) / 8 > link_capacity)
+		bpc -= 2;
+	if (bpc < 6)
+		return std::unexpected(LIL_UNSUPPORTED);
+
+	// lil drives the eDP panel from transcoder A. Firmware that lit it from another transcoder
+	// keeps it, as lil would not turn that transcoder off.
+	if (boot.transcoder != Transcoder::A)
+		return std::unexpected(LIL_UNSUPPORTED);
+
+	// The sync pulses lie within the blanking intervals, which the VRR timing generator's lines
+	// before vtotal rely on.
+	if (mode.hactive > mode.hsyncStart || mode.hsyncStart > mode.hsyncEnd
+	    || mode.hsyncEnd > mode.htotal || mode.vactive > mode.vsyncStart
+	    || mode.vsyncStart > mode.vsyncEnd || mode.vsyncEnd > mode.vtotal)
+		return std::unexpected(LIL_UNSUPPORTED);
+
+	// The VRR timing generator's vertical blank starts the set context latency after the active
+	// area, which needs at least one more line of blank. Linux: intel_display.c,
+	// intel_crtc_compute_set_context_latency()
+	if (mode.vtotal - mode.vactive - 1 < set_context_latency)
+		return std::unexpected(LIL_UNSUPPORTED);
+
 	auto u16 = [](int value) { return static_cast<uint16_t>(value); };
 	ModeConfig config;
 	config.transcoder = Transcoder::A;
@@ -272,7 +542,43 @@ std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilMod
 	config.pipe_height = u16(mode.vactive);
 	config.hsync_high = mode.hsyncPolarity == sync_positive;
 	config.vsync_high = mode.vsyncPolarity == sync_positive;
-	config.bpc = static_cast<uint8_t>(mode.bpc);
+	config.bpc = static_cast<uint8_t>(bpc);
+	config.pixel_clock = pixel_clock;
+	config.lanes = boot.lanes;
+	config.link_rate = boot.link_rate;
+
+	// Linux: intel_display.c, hsw_configure_cpu_transcoder(), bdw_set_pipe_misc() and
+	// icl_set_pipe_chicken(); intel_color.c, icl_gamma_mode() and icl_csc_mode()
+	auto &p = config.pipe;
+	p.m_n = link_m_n(bpc * 3, config.lanes, pixel_clock, config.link_rate);
+	p.set_context_latency = set_context_latency;
+	p.frame_start_delay = 1;
+	p.pixel_multiplier = 1;
+	p.dithering = bpc == 6;
+	// Plane 1 is the only plane that lil uses.
+	p.hdr_precision = true;
+	p.pixel_rounding_truncate = true;
+	p.fb_passthrough = true;
+	p.alpha_bypass = true;
+
+	// A fixed refresh rate: every frame is vtotal lines. The guardband reaches back to the start
+	// of vertical blank, as Linux's guardband for HDMI does; for DisplayPort Linux uses a shorter
+	// one that it derives from the prefill. Linux: intel_vrr.c, intel_vrr_compute_config(),
+	// intel_vrr_compute_guardband() and intel_vrr_set_transcoder_timings()
+	auto vtotal = static_cast<uint32_t>(mode.vtotal);
+	p.vrr = {
+	    .enabled = true,
+	    .flipline_enabled = true,
+	    .guardband = u16(mode.vtotal - mode.vactive - set_context_latency),
+	    .vmin = vtotal,
+	    .vmax = vtotal,
+	    .flipline = vtotal,
+	    .push_enabled = true,
+	    .push_psr_enabled = true,
+	    .vsync_start = u16(mode.vtotal - mode.vsyncStart),
+	    .vsync_end = u16(mode.vtotal - mode.vsyncEnd),
+	    .sdp_line = u16(mode.vtotal - mode.vsyncStart),
+	};
 	config.plane = {
 	    .enabled = true,
 	    .arb_slots = 0,
@@ -283,6 +589,11 @@ std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilMod
 	    .width = u16(mode.hactive),
 	    .height = u16(mode.vactive),
 	};
+
+	auto wm = compute_watermarks(config, boot);
+	if (!wm)
+		return std::unexpected(LIL_UNSUPPORTED);
+	config.wm = *wm;
 
 	// Keep the PWM's period and polarity as the firmware programmed them. Without a period, take
 	// both from the VBT; Linux keeps the polarity even then. Linux: intel_backlight.c,
@@ -347,8 +658,47 @@ bool verify(const ModeConfig &config, const HwState &state) {
 	check("pipe height", config.pipe_height, state.pipe_height);
 	check("hsync high", config.hsync_high, state.hsync_high);
 	check("vsync high", config.vsync_high, state.vsync_high);
+	check("lanes", config.lanes, state.lanes);
+	check("link rate", config.link_rate, state.link_rate);
 	check("port bpc", config.bpc, state.bpc);
 	check("pipe bpc", config.bpc, state.pipe_bpc);
+
+	const auto &cfg = config.pipe;
+	const auto &hw = state.pipe;
+	check("TU size", cfg.m_n.tu, hw.m_n.tu);
+	check("data M", cfg.m_n.data_m, hw.m_n.data_m);
+	check("data N", cfg.m_n.data_n, hw.m_n.data_n);
+	check("link M", cfg.m_n.link_m, hw.m_n.link_m);
+	check("link N", cfg.m_n.link_n, hw.m_n.link_n);
+	check("set context latency", cfg.set_context_latency, hw.set_context_latency);
+	check("frame start delay", cfg.frame_start_delay, hw.frame_start_delay);
+	check("pixel multiplier", cfg.pixel_multiplier, hw.pixel_multiplier);
+	check("min hblank", cfg.min_hblank, hw.min_hblank);
+	check("VRR enable", cfg.vrr.enabled, hw.vrr.enabled);
+	check("VRR flip line enable", cfg.vrr.flipline_enabled, hw.vrr.flipline_enabled);
+	check("VRR guardband", cfg.vrr.guardband, hw.vrr.guardband);
+	check("VRR vmin", cfg.vrr.vmin, hw.vrr.vmin);
+	check("VRR vmax", cfg.vrr.vmax, hw.vrr.vmax);
+	check("VRR flip line", cfg.vrr.flipline, hw.vrr.flipline);
+	check("push enable", cfg.vrr.push_enabled, hw.vrr.push_enabled);
+	check("push PSR enable", cfg.vrr.push_psr_enabled, hw.vrr.push_psr_enabled);
+	check("VRR vsync start", cfg.vrr.vsync_start, hw.vrr.vsync_start);
+	check("VRR vsync end", cfg.vrr.vsync_end, hw.vrr.vsync_end);
+	check("SDP line", cfg.vrr.sdp_line, hw.vrr.sdp_line);
+	check("dithering", cfg.dithering, hw.dithering);
+	check("dithering type", cfg.dithering_type, hw.dithering_type);
+	check("YUV output", cfg.output_yuv, hw.output_yuv);
+	check("HDR mode precision", cfg.hdr_precision, hw.hdr_precision);
+	check("pixel rounding truncate", cfg.pixel_rounding_truncate, hw.pixel_rounding_truncate);
+	check("framebuffer pass-through", cfg.fb_passthrough, hw.fb_passthrough);
+	check("alpha bypass", cfg.alpha_bypass, hw.alpha_bypass);
+	check("pre-CSC gamma", cfg.pre_csc_gamma, hw.pre_csc_gamma);
+	check("post-CSC gamma", cfg.post_csc_gamma, hw.post_csc_gamma);
+	check("gamma mode", cfg.gamma_mode, hw.gamma_mode);
+	check("CSC", cfg.csc, hw.csc);
+	check("output CSC", cfg.output_csc, hw.output_csc);
+	if (!verify_watermarks(config.wm, state.wm))
+		same = false;
 
 	const auto &cp = config.plane;
 	const auto &sp = state.plane;
@@ -382,11 +732,8 @@ bool verify(const ModeConfig &config, const HwState &state) {
 }
 
 bool matches_unprogrammed_layers(const ModeConfig &config, const HwState &state) {
-	return state.transcoder == config.transcoder && state.transcoder_enabled
-	       && state.timings == config.timings && state.pipe_width == config.pipe_width
-	       && state.pipe_height == config.pipe_height && state.hsync_high == config.hsync_high
-	       && state.vsync_high == config.vsync_high && state.bpc == config.bpc
-	       && state.pipe_bpc == config.bpc;
+	// Port A's PLL still runs the firmware's link.
+	return state.link_rate == config.link_rate;
 }
 
 } // namespace ptl
