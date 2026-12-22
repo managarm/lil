@@ -577,8 +577,13 @@ struct PPS_STATUS : Register<PPS_STATUS> {
 	struct PanelPowerOn : Field<bool, bit(31)> {};
 	struct SequenceProgress : Field<Sequence, bits(29, 28)> {};
 	struct PowerCycleDelayActive : Field<bool, bit(27)> {};
+	// The state of the sequencer's state machine, of which only the idle ones matter.
+	struct SequenceState : Field<uint8_t, bits(3, 0)> {};
 
-	using fields = FieldList<PanelPowerOn, SequenceProgress, PowerCycleDelayActive>;
+	using fields = FieldList<PanelPowerOn, SequenceProgress, PowerCycleDelayActive, SequenceState>;
+
+	static constexpr uint8_t state_off_idle = 0x0;
+	static constexpr uint8_t state_on_idle = 0x8;
 };
 
 // Panel power sequencer control
@@ -601,7 +606,37 @@ struct PPS_CONTROL : Register<PPS_CONTROL> {
 	    FieldList<PowerCycleDelay, ForceVdd, BacklightEnable, PowerDownOnReset, PowerStateTarget>;
 };
 
-static_assert(check<PPS_STATUS, PPS_CONTROL>());
+// Panel power sequencer delays of powering the panel up, in units of 100 us
+//
+// PTL: intel_pps_regs.h, PP_ON_DELAYS
+struct PPS_ON_DELAYS : Register<PPS_ON_DELAYS> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<PanelController>(0xC7208).stride(0x100);
+
+	// eDP's T1 + T3
+	struct PowerUp : Field<uint16_t, bits(28, 16)> {};
+	// eDP's T8
+	struct BacklightOn : Field<uint16_t, bits(12, 0)> {};
+
+	using fields = FieldList<PowerUp, BacklightOn>;
+};
+
+// Panel power sequencer delays of powering the panel down, in units of 100 us
+//
+// PTL: intel_pps_regs.h, PP_OFF_DELAYS
+struct PPS_OFF_DELAYS : Register<PPS_OFF_DELAYS> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<PanelController>(0xC720C).stride(0x100);
+
+	// eDP's T10
+	struct PowerDown : Field<uint16_t, bits(28, 16)> {};
+	// eDP's T9
+	struct BacklightOff : Field<uint16_t, bits(12, 0)> {};
+
+	using fields = FieldList<PowerDown, BacklightOff>;
+};
+
+static_assert(check<PPS_STATUS, PPS_CONTROL, PPS_ON_DELAYS, PPS_OFF_DELAYS>());
 
 #pragma mark - Backlight
 
