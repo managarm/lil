@@ -17,10 +17,6 @@ constexpr uint32_t supported_rate_unit = 20;
 // TPS3 support only counts from DPCD 1.2 on. Linux: drm_dp_helper.h, drm_dp_tps3_supported()
 constexpr uint8_t dpcd_rev_12 = 0x12;
 
-// eDP 1.4, from which sinks list SUPPORTED_LINK_RATES. Linux: intel_dp.c,
-// intel_edp_set_sink_rates()
-constexpr uint8_t edp_rev_14 = 0x03;
-
 using regs::get;
 using regs::Port;
 using regs::Transcoder;
@@ -240,7 +236,7 @@ LilError enable_port(GpuImpl<G> *gpu, const ModeConfig &config) {
 	auto transcoder = config.transcoder;
 	const auto &port = config.port;
 
-	// Linux: intel_ddi.c, mtl_ddi_pre_enable_dp(), without the PLL, which runs.
+	// Linux: intel_ddi.c, mtl_ddi_pre_enable_dp(), after the PLL.
 	regs::modify<PORT_BUF_CTL1>(mmio, PORT_BUF_CTL1::IoSelectTbt{port.tbt_io});
 	regs::write<TRANSCODER_CLK_SEL>(mmio, transcoder, TRANSCODER_CLK_SEL::Phy{port.clock_phy});
 	regs::write<TRANSCODER_DP2_CTL>(mmio, transcoder, regs::Value<TRANSCODER_DP2_CTL, G>{});

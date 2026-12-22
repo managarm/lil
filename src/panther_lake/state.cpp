@@ -224,6 +224,11 @@ HwState read_hw_state(GpuImpl<G> *gpu) {
 
 	state.pll = read_pll(gpu);
 	read_pm_demand(mmio, state);
+	for (auto transcoder : regs::all<Transcoder, G>) {
+		if (transcoder != state.transcoder
+		    && get<TRANSCODER_CONF::Enable>(regs::read<TRANSCODER_CONF>(mmio, transcoder)))
+			state.other_transcoders = true;
+	}
 
 	auto buf = regs::read<DDI_BUF_CTL>(mmio, regs::Port::A);
 	auto phy_buf = regs::read<PORT_BUF_CTL1>(mmio);
@@ -603,7 +608,9 @@ std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilMod
 		return std::unexpected(LIL_UNSUPPORTED);
 
 	uint32_t max_bpc = mode.bpc > 0 ? static_cast<uint32_t>(std::clamp(mode.bpc, 6, 12)) & ~1u : 8;
-	auto link = select_link(gpu->edp, sink, pixel_clock, static_cast<uint8_t>(max_bpc));
+	auto link = select_link(
+	    gpu->edp, sink, pixel_clock, static_cast<uint8_t>(max_bpc), gpu->use_fastest_link
+	);
 	if (!link)
 		return std::unexpected(LIL_UNSUPPORTED);
 	uint32_t bpc = link->bpc;
@@ -653,7 +660,7 @@ std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilMod
 	config.link_rate = link->rate;
 	bool ssc = gpu->edp.ssc && sink.ssc;
 	config.pll = compute_pll(link->rate, link->lanes, gpu->edp.lane_reversal, ssc);
-	config.pm_demand = compute_pm_demand(boot.cdclk, link->rate);
+	config.pm_demand = compute_pm_demand(boot, link->rate);
 
 	// eDP 1.4 sinks that list their rates take the rate's index. Linux: intel_dp.c,
 	// intel_dp_compute_rate()
@@ -912,11 +919,6 @@ bool verify(const ModeConfig &config, const HwState &state) {
 		check("backlight PWM period", cb.period, sb.period);
 	}
 	return same;
-}
-
-bool matches_unprogrammed_layers(const ModeConfig &config, const HwState &boot) {
-	// Port A's PLL still runs the firmware's link.
-	return boot.link_rate == config.link_rate && boot.lanes == config.lanes;
 }
 
 } // namespace ptl

@@ -2,6 +2,7 @@
 #include <lil/imports.h>
 #include <utility>
 
+#include "regs/cpu_display.hpp"
 #include "regs/mmio.hpp"
 #include "regs/pica.hpp"
 #include "src/gpu.hpp"
@@ -16,12 +17,125 @@ namespace {
 
 constexpr unsigned num_tx = 4;
 
-// The power states of the PHY's lanes. Linux: intel_cx0_phy_regs.h, XELPDP_P0_STATE_ACTIVE and
-// XELPDP_P2_STATE_READY
+// The power states of the PHY's lanes. Linux: intel_cx0_phy_regs.h, XELPDP_P0_STATE_ACTIVE,
+// XELPDP_P2_STATE_READY (also XELPDP_P2_STATE_RESET) and XELPDP_P2PG_STATE_DISABLE
 constexpr uint8_t state_p0 = 0x0;
 constexpr uint8_t state_p2 = 0x2;
+constexpr uint8_t state_p2pg = 0x9;
+
+// Linux: intel_cx0_phy_regs.h
+constexpr uint64_t soc_ready_timeout_us = 100;
+constexpr uint64_t reset_start_timeout_us = 10;
+constexpr uint64_t refclk_timeout_us = 10;
+constexpr uint64_t reset_end_timeout_us = 15'000;
+constexpr uint64_t pll_enable_timeout_us = 3200;
+constexpr uint64_t pll_disable_timeout_us = 20;
 
 constexpr uint8_t lane_mask(bool lane0, bool lane1) { return lane0 | lane1 << 1; }
+
+uint8_t pll_acks(auto clock) {
+	return lane_mask(
+	    get<PORT_CLOCK_CTL::Lane0PllAck>(clock), get<PORT_CLOCK_CTL::Lane1PllAck>(clock)
+	);
+}
+
+uint8_t refclk_acks(auto clock) {
+	return lane_mask(
+	    get<PORT_CLOCK_CTL::Lane0RefclkAck>(clock), get<PORT_CLOCK_CTL::Lane1RefclkAck>(clock)
+	);
+}
+
+// Resets the PHY's lanes, after which they are in state P2. Linux: intel_cx0_phy.c,
+// intel_cx0_phy_lane_reset() and intel_cx0_setup_powerdown()
+template <Generation G>
+void reset_lanes(GpuImpl<G> *gpu, const ptl::PllConfig &config) {
+	auto mmio = gpu->mmio();
+	auto status = [&] {
+		auto buf = regs::read<PORT_BUF_CTL2>(mmio);
+		return lane_mask(
+		    get<PORT_BUF_CTL2::Lane0PhyStatus>(buf), get<PORT_BUF_CTL2::Lane1PhyStatus>(buf)
+		);
+	};
+
+	if (!ptl::wait_for(soc_ready_timeout_us, [&] {
+		    return get<PORT_BUF_CTL1::SocPhyReady>(regs::read<PORT_BUF_CTL1>(mmio));
+	    }))
+		lil_log(WARNING, "ptl: port A's PHY does not leave the SoC's reset\n");
+	regs::modify<PORT_BUF_CTL2>(
+	    mmio, PORT_BUF_CTL2::Lane0PipeReset{true}, PORT_BUF_CTL2::Lane1PipeReset{true}
+	);
+	if (!ptl::wait_for(reset_start_timeout_us, [&] { return status() == 0b11; }))
+		lil_log(WARNING, "ptl: the lanes of port A's PHY do not enter reset\n");
+
+	regs::modify<PORT_CLOCK_CTL>(
+	    mmio,
+	    PORT_CLOCK_CTL::Lane0RefclkRequest{(config.refclk_requests & 0b01) != 0},
+	    PORT_CLOCK_CTL::Lane1RefclkRequest{(config.refclk_requests & 0b10) != 0}
+	);
+	if (!ptl::wait_for(refclk_timeout_us, [&] {
+		    return refclk_acks(regs::read<PORT_CLOCK_CTL>(mmio)) == config.refclk_acks;
+	    }))
+		lil_log(WARNING, "ptl: port A's PHY gets no reference clock\n");
+
+	ptl::change_phy_power(gpu, state_p2);
+	regs::modify<PORT_BUF_CTL2>(mmio, PORT_BUF_CTL2::ReadyState{config.ready_state});
+	regs::modify<PORT_BUF_CTL3>(
+	    mmio,
+	    PORT_BUF_CTL3::ActiveState{config.active_state},
+	    PORT_BUF_CTL3::PllLaneStaggeringDelay{config.staggering_delay}
+	);
+
+	regs::modify<PORT_BUF_CTL2>(
+	    mmio, PORT_BUF_CTL2::Lane0PipeReset{false}, PORT_BUF_CTL2::Lane1PipeReset{false}
+	);
+	if (!ptl::wait_for(reset_end_timeout_us, [&] { return status() == 0; }))
+		lil_log(WARNING, "ptl: the lanes of port A's PHY do not leave reset\n");
+}
+
+// Writes the PHY's PLL registers and turns off the transmitters that the link does not use. Linux:
+// intel_cx0_phy.c, intel_c10_pll_program() and intel_cx0_program_phy_lane()
+template <Generation G>
+LilError write_phy_config(GpuImpl<G> *gpu, const ptl::PllConfig &config) {
+	namespace c10 = ptl::c10;
+
+	if (auto err = ptl::begin_phy_access(gpu); err != LIL_SUCCESS)
+		return err;
+
+	// Like Linux, a failed transaction does not stop the ones after it; the first error is
+	// returned.
+	LilError err = LIL_SUCCESS;
+	auto note = [&](LilError result) {
+		if (err == LIL_SUCCESS)
+			err = result;
+	};
+	auto write = [&](uint16_t address, uint8_t data, bool committed) {
+		note(ptl::phy_write(gpu, PhyLane::Zero, address, data, committed));
+	};
+	auto modify = [&](PhyLane lane, uint16_t address, uint8_t clear, uint8_t set) {
+		note(ptl::phy_modify(gpu, lane, address, clear, set, true));
+	};
+
+	// Lane 0 holds the PLL's registers, also for reversed lanes.
+	for (unsigned i = 0; i < config.c10.pll.size(); i++)
+		write(c10::vdr_pll0 + i, config.c10.pll[i], i % 4 == 0);
+	write(c10::vdr_cmn0, config.c10.cmn, true);
+	write(c10::vdr_tx0, config.c10.tx, true);
+	for (auto lane : regs::all<PhyLane, G>)
+		modify(lane, c10::vdr_custom_width, c10::custom_width_mask, 0);
+	modify(PhyLane::Zero, c10::vdr_control1, 0, c10::control_master_lane | c10::control_update_cfg);
+
+	note(ptl::begin_phy_access(gpu));
+	for (unsigned ln = 0; ln < num_tx; ln++)
+		modify(
+		    static_cast<PhyLane>(ln / 2),
+		    c10::tx_control2(ln),
+		    c10::control2_disable_tx,
+		    config.disabled_tx & (1 << ln) ? c10::control2_disable_tx : 0
+		);
+	for (auto lane : regs::all<PhyLane, G>)
+		modify(lane, c10::vdr_control1, 0, c10::control_update_cfg);
+	return err;
+}
 
 } // namespace
 
@@ -37,16 +151,12 @@ PllConfig read_pll(GpuImpl<G> *gpu) {
 	    .pll_requests = lane_mask(
 	        get<PORT_CLOCK_CTL::Lane0PllRequest>(clock), get<PORT_CLOCK_CTL::Lane1PllRequest>(clock)
 	    ),
-	    .pll_acks = lane_mask(
-	        get<PORT_CLOCK_CTL::Lane0PllAck>(clock), get<PORT_CLOCK_CTL::Lane1PllAck>(clock)
-	    ),
+	    .pll_acks = pll_acks(clock),
 	    .refclk_requests = lane_mask(
 	        get<PORT_CLOCK_CTL::Lane0RefclkRequest>(clock),
 	        get<PORT_CLOCK_CTL::Lane1RefclkRequest>(clock)
 	    ),
-	    .refclk_acks = lane_mask(
-	        get<PORT_CLOCK_CTL::Lane0RefclkAck>(clock), get<PORT_CLOCK_CTL::Lane1RefclkAck>(clock)
-	    ),
+	    .refclk_acks = refclk_acks(clock),
 	    .ddi_clock = get<PORT_CLOCK_CTL::DdiClockSelect>(clock),
 	    .forward_clock = get<PORT_CLOCK_CTL::ForwardClockUngate>(clock),
 	    .lane1_clock = get<PORT_CLOCK_CTL::Lane1ClockSelect>(clock),
@@ -158,6 +268,79 @@ PllConfig compute_pll(uint32_t rate, uint8_t lanes, bool reversal, bool ssc) {
 	return pll;
 }
 
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError enable_pll(GpuImpl<G> *gpu, const PllConfig &config, uint32_t rate) {
+	auto mmio = gpu->mmio();
+
+	// Linux: intel_cx0_phy.c, intel_cx0pll_enable() and intel_program_port_clock_ctl(). The timer
+	// of the message buses has to be set before the first power state change.
+	program_msgbus_timer(gpu);
+	regs::modify<PORT_BUF_CTL1>(mmio, PORT_BUF_CTL1::PortReversal{config.lane1_clock});
+	regs::modify<PORT_CLOCK_CTL>(
+	    mmio,
+	    PORT_CLOCK_CTL::Lane1ClockSelect{config.lane1_clock},
+	    PORT_CLOCK_CTL::ForwardClockUngate{config.forward_clock},
+	    PORT_CLOCK_CTL::DdiClockSelect{config.ddi_clock},
+	    PORT_CLOCK_CTL::SscEnablePllA{false},
+	    PORT_CLOCK_CTL::SscEnablePllB{config.ssc}
+	);
+	reset_lanes(gpu, config);
+	change_phy_power(gpu, config.ready_state);
+	if (auto err = write_phy_config(gpu, config); err != LIL_SUCCESS) {
+		lil_log(ERROR, "ptl: configuring port A's PHY failed\n");
+		return err;
+	}
+
+	regs::write<regs::cpu::DDI_CLK_VALFREQ>(
+	    mmio, regs::Port::A, regs::cpu::DDI_CLK_VALFREQ::Frequency{rate}
+	);
+	regs::modify<PORT_CLOCK_CTL>(
+	    mmio,
+	    PORT_CLOCK_CTL::Lane0PllRequest{(config.pll_requests & 0b01) != 0},
+	    PORT_CLOCK_CTL::Lane1PllRequest{(config.pll_requests & 0b10) != 0}
+	);
+	if (!wait_for(pll_enable_timeout_us, [&] {
+		    return pll_acks(regs::read<PORT_CLOCK_CTL>(mmio)) == config.pll_acks;
+	    })) {
+		lil_log(ERROR, "ptl: port A's PLL does not lock\n");
+		return LIL_TIMEOUT;
+	}
+	return LIL_SUCCESS;
+}
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void disable_pll(GpuImpl<G> *gpu) {
+	auto mmio = gpu->mmio();
+
+	// Linux: intel_cx0_phy.c, intel_cx0pll_disable()
+	program_msgbus_timer(gpu);
+	change_phy_power(gpu, state_p2pg);
+	regs::modify<PORT_CLOCK_CTL>(
+	    mmio,
+	    PORT_CLOCK_CTL::Lane0PllRequest{false},
+	    PORT_CLOCK_CTL::Lane1PllRequest{false},
+	    PORT_CLOCK_CTL::Lane0RefclkRequest{false},
+	    PORT_CLOCK_CTL::Lane1RefclkRequest{false}
+	);
+	regs::write<regs::cpu::DDI_CLK_VALFREQ>(
+	    mmio, regs::Port::A, regs::cpu::DDI_CLK_VALFREQ::Frequency{0}
+	);
+	if (!wait_for(pll_disable_timeout_us, [&] {
+		    auto clock = regs::read<PORT_CLOCK_CTL>(mmio);
+		    return !pll_acks(clock) && !refclk_acks(clock);
+	    }))
+		lil_log(WARNING, "ptl: port A's PLL does not stop\n");
+	regs::modify<PORT_CLOCK_CTL>(
+	    mmio, PORT_CLOCK_CTL::DdiClockSelect{PORT_CLOCK_CTL::DdiClock::None}
+	);
+	regs::modify<PORT_CLOCK_CTL>(mmio, PORT_CLOCK_CTL::ForwardClockUngate{false});
+}
+
+template LilError enable_pll(GpuImpl<Generation::PantherLake> *, const PllConfig &, uint32_t);
+template void disable_pll(GpuImpl<Generation::PantherLake> *);
+
 bool verify_pll(const PllConfig &config, const PllConfig &state) {
 	bool same = true;
 	auto check = [&](const char *name, unsigned computed, unsigned actual) {
@@ -195,8 +378,9 @@ bool verify_pll(const PllConfig &config, const PllConfig &state) {
 	return same;
 }
 
-std::optional<Link>
-select_link(const EdpPort &port, const SinkCaps &sink, uint32_t pixel_clock, uint8_t max_bpc) {
+std::optional<Link> select_link(
+    const EdpPort &port, const SinkCaps &sink, uint32_t pixel_clock, uint8_t max_bpc, bool fastest
+) {
 	// The bits of EdpRejectedRates are in the order of the PLL table.
 	auto usable = [&](size_t index) {
 		uint32_t rate = c10::edp_plls[index].rate;
@@ -213,17 +397,19 @@ select_link(const EdpPort &port, const SinkCaps &sink, uint32_t pixel_clock, uin
 	};
 	uint8_t max_lanes = std::min(sink.max_lanes, port.max_lanes.value_or(num_tx));
 
-	// The most bits per color come first, then the lowest rate, then the fewest lanes; bits per
-	// color go in steps of 2, as Linux tries bpp in steps of 6. lil has no DSC. Linux: intel_dp.c,
-	// intel_dp_max_bpp() and intel_dp_compute_link_config_wide()
+	// The most bits per color come first, then the lowest (or highest) rate, then the fewest (or
+	// most) lanes; bits per color go in steps of 2, as Linux tries bpp in steps of 6. lil has no
+	// DSC. Linux: intel_dp.c, intel_dp_max_bpp() and intel_dp_compute_link_config_wide()
 	for (uint8_t bpc = max_bpc; bpc >= 6; bpc -= 2) {
 		uint64_t data_rate = (uint64_t{pixel_clock} * bpc * 3 + 7) / 8;
-		for (size_t i = 0; i < c10::edp_plls.size(); i++) {
+		for (size_t n = 0; n < c10::edp_plls.size(); n++) {
+			size_t i = fastest ? c10::edp_plls.size() - 1 - n : n;
 			if (!usable(i))
 				continue;
-			for (uint8_t lanes = 1; lanes <= max_lanes && lanes <= num_tx; lanes *= 2) {
+			for (uint8_t step = 1; step <= num_tx; step *= 2) {
+				uint8_t lanes = fastest ? num_tx / step : step;
 				uint32_t rate = c10::edp_plls[i].rate;
-				if (data_rate <= uint64_t{rate} * lanes)
+				if (lanes <= max_lanes && data_rate <= uint64_t{rate} * lanes)
 					return Link{.rate = rate, .lanes = lanes, .bpc = bpc};
 			}
 		}

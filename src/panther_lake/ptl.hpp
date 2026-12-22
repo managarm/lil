@@ -24,6 +24,10 @@ inline constexpr uint8_t trans_ddi_port_a = 1;
 // MAX_LINK_RATE and LINK_BW_SET count the link rate in 0.27 Gbps, i.e. the symbol clock in 27 MHz.
 inline constexpr uint32_t link_bw_unit = 27'000;
 
+// EDP_DPCD_REV of eDP 1.4, from which sinks list SUPPORTED_LINK_RATES. Linux: intel_dp.c,
+// intel_edp_set_sink_rates()
+inline constexpr uint8_t edp_rev_14 = 0x03;
+
 // The timings of a transcoder, in pixels and lines (not minus 1).
 struct Timings {
 	uint16_t htotal = 0;
@@ -250,6 +254,10 @@ inline constexpr uint16_t vdr_tx0 = 0xC30;
 constexpr uint16_t tx_control2(unsigned ln) { return 0x400 + (ln % 2) * 0x200 + 2; }
 inline constexpr uint8_t control2_disable_tx = 1 << 6;
 
+// PHY_C10_VDR_CUSTOM_WIDTH, which is 0 for the 10-bit symbols of 8b/10b links.
+inline constexpr uint16_t vdr_custom_width = 0xD02;
+inline constexpr uint8_t custom_width_mask = 0b11;
+
 // The registers that set up the PHY's PLL.
 struct Pll {
 	uint8_t tx = 0;
@@ -441,6 +449,8 @@ struct HwState {
 	// The memory bandwidth or frequency that the firmware demands, which lil leaves as it is.
 	uint16_t qgv_bandwidth = 0;
 	uint8_t qgv_index = 0;
+	// Whether a transcoder runs that does not drive the eDP panel.
+	bool other_transcoders = false;
 };
 
 // The most modes that lil takes from the eDP panel's EDID.
@@ -500,6 +510,10 @@ struct GpuOps<G> : Gpu {
 	ptl::PanelDelays panel_delays{};
 	// Whether the panel has power, which it has while a CRTC on it is enabled.
 	bool panel_powered = false;
+	// Whether port A's PLL runs, which it does while a CRTC on the panel is enabled.
+	bool pll_enabled = false;
+	// Whether the panel gets the fastest link instead of the slowest one that carries the mode.
+	bool use_fastest_link = false;
 	// Whether the backlight is on, which it is while a CRTC on the eDP panel is.
 	bool backlight_enabled = false;
 
@@ -578,6 +592,11 @@ LilError phy_modify(
     bool committed
 );
 
+// Changes the power state of both lanes of port A's PHY.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void change_phy_power(GpuImpl<G> *gpu, uint8_t power_state);
+
 // Sets up the message buses of port A's PHY and opens the PHY's registers to them on both lanes.
 template <Generation G>
     requires GenIn<G, regs::PTL>
@@ -606,18 +625,36 @@ PllConfig compute_pll(uint32_t rate, uint8_t lanes, bool reversal, bool ssc);
 // Logs every field in which state differs from config; true if there is none.
 bool verify_pll(const PllConfig &config, const PllConfig &state);
 
-// The slowest link that carries pixel_clock kHz at up to max_bpc bits per color, which are lowered
-// down to 6 before giving up; std::nullopt if there is none.
-std::optional<Link>
-select_link(const EdpPort &port, const SinkCaps &sink, uint32_t pixel_clock, uint8_t max_bpc);
+// Brings port A's PHY out of reset and starts its PLL for a link of rate kHz.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError enable_pll(GpuImpl<G> *gpu, const PllConfig &config, uint32_t rate);
+
+// Stops port A's PLL, whose port is disabled, and powers its PHY down.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void disable_pll(GpuImpl<G> *gpu);
+
+// The slowest or fastest link that carries pixel_clock kHz at up to max_bpc bits per color, which
+// are lowered down to 6 before giving up; std::nullopt if there is none.
+std::optional<Link> select_link(
+    const EdpPort &port, const SinkCaps &sink, uint32_t pixel_clock, uint8_t max_bpc, bool fastest
+);
 
 // Reads what the display demands of the SoC's power management into state.
 template <Generation G>
     requires GenIn<G, regs::PTL>
 void read_pm_demand(regs::Mmio<G> mmio, HwState &state);
 
-// The demand of a single pipe on port A with a link of rate kHz.
-PmDemand compute_pm_demand(uint32_t cdclk, uint32_t rate);
+// The demand of a pipe on port A with a link of rate kHz, or without that pipe. If the firmware
+// left other transcoders running, as boot has them, it does not fall below the firmware's demand.
+PmDemand compute_pm_demand(const HwState &boot, uint32_t rate);
+PmDemand idle_pm_demand(const HwState &boot);
+
+// Submits demand to the SoC's power management and waits until it is met.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void request_pm_demand(GpuImpl<G> *gpu, const PmDemand &demand);
 
 // Reads the eDP panel's capabilities; std::nullopt if it does not answer.
 template <Generation G>
@@ -683,10 +720,6 @@ std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilMod
 
 // Logs every field in which the hardware's state differs from config; true if there is none.
 bool verify(const ModeConfig &config, const HwState &state);
-
-// Whether the firmware set up config in every layer that lil does not program yet, which a modeset
-// has to keep as boot has it.
-bool matches_unprogrammed_layers(const ModeConfig &config, const HwState &boot);
 
 // Writes TRANS_DDI_FUNC_CTL for config, which enables the transcoder's DDI function if enable.
 template <Generation G>
