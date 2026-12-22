@@ -77,10 +77,11 @@ std::optional<EdpPort> vbt_edp_port(const vbt::Bdb &bdb) {
 	return edp;
 }
 
-VbtBacklight vbt_backlight(const vbt::Bdb &bdb, vbt::Panel panel) {
+VbtBacklight vbt_backlight(const vbt::Bdb &bdb, vbt::Panel panel, regs::PanelController fallback) {
 	using vbt::LfpBacklight;
 
 	VbtBacklight backlight;
+	backlight.controller = fallback;
 	auto block = bdb.block<LfpBacklight>();
 	if (!block) {
 		lil_log(WARNING, "ptl: the VBT has no backlight block\n");
@@ -101,10 +102,10 @@ VbtBacklight vbt_backlight(const vbt::Bdb &bdb, vbt::Panel panel) {
 	backlight.control_method = block->get_if<LfpBacklight::ControlType>(panel).value_or(2);
 	auto controller = block->get_if<LfpBacklight::Controller>(panel).value_or(0);
 	if (controller >= regs::index_count<regs::PanelController>) {
-		lil_log(WARNING, "ptl: the VBT selects backlight controller %u; using 0\n", controller);
-		controller = 0;
+		lil_log(WARNING, "ptl: the VBT selects backlight controller %u\n", controller);
+	} else {
+		backlight.controller = static_cast<regs::PanelController>(controller);
 	}
-	backlight.controller = static_cast<regs::PanelController>(controller);
 	backlight.pwm_hz = block->get<LfpBacklight::PwmFreq>(panel).count;
 	backlight.active_low = block->get<LfpBacklight::ActiveLowPwm>(panel);
 
@@ -123,9 +124,6 @@ VbtBacklight vbt_backlight(const vbt::Bdb &bdb, vbt::Panel panel) {
 		backlight.level = block->get_if<LfpBacklight::Level>(panel).value_or(0);
 		backlight.min_level = block->get_if<LfpBacklight::MinBrightness>(panel).value_or(0);
 	}
-
-	if (auto edp = bdb.block<vbt::Edp>())
-		backlight.off_delay_us = uint32_t{edp->get<vbt::Edp::PowerSeqT9>(panel)} * 100;
 
 	return backlight;
 }

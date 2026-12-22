@@ -136,20 +136,19 @@ bool init_gpu(GpuImpl<G> *gpu) {
 		    read_edid_modes(gpu, gpu->edp_modes.data(), gpu->edp_modes.size(), pnp_id);
 		gpu->panel = vbt::resolve_panel_type(*gpu->bdb, gpu->num_edp_modes ? pnp_id : nullptr);
 
-		gpu->backlight = vbt_backlight(*gpu->bdb, gpu->panel);
+		gpu->backlight = vbt_backlight(*gpu->bdb, gpu->panel, active_panel_controller(gpu->mmio()));
 		const auto &b = gpu->backlight;
 		lil_log(
 		    INFO,
 		    "ptl: VBT backlight of type %u, control method %u, controller %u, %u Hz%s, level %u "
-		    "(at least %u), T9 %u us\n",
+		    "(at least %u)\n",
 		    b.type,
 		    b.control_method,
 		    static_cast<unsigned>(std::to_underlying(b.controller)),
 		    b.pwm_hz,
 		    b.active_low ? ", active low" : "",
 		    b.level,
-		    b.min_level,
-		    b.off_delay_us
+		    b.min_level
 		);
 		if (!b.display_pwm())
 			lil_log(WARNING, "ptl: the backlight is not driven by the display engine's PWM\n");
@@ -187,16 +186,24 @@ bool init_gpu(GpuImpl<G> *gpu) {
 	if (edp)
 		verify_boot_state(gpu);
 
-	// The first disable() turns off the firmware's backlight, plane, pipe and port.
-	if (gpu->boot_state.transcoder) {
-		auto &pipe = gpu->pipes[std::to_underlying(*gpu->boot_state.transcoder)];
-		pipe.port_enabled = gpu->boot_state.port.enabled;
-		pipe.transcoder_enabled = true;
-		pipe.plane_enabled = gpu->boot_state.plane.enabled;
+	// The sequencer's delays also apply to powering down the panel that the firmware powered up.
+	if (edp)
+		write_panel_delays(gpu, compute_panel_power(gpu->backlight.controller, gpu->panel_delays));
+
+	// The first disable() turns off the firmware's backlight, plane, pipe, port and panel power.
+	// A panel that the firmware lit from a transcoder other than A stays as it is, as the CRTC
+	// would not turn that transcoder off first; compute_config() rejects every mode then.
+	const auto &boot = gpu->boot_state;
+	if (edp && boot.transcoder.value_or(regs::Transcoder::A) == regs::Transcoder::A) {
+		const auto &panel_power = boot.panel_power;
+		gpu->panel_powered = panel_power.on || panel_power.target_on || panel_power.force_vdd;
+		gpu->backlight_enabled =
+		    panel_power.backlight || (gpu->backlight.display_pwm() && boot.backlight.pwm_enabled);
+		auto &pipe = gpu->pipes[std::to_underlying(regs::Pipe::A)];
+		pipe.port_enabled = boot.port.enabled;
+		pipe.transcoder_enabled = boot.transcoder.has_value();
+		pipe.plane_enabled = boot.plane.enabled;
 	}
-	gpu->backlight_enabled =
-	    gpu->backlight.display_pwm()
-	    && (gpu->boot_state.backlight.pwm_enabled || gpu->boot_state.backlight.enabled);
 
 	gpu->scanout_needs_flush = true;
 

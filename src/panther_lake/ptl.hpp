@@ -58,14 +58,13 @@ struct PlaneConfig {
 	uint16_t offset_y = 0;
 };
 
-// The backlight PWM of a panel controller and the backlight enable of its panel power sequencer.
+// The backlight PWM of a panel controller.
 struct BacklightConfig {
 	regs::PanelController controller{};
 	bool pwm_enabled = false;
 	bool polarity = false;
 	// In raw clock cycles.
 	uint32_t period = 0;
-	bool enabled = false;
 
 	bool operator==(const BacklightConfig &) const = default;
 };
@@ -94,6 +93,8 @@ struct PanelPowerConfig {
 	bool target_on = false;
 	bool force_vdd = false;
 	bool power_down_on_reset = false;
+	// Lets the backlight turn on, whatever controls its brightness.
+	bool backlight = false;
 	// As the sequencer applies them.
 	PanelDelays delays;
 
@@ -391,9 +392,6 @@ struct VbtBacklight {
 	// The initial level and the lowest one, of 255.
 	uint16_t level = 0;
 	uint16_t min_level = 0;
-	// The panel's T9, from turning the backlight off to powering the panel down, from the VBT's eDP
-	// block.
-	uint32_t off_delay_us = 0;
 
 	// Whether the display engine's PWM drives the backlight.
 	bool display_pwm() const { return type == 2 && control_method == 2; }
@@ -426,6 +424,8 @@ struct GpuOps<G> : Gpu {
 	ptl::VbtBacklight backlight{};
 	// The delays that lil keeps to, of which the sequencer only applies some.
 	ptl::PanelDelays panel_delays{};
+	// Whether the panel has power, which it has while a CRTC on it is enabled.
+	bool panel_powered = false;
 	// Whether the backlight is on, which it is while a CRTC on the eDP panel is.
 	bool backlight_enabled = false;
 
@@ -618,15 +618,15 @@ template <Generation G>
     requires GenIn<G, regs::PTL>
 void flip_plane(GpuImpl<G> *gpu, regs::Pipe pipe, GpuAddr surface, GpuAddr stride);
 
-// Turns the backlight on at duty cycles of its period, after the panel shows a picture.
+// Starts the backlight's PWM at duty cycles of its period.
 template <Generation G>
     requires GenIn<G, regs::PTL>
-void enable_backlight(GpuImpl<G> *gpu, const BacklightConfig &config, uint32_t duty);
+void enable_backlight_pwm(GpuImpl<G> *gpu, const BacklightConfig &config, uint32_t duty);
 
-// Turns the backlight off and waits off_delay_us before turning the PWM off.
+// Stops the backlight's PWM, after disable_panel_backlight().
 template <Generation G>
     requires GenIn<G, regs::PTL>
-void disable_backlight(GpuImpl<G> *gpu, regs::PanelController controller, uint32_t off_delay_us);
+void disable_backlight_pwm(GpuImpl<G> *gpu, regs::PanelController controller);
 
 // Disables plane 1 of the pipe and waits until it has stopped fetching.
 template <Generation G>
@@ -639,7 +639,8 @@ template <Generation G>
     requires GenIn<G, regs::PTL>
 size_t read_edid_modes(GpuImpl<G> *gpu, LilModeInfo *out, size_t max, uint8_t *pnp_id);
 
-VbtBacklight vbt_backlight(const vbt::Bdb &bdb, vbt::Panel panel);
+// The panel's backlight; its controller is fallback if the VBT does not select a valid one.
+VbtBacklight vbt_backlight(const vbt::Bdb &bdb, vbt::Panel panel, regs::PanelController fallback);
 
 // The delays of the VBT's eDP block, which are 0 without one.
 PanelDelays vbt_panel_delays(const vbt::Bdb &bdb, vbt::Panel panel);
@@ -648,11 +649,43 @@ template <Generation G>
     requires GenIn<G, regs::PTL>
 PanelPowerConfig read_panel_power(regs::Mmio<G> mmio, regs::PanelController controller);
 
+// The controller whose sequencer the firmware uses for a panel, or the first one without any.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+regs::PanelController active_panel_controller(regs::Mmio<G> mmio);
+
 // The delays to keep to for a panel whose sequencer the firmware set up with boot.
 PanelDelays compute_panel_delays(const PanelDelays &boot, const PanelDelays &vbt);
 
 // The sequencer's configuration for a powered panel with the delays that lil keeps to.
 PanelPowerConfig compute_panel_power(regs::PanelController controller, const PanelDelays &delays);
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void write_panel_delays(GpuImpl<G> *gpu, const PanelPowerConfig &config);
+
+// Powers the panel up, which has no power, and waits until its AUX channel can be used.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void power_up_panel(GpuImpl<G> *gpu, const PanelPowerConfig &config);
+
+// Turns the backlight on, on_delay_us after the panel shows a picture.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void
+enable_panel_backlight(GpuImpl<G> *gpu, regs::PanelController controller, uint32_t on_delay_us);
+
+// Turns the backlight off and waits until the picture may go away, off_delay_us later.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void
+disable_panel_backlight(GpuImpl<G> *gpu, regs::PanelController controller, uint32_t off_delay_us);
+
+// Powers the panel down, whose port is disabled, and waits until its power is off. The next
+// power_up_panel() waits for the rest of the power cycle.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void power_down_panel(GpuImpl<G> *gpu, regs::PanelController controller);
 
 // Turns off what the firmware may have left enabled that lil does not program: PSR, FBC, the
 // scalers, planes 2 to 5, the cursors and the display C-states.

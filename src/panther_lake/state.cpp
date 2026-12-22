@@ -200,7 +200,6 @@ HwState read_hw_state(GpuImpl<G> *gpu) {
 	    .pwm_enabled = get<BXT_BLC_PWM_CTL::Enable>(pwm_ctl),
 	    .polarity = get<BXT_BLC_PWM_CTL::Polarity>(pwm_ctl),
 	    .period = get<BXT_BLC_PWM_FREQ::Period>(regs::read<BXT_BLC_PWM_FREQ>(mmio, controller)),
-	    .enabled = get<PPS_CONTROL::BacklightEnable>(regs::read<PPS_CONTROL>(mmio, controller)),
 	};
 	state.backlight_duty =
 	    get<BXT_BLC_PWM_DUTY::DutyCycle>(regs::read<BXT_BLC_PWM_DUTY>(mmio, controller));
@@ -419,7 +418,7 @@ void log_hw_state(const HwState &state) {
 	    b.polarity ? " (inverted)" : "",
 	    state.backlight_duty,
 	    b.period,
-	    b.enabled ? "enabled" : "disabled"
+	    pp.backlight ? "enabled" : "disabled"
 	);
 
 	const auto &port = state.port;
@@ -738,7 +737,6 @@ std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilMod
 		    .pwm_enabled = true,
 		    .polarity = polarity,
 		    .period = period,
-		    .enabled = true,
 		};
 	}
 	return config;
@@ -869,6 +867,7 @@ bool verify(const ModeConfig &config, const HwState &state) {
 	check("panel power target", cpp.target_on, spp.target_on);
 	check("panel VDD override", cpp.force_vdd, spp.force_vdd);
 	check("panel power down on reset", cpp.power_down_on_reset, spp.power_down_on_reset);
+	check("backlight enable", cpp.backlight, spp.backlight);
 	check("panel power up delay", cpp.delays.power_up, spp.delays.power_up);
 	check("panel backlight on delay", cpp.delays.backlight_on, spp.delays.backlight_on);
 	check("panel backlight off delay", cpp.delays.backlight_off, spp.delays.backlight_off);
@@ -886,14 +885,13 @@ bool verify(const ModeConfig &config, const HwState &state) {
 		check("backlight PWM enable", cb.pwm_enabled, sb.pwm_enabled);
 		check("backlight PWM polarity", cb.polarity, sb.polarity);
 		check("backlight PWM period", cb.period, sb.period);
-		check("backlight enable", cb.enabled, sb.enabled);
 	}
 	return same;
 }
 
 bool matches_unprogrammed_layers(const ModeConfig &config, const HwState &state) {
 	// Port A's PLL still runs the firmware's link.
-	return state.link_rate == config.link_rate && state.panel_power.on;
+	return state.link_rate == config.link_rate;
 }
 
 } // namespace ptl

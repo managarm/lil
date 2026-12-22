@@ -31,13 +31,18 @@ GpuOps<Generation::PantherLake>::check_crtc_modes(size_t, LilCrtc *const *, cons
 
 namespace {
 
-// Turns off what is enabled of the CRTC's backlight, plane, pipe and port, in that order. The
-// CRTC has no configuration until a modeset succeeds.
+// Turns off what is enabled of the CRTC's backlight, plane, pipe, port and panel power, in that
+// order. The CRTC has no configuration until a modeset succeeds.
 template <Generation G>
     requires GenIn<G, regs::PTL>
 void tear_down(GpuImpl<G> *gpu, unsigned pipe_id) {
 	if (gpu->backlight_enabled) {
-		ptl::disable_backlight(gpu, gpu->backlight.controller, gpu->backlight.off_delay_us);
+		// Linux: intel_dp.c, intel_edp_backlight_off()
+		ptl::disable_panel_backlight(
+		    gpu, gpu->backlight.controller, uint32_t{gpu->panel_delays.backlight_off} * 100
+		);
+		if (gpu->backlight.display_pwm())
+			ptl::disable_backlight_pwm(gpu, gpu->backlight.controller);
 		gpu->backlight_enabled = false;
 	}
 
@@ -53,6 +58,10 @@ void tear_down(GpuImpl<G> *gpu, unsigned pipe_id) {
 	if (state.port_enabled) {
 		ptl::disable_port(gpu, static_cast<regs::Transcoder>(pipe_id));
 		state.port_enabled = false;
+	}
+	if (gpu->panel_powered) {
+		ptl::power_down_panel(gpu, gpu->backlight.controller);
+		gpu->panel_powered = false;
 	}
 	state.config.reset();
 }
@@ -72,7 +81,9 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	// turned off first, so that the modeset programs everything in full.
 	tear_down(gpu, pipe_id);
 
-	// The port stays enabled after a failed training, so that disable() turns it off.
+	// The panel and the port stay on after a failed training, so that disable() turns them off.
+	gpu->panel_powered = true;
+	ptl::power_up_panel(gpu, config->panel_power);
 	auto &state = gpu->pipes[pipe_id];
 	state.port_enabled = true;
 	if (auto err = ptl::enable_port(gpu, *config); err != LIL_SUCCESS)
@@ -107,9 +118,14 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 		// intel_backlight.c, get_backlight_min_vbt()
 		uint32_t min_level = std::min<uint32_t>(vbt.min_level, 64);
 		duty = std::max(duty, uint64_t{period} * min_level / 255);
-		ptl::enable_backlight(gpu, *config->backlight, static_cast<uint32_t>(duty));
-		gpu->backlight_enabled = true;
+		ptl::enable_backlight_pwm(gpu, *config->backlight, static_cast<uint32_t>(duty));
 	}
+	// Backlights that something else controls need the panel power sequencer's enable, too. Linux:
+	// intel_dp.c, intel_edp_backlight_on()
+	ptl::enable_panel_backlight(
+	    gpu, gpu->backlight.controller, uint32_t{gpu->panel_delays.backlight_on} * 100
+	);
+	gpu->backlight_enabled = true;
 
 	if (state.plane_enabled)
 		ptl::verify(*config, ptl::read_hw_state(gpu));
