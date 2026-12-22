@@ -130,4 +130,19 @@ VbtBacklight vbt_backlight(const vbt::Bdb &bdb, vbt::Panel panel) {
 	return backlight;
 }
 
+PanelDelays vbt_panel_delays(const vbt::Bdb &bdb, vbt::Panel panel) {
+	auto edp = bdb.block<vbt::Edp>();
+	if (!edp) {
+		lil_log(WARNING, "ptl: the VBT has no eDP block\n");
+		return {};
+	}
+	return {
+	    .power_up = edp->get<vbt::Edp::PowerSeqT1T3>(panel),
+	    .backlight_on = edp->get<vbt::Edp::PowerSeqT8>(panel),
+	    .backlight_off = edp->get<vbt::Edp::PowerSeqT9>(panel),
+	    .power_down = edp->get<vbt::Edp::PowerSeqT10>(panel),
+	    .power_cycle = edp->get<vbt::Edp::PowerSeqT11T12>(panel),
+	};
+}
+
 } // namespace ptl

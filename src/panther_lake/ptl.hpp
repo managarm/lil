@@ -70,6 +70,36 @@ struct BacklightConfig {
 	bool operator==(const BacklightConfig &) const = default;
 };
 
+// The delays of the eDP panel's power sequence, in units of 100 us.
+struct PanelDelays {
+	// T1 + T3, from powering the panel up to its AUX channel and link.
+	uint16_t power_up = 0;
+	// T8, from a valid picture to the backlight.
+	uint16_t backlight_on = 0;
+	// T9, from turning the backlight off to the end of the picture.
+	uint16_t backlight_off = 0;
+	// T10, from the end of the picture to powering the panel down.
+	uint16_t power_down = 0;
+	// T11 + T12, from powering the panel down to powering it up again.
+	uint16_t power_cycle = 0;
+
+	bool operator==(const PanelDelays &) const = default;
+};
+
+// The panel power sequencer of a panel controller.
+struct PanelPowerConfig {
+	regs::PanelController controller{};
+	// Whether the panel has power, and whether the sequencer is to give it power.
+	bool on = false;
+	bool target_on = false;
+	bool force_vdd = false;
+	bool power_down_on_reset = false;
+	// As the sequencer applies them.
+	PanelDelays delays;
+
+	bool operator==(const PanelPowerConfig &) const = default;
+};
+
 // The ratios of a transcoder's pixel stream to its DisplayPort link: data M/N is the share of the
 // link's bandwidth that the pixel data takes, link M/N the ratio of the pixel clock to the link's
 // symbol clock.
@@ -284,6 +314,7 @@ struct ModeConfig {
 	PipeConfig pipe;
 	Watermarks wm;
 	PlaneConfig plane;
+	PanelPowerConfig panel_power;
 	// Without a value if the display engine's PWM does not drive the backlight.
 	std::optional<BacklightConfig> backlight;
 };
@@ -330,6 +361,7 @@ struct HwState {
 	uint32_t plane_stride = 0;
 	GpuAddr plane_surface = 0;
 	// Of the panel controller that the VBT selects for the eDP panel.
+	PanelPowerConfig panel_power;
 	BacklightConfig backlight;
 	uint32_t backlight_duty = 0;
 
@@ -392,6 +424,8 @@ struct GpuOps<G> : Gpu {
 	size_t num_edp_modes = 0;
 	vbt::Panel panel{};
 	ptl::VbtBacklight backlight{};
+	// The delays that lil keeps to, of which the sequencer only applies some.
+	ptl::PanelDelays panel_delays{};
 	// Whether the backlight is on, which it is while a CRTC on the eDP panel is.
 	bool backlight_enabled = false;
 
@@ -606,6 +640,19 @@ template <Generation G>
 size_t read_edid_modes(GpuImpl<G> *gpu, LilModeInfo *out, size_t max, uint8_t *pnp_id);
 
 VbtBacklight vbt_backlight(const vbt::Bdb &bdb, vbt::Panel panel);
+
+// The delays of the VBT's eDP block, which are 0 without one.
+PanelDelays vbt_panel_delays(const vbt::Bdb &bdb, vbt::Panel panel);
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+PanelPowerConfig read_panel_power(regs::Mmio<G> mmio, regs::PanelController controller);
+
+// The delays to keep to for a panel whose sequencer the firmware set up with boot.
+PanelDelays compute_panel_delays(const PanelDelays &boot, const PanelDelays &vbt);
+
+// The sequencer's configuration for a powered panel with the delays that lil keeps to.
+PanelPowerConfig compute_panel_power(regs::PanelController controller, const PanelDelays &delays);
 
 // Turns off what the firmware may have left enabled that lil does not program: PSR, FBC, the
 // scalers, planes 2 to 5, the cursors and the display C-states.

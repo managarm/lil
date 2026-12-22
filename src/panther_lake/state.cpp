@@ -193,6 +193,7 @@ HwState read_hw_state(GpuImpl<G> *gpu) {
 		state.lanes = get<TRANSCODER_DDI_FUNC_CTL::PortWidth>(ctl) + 1;
 	}
 	auto controller = gpu->backlight.controller;
+	state.panel_power = read_panel_power(mmio, controller);
 	auto pwm_ctl = regs::read<BXT_BLC_PWM_CTL>(mmio, controller);
 	state.backlight = {
 	    .controller = controller,
@@ -380,6 +381,7 @@ template HwState read_hw_state(GpuImpl<Generation::PantherLake> *);
 
 void log_hw_state(const HwState &state) {
 	const auto &b = state.backlight;
+	const auto &pp = state.panel_power;
 	lil_log(INFO, "ptl: CDCLK %u kHz\n", state.cdclk);
 	lil_log(
 	    INFO,
@@ -394,6 +396,20 @@ void log_hw_state(const HwState &state) {
 	    state.sagv_block_time,
 	    state.ipc_enabled ? "enabled" : "disabled",
 	    state.wm.pkgc_latency
+	);
+	lil_log(
+	    INFO,
+	    "ptl: panel power %s (target %s%s%s), delays: up %u us, backlight on %u us, backlight off "
+	    "%u us, down %u us, cycle %u us\n",
+	    pp.on ? "on" : "off",
+	    pp.target_on ? "on" : "off",
+	    pp.force_vdd ? ", VDD forced" : "",
+	    pp.power_down_on_reset ? ", down on reset" : "",
+	    pp.delays.power_up * 100,
+	    pp.delays.backlight_on * 100,
+	    pp.delays.backlight_off * 100,
+	    pp.delays.power_down * 100,
+	    pp.delays.power_cycle * 100
 	);
 	lil_log(
 	    INFO,
@@ -702,6 +718,7 @@ std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilMod
 	if (!wm)
 		return std::unexpected(LIL_UNSUPPORTED);
 	config.wm = *wm;
+	config.panel_power = compute_panel_power(gpu->backlight.controller, gpu->panel_delays);
 
 	// Keep the PWM's period and polarity as the firmware programmed them. Without a period, take
 	// both from the VBT; Linux keeps the polarity even then. Linux: intel_backlight.c,
@@ -841,6 +858,23 @@ bool verify(const ModeConfig &config, const HwState &state) {
 	check("plane offset x", cp.offset_x, sp.offset_x);
 	check("plane offset y", cp.offset_y, sp.offset_y);
 
+	const auto &cpp = config.panel_power;
+	const auto &spp = state.panel_power;
+	check(
+	    "panel power controller",
+	    std::to_underlying(cpp.controller),
+	    std::to_underlying(spp.controller)
+	);
+	check("panel power", cpp.on, spp.on);
+	check("panel power target", cpp.target_on, spp.target_on);
+	check("panel VDD override", cpp.force_vdd, spp.force_vdd);
+	check("panel power down on reset", cpp.power_down_on_reset, spp.power_down_on_reset);
+	check("panel power up delay", cpp.delays.power_up, spp.delays.power_up);
+	check("panel backlight on delay", cpp.delays.backlight_on, spp.delays.backlight_on);
+	check("panel backlight off delay", cpp.delays.backlight_off, spp.delays.backlight_off);
+	check("panel power down delay", cpp.delays.power_down, spp.delays.power_down);
+	check("panel power cycle delay", cpp.delays.power_cycle, spp.delays.power_cycle);
+
 	if (config.backlight) {
 		const auto &cb = *config.backlight;
 		const auto &sb = state.backlight;
@@ -859,7 +893,7 @@ bool verify(const ModeConfig &config, const HwState &state) {
 
 bool matches_unprogrammed_layers(const ModeConfig &config, const HwState &state) {
 	// Port A's PLL still runs the firmware's link.
-	return state.link_rate == config.link_rate;
+	return state.link_rate == config.link_rate && state.panel_power.on;
 }
 
 } // namespace ptl

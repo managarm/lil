@@ -159,6 +159,26 @@ bool init_gpu(GpuImpl<G> *gpu) {
 
 	gpu->boot_state = read_hw_state(gpu);
 	log_hw_state(gpu->boot_state);
+	if (edp) {
+		auto vbt = vbt_panel_delays(*gpu->bdb, gpu->panel);
+		gpu->panel_delays = compute_panel_delays(gpu->boot_state.panel_power.delays, vbt);
+		const auto &d = gpu->panel_delays;
+		lil_log(
+		    INFO,
+		    "ptl: VBT panel delays: up %u us, backlight on %u us, backlight off %u us, down %u "
+		    "us, cycle %u us; using %u/%u/%u/%u/%u us\n",
+		    vbt.power_up * 100,
+		    vbt.backlight_on * 100,
+		    vbt.backlight_off * 100,
+		    vbt.power_down * 100,
+		    vbt.power_cycle * 100,
+		    d.power_up * 100,
+		    d.backlight_on * 100,
+		    d.backlight_off * 100,
+		    d.power_down * 100,
+		    d.power_cycle * 100
+		);
+	}
 	if (edp && gpu->boot_state.transcoder) {
 		log_sink_link(gpu);
 		if (auto tx = read_phy_tx(gpu))
