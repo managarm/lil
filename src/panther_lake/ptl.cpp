@@ -157,6 +157,8 @@ bool init_gpu(GpuImpl<G> *gpu) {
 	}
 
 	gpu->boot_state = read_hw_state(gpu);
+	// Linux: intel_ddi.c, intel_ddi_init()
+	gpu->edp.lane_reversal |= gpu->boot_state.port.reversal;
 	log_hw_state(gpu->boot_state);
 	if (edp) {
 		auto vbt = vbt_panel_delays(*gpu->bdb, gpu->panel);
