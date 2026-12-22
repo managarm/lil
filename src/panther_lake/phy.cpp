@@ -181,7 +181,7 @@ LilError phy_modify(
 
 template <Generation G>
     requires GenIn<G, regs::PTL>
-std::expected<PhyTx, LilError> read_phy_tx(GpuImpl<G> *gpu) {
+LilError begin_phy_access(GpuImpl<G> *gpu) {
 	// Reading the PHY's registers needs message bus access on the lane. Linux: intel_cx0_phy.c,
 	// intel_c10pll_readout_hw_state()
 	program_msgbus_timer(gpu);
@@ -189,8 +189,16 @@ std::expected<PhyTx, LilError> read_phy_tx(GpuImpl<G> *gpu) {
 		if (auto err =
 		        phy_modify(gpu, lane, c10::vdr_control1, 0, c10::control_msgbus_access, true);
 		    err != LIL_SUCCESS)
-			return std::unexpected(err);
+			return err;
 	}
+	return LIL_SUCCESS;
+}
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+std::expected<PhyTx, LilError> read_phy_tx(GpuImpl<G> *gpu) {
+	if (auto err = begin_phy_access(gpu); err != LIL_SUCCESS)
+		return std::unexpected(err);
 
 	PhyTx tx;
 	auto read = [&](PhyLane lane, uint16_t address, uint8_t &out) {
@@ -288,6 +296,7 @@ void log_phy_tx(const PhyTx &tx) {
 template LilError
 set_signal_levels(GpuImpl<Generation::PantherLake> *, uint8_t, dp_training::Drive);
 template void program_msgbus_timer(GpuImpl<Generation::PantherLake> *);
+template LilError begin_phy_access(GpuImpl<Generation::PantherLake> *);
 template std::expected<PhyTx, LilError> read_phy_tx(GpuImpl<Generation::PantherLake> *);
 template std::expected<uint8_t, LilError>
 phy_read(GpuImpl<Generation::PantherLake> *, PhyLane, uint16_t);

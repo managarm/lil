@@ -504,6 +504,11 @@ LilError phy_modify(
     bool committed
 );
 
+// Sets up the message buses of port A's PHY and opens the PHY's registers to them on both lanes.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError begin_phy_access(GpuImpl<G> *gpu);
+
 template <Generation G>
     requires GenIn<G, regs::PTL>
 std::expected<PhyTx, LilError> read_phy_tx(GpuImpl<G> *gpu);
