@@ -222,6 +222,9 @@ HwState read_hw_state(GpuImpl<G> *gpu) {
 	state.link_rate =
 	    get<DDI_CLK_VALFREQ::Frequency>(regs::read<DDI_CLK_VALFREQ>(mmio, regs::Port::A));
 
+	state.pll = read_pll(gpu);
+	read_pm_demand(mmio, state);
+
 	auto buf = regs::read<DDI_BUF_CTL>(mmio, regs::Port::A);
 	auto phy_buf = regs::read<PORT_BUF_CTL1>(mmio);
 	auto port_transcoder = state.transcoder.value_or(Transcoder::A);
@@ -421,6 +424,22 @@ void log_hw_state(const HwState &state) {
 	    pp.backlight ? "enabled" : "disabled"
 	);
 
+	const auto &pm = state.pm_demand;
+	lil_log(
+	    INFO,
+	    "ptl: PM demand: voltage index %u, %u pipes, %u PHYs, %u PLLs, CDCLK %u MHz, DDI clock %u "
+	    "MHz, QGV bandwidth %u, index %u\n",
+	    pm.voltage_index,
+	    pm.pipes,
+	    pm.phys,
+	    pm.plls,
+	    pm.cdclk,
+	    pm.ddi_clock,
+	    state.qgv_bandwidth,
+	    state.qgv_index
+	);
+	log_pll(state.pll);
+
 	const auto &port = state.port;
 	lil_log(
 	    INFO,
@@ -570,11 +589,10 @@ std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilMod
 	    || !fits(mode.vsyncEnd))
 		return std::unexpected(LIL_UNSUPPORTED);
 
-	// Until lil programs the PLL, the link has the rate and lanes of the firmware's.
+	// CDCLK and the pipe's DBUF blocks are the firmware's.
 	const auto &boot = gpu->boot_state;
 	const auto &sink = gpu->edp_sink;
-	if (!boot.transcoder || !boot.link_rate || !boot.lanes || !mode.clock || !sink.dpcd_rev
-	    || boot.lanes > sink.max_lanes || (gpu->edp.max_lanes && boot.lanes > *gpu->edp.max_lanes))
+	if (!boot.transcoder || !mode.clock || !sink.dpcd_rev)
 		return std::unexpected(LIL_UNSUPPORTED);
 
 	auto pixel_clock = static_cast<uint32_t>(mode.clock);
@@ -584,15 +602,11 @@ std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilMod
 	if ((pixel_clock + 1) / 2 > boot.cdclk)
 		return std::unexpected(LIL_UNSUPPORTED);
 
-	// The most bits per color that the panel takes and the link carries, down to 6; lil has no
-	// DSC. Linux: intel_dp.c, intel_dp_max_bpp() and intel_dp_compute_link_config_wide()
-	// In steps of 2, as Linux tries bpp in steps of 6.
-	uint32_t bpc = mode.bpc > 0 ? static_cast<uint32_t>(std::clamp(mode.bpc, 6, 12)) & ~1u : 8;
-	uint64_t link_capacity = uint64_t{boot.link_rate} * boot.lanes;
-	while (bpc >= 6 && (uint64_t{pixel_clock} * bpc * 3 + 7) / 8 > link_capacity)
-		bpc -= 2;
-	if (bpc < 6)
+	uint32_t max_bpc = mode.bpc > 0 ? static_cast<uint32_t>(std::clamp(mode.bpc, 6, 12)) & ~1u : 8;
+	auto link = select_link(gpu->edp, sink, pixel_clock, static_cast<uint8_t>(max_bpc));
+	if (!link)
 		return std::unexpected(LIL_UNSUPPORTED);
+	uint32_t bpc = link->bpc;
 
 	// lil drives the eDP panel from transcoder A. Firmware that lit it from another transcoder
 	// keeps it, as lil would not turn that transcoder off.
@@ -635,17 +649,18 @@ std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilMod
 	config.vsync_high = mode.vsyncPolarity == sync_positive;
 	config.bpc = static_cast<uint8_t>(bpc);
 	config.pixel_clock = pixel_clock;
-	config.lanes = boot.lanes;
-	config.link_rate = boot.link_rate;
+	config.lanes = link->lanes;
+	config.link_rate = link->rate;
+	bool ssc = gpu->edp.ssc && sink.ssc;
+	config.pll = compute_pll(link->rate, link->lanes, gpu->edp.lane_reversal, ssc);
+	config.pm_demand = compute_pm_demand(boot.cdclk, link->rate);
 
 	// eDP 1.4 sinks that list their rates take the rate's index. Linux: intel_dp.c,
 	// intel_dp_compute_rate()
 	if (sink.num_rates) {
 		size_t index = 0;
-		while (index < sink.num_rates && sink.rates[index] != config.link_rate)
+		while (sink.rates[index] != config.link_rate)
 			index++;
-		if (index == sink.num_rates)
-			return std::unexpected(LIL_UNSUPPORTED);
 		config.rate_select = static_cast<uint8_t>(index);
 	} else {
 		config.link_bw = static_cast<uint8_t>(config.link_rate / link_bw_unit);
@@ -801,6 +816,16 @@ bool verify(const ModeConfig &config, const HwState &state) {
 	check("transcoder clock", cport.clock_phy, sport.clock_phy);
 	check("lanes", config.lanes, state.lanes);
 	check("link rate", config.link_rate, state.link_rate);
+	if (!verify_pll(config.pll, state.pll))
+		same = false;
+	const auto &cpm = config.pm_demand;
+	const auto &spm = state.pm_demand;
+	check("PM demand voltage index", cpm.voltage_index, spm.voltage_index);
+	check("PM demand pipes", cpm.pipes, spm.pipes);
+	check("PM demand PHYs", cpm.phys, spm.phys);
+	check("PM demand PLLs", cpm.plls, spm.plls);
+	check("PM demand CDCLK", cpm.cdclk, spm.cdclk);
+	check("PM demand DDI clock", cpm.ddi_clock, spm.ddi_clock);
 	check("port bpc", config.bpc, state.bpc);
 	check("pipe bpc", config.bpc, state.pipe_bpc);
 
@@ -889,9 +914,9 @@ bool verify(const ModeConfig &config, const HwState &state) {
 	return same;
 }
 
-bool matches_unprogrammed_layers(const ModeConfig &config, const HwState &state) {
+bool matches_unprogrammed_layers(const ModeConfig &config, const HwState &boot) {
 	// Port A's PLL still runs the firmware's link.
-	return state.link_rate == config.link_rate;
+	return boot.link_rate == config.link_rate && boot.lanes == config.lanes;
 }
 
 } // namespace ptl

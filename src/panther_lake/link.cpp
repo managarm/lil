@@ -156,6 +156,7 @@ std::optional<SinkCaps> read_sink_caps(GpuImpl<G> *gpu) {
 	    .enhanced_framing = (dpcd[MAX_LANE_COUNT] & MAX_LANE_COUNT_ENHANCED_FRAME_CAP) != 0,
 	    .tps3 = dpcd[DPCD_REV] >= dpcd_rev_12
 	            && (dpcd[MAX_LANE_COUNT] & MAX_LANE_COUNT_TPS3_SUPPORTED) != 0,
+	    .ssc = (dpcd[MAX_DOWNSPREAD] & MAX_DOWNSPREAD_0_5) != 0,
 	    .training_aux_rd_interval = dpcd[TRAINING_AUX_RD_INTERVAL],
 	};
 
@@ -180,15 +181,15 @@ template std::optional<SinkCaps> read_sink_caps(GpuImpl<Generation::PantherLake>
 void log_sink_caps(const SinkCaps &caps) {
 	lil_log(
 	    INFO,
-	    "ptl: the eDP panel has DPCD %#x, eDP %#x, up to %u kHz over %u lanes%s%s, AUX read "
-	    "interval "
-	    "%u, %zu listed link rates\n",
+	    "ptl: the eDP panel has DPCD %#x, eDP %#x, up to %u kHz over %u lanes%s%s%s, AUX read "
+	    "interval %u, %zu listed link rates\n",
 	    caps.dpcd_rev,
 	    caps.edp_rev,
 	    caps.max_rate,
 	    caps.max_lanes,
 	    caps.enhanced_framing ? ", enhanced framing" : "",
 	    caps.tps3 ? ", TPS3" : "",
+	    caps.ssc ? ", SSC" : "",
 	    caps.training_aux_rd_interval,
 	    caps.num_rates
 	);
