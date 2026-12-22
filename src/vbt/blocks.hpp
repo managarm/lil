@@ -204,6 +204,9 @@ struct ChildDevice : Record<ChildDevice> {
 	struct DpMaxLinkRateLegacy : Field<uint8_t, at(38).bits(2, 0).between(216, 229)> {};
 	struct DpMaxLinkRate : Field<uint8_t, at(38).bits(2, 0).since(230)> {};
 	struct EfpIndex : Field<uint8_t, at(39).since(256)> {};
+	// The link rates that an eDP port must not use, from 1.62 GHz (bit 0) over 2.16, 2.43, 2.7,
+	// 3.24, 4.32, 5.4, 6.75, 8.1, 10 and 13.5 up to 20 GHz (bit 11); void if all bits are set.
+	struct EdpRejectedRates : Field<uint16_t, at(40).bits(11, 0).since(263)> {};
 
 	using fields = FieldList<
 	    Handle,
@@ -263,7 +266,8 @@ struct ChildDevice : Record<ChildDevice> {
 	    HdmiIboostLevel,
 	    DpMaxLinkRateLegacy,
 	    DpMaxLinkRate,
-	    EfpIndex>;
+	    EfpIndex,
+	    EdpRejectedRates>;
 };
 
 struct GeneralDefinitions : Block<GeneralDefinitions, BlockId::GeneralDefinitions> {
