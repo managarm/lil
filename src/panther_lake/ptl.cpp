@@ -127,6 +127,9 @@ bool init_gpu(GpuImpl<G> *gpu) {
 		power_up_edp_aux(gpu);
 		if (auto caps = read_sink_caps(gpu)) {
 			gpu->edp_sink = *caps;
+			// Panels before eDP 1.4 may only work with the fastest link. Linux: intel_dp.c,
+			// intel_edp_init_dpcd()
+			gpu->use_fastest_link = caps->edp_rev < edp_rev_14;
 			log_sink_caps(*caps);
 		} else {
 			lil_log(WARNING, "ptl: the eDP panel's DPCD cannot be read\n");
@@ -207,13 +210,14 @@ bool init_gpu(GpuImpl<G> *gpu) {
 	if (edp)
 		write_panel_delays(gpu, compute_panel_power(gpu->backlight.controller, gpu->panel_delays));
 
-	// The first disable() turns off the firmware's backlight, plane, pipe, port and panel power.
-	// A panel that the firmware lit from a transcoder other than A stays as it is, as the CRTC
+	// The first disable() turns off the firmware's backlight, plane, pipe, port, panel power and
+	// PLL. A panel that the firmware lit from a transcoder other than A stays as it is, as the CRTC
 	// would not turn that transcoder off first; compute_config() rejects every mode then.
 	const auto &boot = gpu->boot_state;
 	if (edp && boot.transcoder.value_or(regs::Transcoder::A) == regs::Transcoder::A) {
 		const auto &panel_power = boot.panel_power;
 		gpu->panel_powered = panel_power.on || panel_power.target_on || panel_power.force_vdd;
+		gpu->pll_enabled = boot.pll.pll_requests != 0;
 		gpu->backlight_enabled =
 		    panel_power.backlight || (gpu->backlight.display_pwm() && boot.backlight.pwm_enabled);
 		auto &pipe = gpu->pipes[std::to_underlying(regs::Pipe::A)];

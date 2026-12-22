@@ -126,6 +126,9 @@ write_once(regs::Mmio<G> mmio, PhyLane lane, uint16_t address, uint8_t data, boo
 	return LIL_SUCCESS;
 }
 
+// Linux: intel_cx0_phy_regs.h, XELPDP_PORT_POWERDOWN_UPDATE_TIMEOUT_MS
+constexpr uint64_t powerdown_timeout_us = 2000;
+
 } // namespace
 
 namespace ptl {
@@ -177,6 +180,32 @@ LilError phy_modify(
 	if (value == *old)
 		return LIL_SUCCESS;
 	return phy_write(gpu, lane, address, value, committed);
+}
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void change_phy_power(GpuImpl<G> *gpu, uint8_t power_state) {
+	auto mmio = gpu->mmio();
+
+	// Linux: intel_cx0_phy.c, intel_cx0_powerdown_change_sequence()
+	regs::modify<PORT_BUF_CTL2>(
+	    mmio,
+	    PORT_BUF_CTL2::Lane0PowerdownState{power_state},
+	    PORT_BUF_CTL2::Lane1PowerdownState{power_state}
+	);
+	for (auto lane : regs::all<PhyLane, G>) {
+		if (!wait_idle(mmio, lane))
+			bus_reset(mmio, lane);
+	}
+	regs::modify<PORT_BUF_CTL2>(
+	    mmio, PORT_BUF_CTL2::Lane0PowerdownUpdate{true}, PORT_BUF_CTL2::Lane1PowerdownUpdate{true}
+	);
+	if (!wait_for(powerdown_timeout_us, [&] {
+		    auto buf = regs::read<PORT_BUF_CTL2>(mmio);
+		    return !get<PORT_BUF_CTL2::Lane0PowerdownUpdate>(buf)
+		           && !get<PORT_BUF_CTL2::Lane1PowerdownUpdate>(buf);
+	    }))
+		lil_log(WARNING, "ptl: port A's PHY does not change to power state %#x\n", power_state);
 }
 
 template <Generation G>
@@ -296,6 +325,7 @@ void log_phy_tx(const PhyTx &tx) {
 template LilError
 set_signal_levels(GpuImpl<Generation::PantherLake> *, uint8_t, dp_training::Drive);
 template void program_msgbus_timer(GpuImpl<Generation::PantherLake> *);
+template void change_phy_power(GpuImpl<Generation::PantherLake> *, uint8_t);
 template LilError begin_phy_access(GpuImpl<Generation::PantherLake> *);
 template std::expected<PhyTx, LilError> read_phy_tx(GpuImpl<Generation::PantherLake> *);
 template std::expected<uint8_t, LilError>
