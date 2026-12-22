@@ -136,6 +136,21 @@ bool init_gpu(GpuImpl<G> *gpu) {
 		    read_edid_modes(gpu, gpu->edp_modes.data(), gpu->edp_modes.size(), pnp_id);
 		gpu->panel = vbt::resolve_panel_type(*gpu->bdb, gpu->num_edp_modes ? pnp_id : nullptr);
 
+		// The lower one of the port's and the panel's limit. Linux: intel_dp.c, vbt_max_link_rate()
+		if (auto rate = vbt_panel_max_rate(*gpu->bdb, gpu->panel);
+		    rate && (!gpu->edp.max_rate || rate < gpu->edp.max_rate))
+			gpu->edp.max_rate = rate;
+		lil_log(
+		    INFO,
+		    "ptl: VBT link limits: up to %u kHz over %u lanes, rejected rates %#x, SSC %s, lanes "
+		    "%sreversed\n",
+		    gpu->edp.max_rate,
+		    gpu->edp.max_lanes.value_or(0),
+		    gpu->edp.rejected_rates,
+		    gpu->edp.ssc ? "allowed" : "not allowed",
+		    gpu->edp.lane_reversal ? "" : "not "
+		);
+
 		gpu->backlight = vbt_backlight(*gpu->bdb, gpu->panel, active_panel_controller(gpu->mmio()));
 		const auto &b = gpu->backlight;
 		lil_log(

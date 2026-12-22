@@ -16,6 +16,22 @@ constexpr uint8_t dvo_port_dp_a = 10;
 
 constexpr uint8_t aux_channel_a = 0x40;
 
+// The symbol clock in kHz of ChildDevice::DpMaxLinkRate and DpMaxLinkRateLegacy; 0 for no limit.
+// Rates that port A does not have count as none. Linux: intel_bios.c,
+// parse_bdb_230_dp_max_link_rate() and parse_bdb_216_dp_max_link_rate()
+template <typename Child>
+uint32_t child_max_rate(const Child &child) {
+	if (auto rate = child.template get_if<ChildDevice::DpMaxLinkRate>()) {
+		constexpr uint32_t rates[] = {0, 162'000, 270'000, 540'000, 810'000, 0, 0, 0};
+		return rates[*rate];
+	}
+	if (auto rate = child.template get_if<ChildDevice::DpMaxLinkRateLegacy>()) {
+		constexpr uint32_t rates[] = {810'000, 540'000, 270'000, 162'000};
+		return *rate < std::size(rates) ? rates[*rate] : 810'000;
+	}
+	return 0;
+}
+
 } // namespace
 
 namespace ptl {
@@ -72,6 +88,14 @@ std::optional<EdpPort> vbt_edp_port(const vbt::Bdb &bdb) {
 		// Linux: intel_bios.c, intel_bios_dp_max_lane_count()
 		if (auto lanes = child.get_if<ChildDevice::DpMaxLaneCount>())
 			edp->max_lanes = *lanes + 1;
+		edp->max_rate = child_max_rate(child);
+		// Linux: intel_bios.c, intel_bios_encoder_reject_edp_rate()
+		constexpr uint16_t all_rates = 0xFFF;
+		edp->rejected_rates = child.get_if<ChildDevice::EdpRejectedRates>().value_or(0);
+		if (edp->rejected_rates == all_rates)
+			edp->rejected_rates = 0;
+		if (auto features = bdb.block<vbt::GeneralFeatures>())
+			edp->ssc = features->get<vbt::GeneralFeatures::EnableSsc>();
 	}
 
 	return edp;
@@ -126,6 +150,14 @@ VbtBacklight vbt_backlight(const vbt::Bdb &bdb, vbt::Panel panel, regs::PanelCon
 	}
 
 	return backlight;
+}
+
+uint32_t vbt_panel_max_rate(const vbt::Bdb &bdb, vbt::Panel panel) {
+	auto edp = bdb.block<vbt::Edp>();
+	if (!edp)
+		return 0;
+	// Linux: intel_bios.c, parse_edp()
+	return uint32_t{edp->get_if<vbt::Edp::MaxPortLinkRate>(panel).value_or(0)} * 20;
 }
 
 PanelDelays vbt_panel_delays(const vbt::Bdb &bdb, vbt::Panel panel) {

@@ -11,12 +11,11 @@ GpuOps<G>::check_crtc_modes(size_t count, LilCrtc *const *crtcs, const LilModeIn
 	if (count > 1)
 		return LIL_NO_RESOURCES;
 
-	auto state = ptl::read_hw_state(GpuImpl<G>::from(this));
 	for (size_t i = 0; i < count; i++) {
 		auto config = ptl::compute_config(GpuImpl<G>::from(this), modes[i]);
 		if (!config)
 			return config.error();
-		if (!ptl::matches_unprogrammed_layers(*config, state)) {
+		if (!ptl::matches_unprogrammed_layers(*config, boot_state)) {
 			lil_log(
 			    WARNING, "ptl: the mode needs a change beyond the pipe, which lil cannot make yet\n"
 			);
@@ -74,7 +73,7 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	auto config = ptl::compute_config(gpu, current_mode);
 	if (!config)
 		return config.error();
-	if (!ptl::matches_unprogrammed_layers(*config, ptl::read_hw_state(gpu)))
+	if (!ptl::matches_unprogrammed_layers(*config, gpu->boot_state))
 		return LIL_UNSUPPORTED;
 
 	// What is still enabled, such as the firmware's configuration when disable() was skipped, is
