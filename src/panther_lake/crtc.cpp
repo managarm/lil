@@ -167,7 +167,6 @@ modeset_edp(GpuImpl<G> *gpu, unsigned pipe_id, const LilModeInfo &mode, ptl::Mod
 		tear_down(gpu, config.port, pipe_id);
 		err = enable_link(gpu, config);
 	}
-	// What is on after a failure stays on until disable() turns it off.
 	if (err != LIL_SUCCESS)
 		return err;
 	ptl::log_sink_link(gpu);
@@ -209,8 +208,11 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	if (port == regs::Port::Tc1)
 		return LIL_UNSUPPORTED;
 
-	if (auto err = modeset_edp(gpu, pipe_id, current_mode, *config); err != LIL_SUCCESS)
+	if (auto err = modeset_edp(gpu, pipe_id, current_mode, *config); err != LIL_SUCCESS) {
+		// A PLL without an active pipe would not count towards the PM demand of later modesets.
+		tear_down(gpu, port, pipe_id);
 		return err;
+	}
 
 	request_active_pm_demand(gpu);
 
