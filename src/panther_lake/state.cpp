@@ -402,6 +402,8 @@ HwState read_hw_state(GpuImpl<G> *gpu, Port port) {
 	    get<TRANSCODER_CLK_SEL::Phy>(regs::read<TRANSCODER_CLK_SEL>(mmio, clock_transcoder));
 	if (port == Port::A)
 		state.edp = read_edp_state(gpu, clock_transcoder);
+	if (port == Port::Tc1)
+		state.typec = read_typec(mmio);
 
 	if (!state.transcoder)
 		return state;
@@ -575,6 +577,8 @@ void log_hw_state(const HwState &state) {
 	const auto *name = port_name(state.port);
 	if (state.edp)
 		log_edp_panel(*state.edp);
+	if (state.typec)
+		log_typec(*state.typec);
 	log_pll(state.port, state.pll);
 
 	const auto &buf = state.buffer;
@@ -963,6 +967,8 @@ bool verify(const ModeConfig &config, const HwState &state) {
 	check("transcoder clock", config.clock_phy, state.clock_phy);
 	check("lanes", config.lanes, state.lanes);
 	check("port clock", config.port_clock, state.port_clock);
+	if (state.typec && !verify_typec(*state.typec))
+		same = false;
 	if (!verify_pll(config.pll, state.pll))
 		same = false;
 	check("port bpc", config.bpc, state.bpc);

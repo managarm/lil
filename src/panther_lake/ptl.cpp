@@ -76,7 +76,23 @@ void add_hdmi_connector(GpuImpl<G> *gpu, const ptl::HdmiPort &port) {
 		lil_log(WARNING, "ptl: the firmware left HDMI without %s; it is not supported\n", missing);
 		return;
 	}
+
+	auto boot = ptl::read_hw_state(gpu, regs::Port::Tc1);
+	ptl::log_hw_state(boot);
+	// lil cannot turn off the pipe and port of a sink that the firmware lit, so it stays on.
+	if (boot.transcoder || boot.buffer.enabled) {
+		lil_log(WARNING, "ptl: the firmware lit HDMI, which is not supported\n");
+		return;
+	}
+	// The first disable() gives back the PHY that the firmware took from the Type-C subsystem,
+	// which it also does without lighting HDMI.
+	gpu->port_state(regs::Port::Tc1) = {
+	    .typec_connected = boot.typec->owned || boot.typec->power_requested,
+	    .pll_enabled = boot.pll.pll_requests != 0,
+	};
 	gpu->hdmi = port;
+	// Linux: intel_ddi.c, intel_ddi_init()
+	gpu->hdmi.lane_reversal |= boot.buffer.reversal;
 
 	auto &con = gpu->connectors[gpu->num_connectors];
 	con.id = gpu->num_connectors++;
@@ -94,7 +110,7 @@ void add_hdmi_connector(GpuImpl<G> *gpu, const ptl::HdmiPort &port) {
 	    INFO,
 	    "ptl: HDMI connector on port TC1, GMBUS pin pair %u, lanes %sreversed\n",
 	    port.ddc_pin,
-	    port.lane_reversal ? "" : "not "
+	    gpu->hdmi.lane_reversal ? "" : "not "
 	);
 }
 

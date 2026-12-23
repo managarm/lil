@@ -92,9 +92,9 @@ void raise_pm_demand(GpuImpl<G> *gpu, const ptl::ModeConfig &config) {
 	ptl::request_pm_demand(gpu, ptl::max_pm_demand(gpu->pm_demand, demand));
 }
 
-// Turns off what is enabled of the port's backlight, plane, pipe, buffer, panel power and PLL, in
-// that order, whichever transcoder drives the port. The port's CRTC on pipe_id has no configuration
-// until a modeset succeeds.
+// Turns off what is enabled of the port's backlight, plane, pipe, buffer, panel power, PLL and
+// Type-C PHY, in that order, whichever transcoder drives the port. The port's CRTC on pipe_id has
+// no configuration until a modeset succeeds.
 template <Generation G>
     requires GenIn<G, regs::PTL>
 void tear_down(GpuImpl<G> *gpu, regs::Port port, unsigned pipe_id) {
@@ -122,11 +122,17 @@ void tear_down(GpuImpl<G> *gpu, regs::Port port, unsigned pipe_id) {
 		ptl::power_down_panel(gpu, gpu->backlight.controller);
 		gpu->panel_powered = false;
 	}
-	if (state.pll_enabled) {
+	bool pll_enabled = state.pll_enabled;
+	if (pll_enabled) {
 		ptl::disable_pll(gpu, port);
 		state.pll_enabled = false;
-		request_active_pm_demand(gpu);
 	}
+	if (state.typec_connected) {
+		ptl::disconnect_typec(gpu);
+		state.typec_connected = false;
+	}
+	if (pll_enabled)
+		request_active_pm_demand(gpu);
 }
 
 // Powers the panel up and trains its link. After a failure, tear_down() turns off what is on.
@@ -190,6 +196,23 @@ modeset_edp(GpuImpl<G> *gpu, unsigned pipe_id, const LilModeInfo &mode, ptl::Mod
 	return LIL_SUCCESS;
 }
 
+// HDMI's part of a modeset. After a failure, tear_down() turns off what is on.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError modeset_hdmi(GpuImpl<G> *gpu, const ptl::ModeConfig &config) {
+	auto &state = gpu->port_state(config.port);
+
+	state.typec_connected = true;
+	if (auto err = ptl::connect_typec(gpu); err != LIL_SUCCESS)
+		return err;
+
+	// lil does not drive the port and the pipe yet.
+	auto typec = ptl::read_typec(gpu->mmio());
+	ptl::log_typec(typec);
+	ptl::verify_typec(typec);
+	return LIL_UNSUPPORTED;
+}
+
 } // namespace
 
 template <Generation G>
@@ -204,11 +227,9 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	// turned off first, so that the modeset programs everything in full.
 	tear_down(gpu, port, pipe_id);
 
-	// lil does not drive HDMI yet.
-	if (port == regs::Port::Tc1)
-		return LIL_UNSUPPORTED;
-
-	if (auto err = modeset_edp(gpu, pipe_id, current_mode, *config); err != LIL_SUCCESS) {
+	auto err = port == regs::Port::A ? modeset_edp(gpu, pipe_id, current_mode, *config)
+	                                 : modeset_hdmi(gpu, *config);
+	if (err != LIL_SUCCESS) {
 		// A PLL without an active pipe would not count towards the PM demand of later modesets.
 		tear_down(gpu, port, pipe_id);
 		return err;

@@ -453,6 +453,8 @@ struct PipeState {
 
 // What is enabled of a port, by lil or by the firmware.
 struct PortState {
+	// Whether the display has the PHY of port TC1, or at least asks the Type-C subsystem for it.
+	bool typec_connected = false;
 	bool pll_enabled = false;
 	// Whether the buffer is enabled, on port A together with the link.
 	bool buffer_enabled = false;
@@ -493,6 +495,15 @@ struct DisplayState {
 	uint8_t qgv_index = 0;
 	// The transcoders that run without driving the eDP panel, with a bit per transcoder.
 	uint8_t other_transcoders = 0;
+};
+
+// Who has the PHY of port TC1, and the power of the Type-C subsystem.
+struct TypecState {
+	// Whether the display may take the PHY.
+	bool ready = false;
+	bool power_requested = false;
+	bool powered = false;
+	bool owned = false;
 };
 
 // The part of a HwState that only the eDP panel has.
@@ -540,6 +551,8 @@ struct HwState {
 	GpuAddr plane_surface = 0;
 	// Has a value for port A.
 	std::optional<EdpState> edp;
+	// Has a value for port TC1.
+	std::optional<TypecState> typec;
 };
 
 // The most modes that lil takes from a sink's EDID.
@@ -774,6 +787,25 @@ LilError enable_pll(GpuImpl<G> *gpu, regs::Port port, const PllConfig &config, u
 template <Generation G>
     requires GenIn<G, regs::PTL>
 void disable_pll(GpuImpl<G> *gpu, regs::Port port);
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+TypecState read_typec(regs::Mmio<G> mmio);
+
+void log_typec(const TypecState &state);
+
+// Logs what a connected PHY lacks; true if there is nothing.
+bool verify_typec(const TypecState &state);
+
+// Takes the PHY of port TC1 from the Type-C subsystem.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError connect_typec(GpuImpl<G> *gpu);
+
+// Gives the PHY of port TC1 back, whose PLL is off.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void disconnect_typec(GpuImpl<G> *gpu);
 
 // The slowest or fastest link that carries pixel_clock kHz at up to max_bpc bits per color, which
 // are lowered down to 6 before giving up; std::nullopt if there is none.
