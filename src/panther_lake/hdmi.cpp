@@ -1,15 +1,20 @@
 #include <lil/imports.h>
 #include <numeric>
+#include <utility>
 
+#include "regs/cpu_display.hpp"
 #include "regs/mmio.hpp"
 #include "regs/pch_display.hpp"
 #include "src/edid.hpp"
 #include "src/gmbus.hpp"
 #include "src/gpu.hpp"
+#include "src/panther_lake/avi-infoframe.hpp"
 #include "src/panther_lake/ptl.hpp"
 
+using namespace regs::cpu;
 using regs::get;
 using regs::TcPort;
+using regs::Transcoder;
 using regs::pch::PCH_HPD_ISR;
 using regs::pch::SHOTPLUG_CTL_TC;
 
@@ -140,7 +145,9 @@ bool probe_hdmi(GpuImpl<G> *gpu, LilConnector *connector) {
 
 template bool probe_hdmi(GpuImpl<Generation::PantherLake> *, LilConnector *);
 
-LilError compute_hdmi_config(ModeConfig &config, bool reversal) {
+LilError compute_hdmi_config(
+    ModeConfig &config, const LilModeInfo &mode, const edid::CtaInfo &sink, bool reversal
+) {
 	if (config.pixel_clock < min_tmds_clock.kHz() || config.pixel_clock > max_tmds_clock.kHz())
 		return LIL_UNSUPPORTED;
 	config.bpc = hdmi_bpc;
@@ -149,7 +156,90 @@ LilError compute_hdmi_config(ModeConfig &config, bool reversal) {
 	// With 8 bits per color, a TMDS character carries a color of a pixel.
 	config.port_clock = config.pixel_clock;
 	config.pll = compute_hdmi_pll(config.port_clock, reversal);
+
+	// Linux: intel_hdmi.c, intel_hdmi_compute_config()
+	auto &hdmi = config.hdmi.emplace();
+	if (!sink.hdmi) {
+		hdmi.mode = TRANSCODER_DDI_FUNC_CTL::Mode::Dvi;
+		return LIL_SUCCESS;
+	}
+	hdmi.mode = TRANSCODER_DDI_FUNC_CTL::Mode::Hdmi;
+	hdmi.gcp_enabled = true;
+	hdmi.avi_enabled = true;
+	uint8_t code = edid::video_code(mode);
+	auto aspect = avi::PictureAspect::None;
+	// All modes that lil knows the code of have square pixels.
+	if (code && mode.hactive * 9 == mode.vactive * 16)
+		aspect = avi::PictureAspect::SixteenToNine;
+	else if (code && mode.hactive * 3 == mode.vactive * 4)
+		aspect = avi::PictureAspect::FourToThree;
+	// lil always sends the full range, but only says so if the sink's range is selectable: other
+	// sinks take the default range of the mode, the limited one for most modes with a code. Linux
+	// also says so if the full range is the default, but lil does not know all codes.
+	hdmi.avi = avi::infoframe(code, aspect, sink.rgb_range_selectable);
 	return LIL_SUCCESS;
+}
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+HdmiConfig read_hdmi(regs::Mmio<G> mmio, Transcoder transcoder) {
+	auto ctl = regs::read<TRANSCODER_DIP_CTL>(mmio, transcoder);
+	HdmiConfig hdmi{
+	    .mode = get<TRANSCODER_DDI_FUNC_CTL::ModeSelect>(
+	        regs::read<TRANSCODER_DDI_FUNC_CTL>(mmio, transcoder)
+	    ),
+	    .gcp_enabled = get<TRANSCODER_DIP_CTL::GcpEnable>(ctl),
+	    .gcp = regs::read<TRANSCODER_DIP_GCP>(mmio, transcoder).raw(),
+	    .avi_enabled = get<TRANSCODER_DIP_CTL::AviEnable>(ctl),
+	    .other_packets =
+	        get<TRANSCODER_DIP_CTL::DrmEnable>(ctl)
+	        || get<TRANSCODER_DIP_CTL::AdaptiveSyncEnable>(ctl)
+	        || get<TRANSCODER_DIP_CTL::VscEnable>(ctl) || get<TRANSCODER_DIP_CTL::VendorEnable>(ctl)
+	        || get<TRANSCODER_DIP_CTL::GmpEnable>(ctl) || get<TRANSCODER_DIP_CTL::SpdEnable>(ctl),
+	};
+	[&]<size_t... N>(std::index_sequence<N...>) {
+		((hdmi.avi[N] = regs::read<TRANSCODER_DIP_AVI_DATA<N>>(mmio, transcoder).raw()), ...);
+	}(std::make_index_sequence<std::tuple_size_v<avi::Infoframe>>{});
+	return hdmi;
+}
+
+template HdmiConfig read_hdmi(regs::Mmio<Generation::PantherLake>, Transcoder);
+
+void log_hdmi(const HdmiConfig &hdmi) {
+	lil_log(
+	    INFO,
+	    "ptl: HDMI signal of type %u, general control packet %s (%#x), AVI infoframe %s (%08x %08x "
+	    "%08x)%s\n",
+	    std::to_underlying(hdmi.mode),
+	    hdmi.gcp_enabled ? "enabled" : "disabled",
+	    hdmi.gcp,
+	    hdmi.avi_enabled ? "enabled" : "disabled",
+	    hdmi.avi[0],
+	    hdmi.avi[1],
+	    hdmi.avi[2],
+	    hdmi.other_packets ? ", and other packets" : ""
+	);
+}
+
+bool verify_hdmi(const HdmiConfig &config, const HdmiConfig &state) {
+	bool same = true;
+	auto check = [&](const char *name, unsigned computed, unsigned actual) {
+		if (computed == actual)
+			return;
+		lil_log(WARNING, "ptl: verify: %s is %#x instead of %#x\n", name, actual, computed);
+		same = false;
+	};
+	check("HDMI signal type", std::to_underlying(config.mode), std::to_underlying(state.mode));
+	check("general control packet enable", config.gcp_enabled, state.gcp_enabled);
+	check("AVI infoframe enable", config.avi_enabled, state.avi_enabled);
+	check("other HDMI packets", config.other_packets, state.other_packets);
+	if (config.gcp_enabled)
+		check("general control packet", config.gcp, state.gcp);
+	for (size_t i = 0; config.avi_enabled && i < config.avi.size(); i++) {
+		uint32_t mask = i ? ~uint32_t{0} : avi::dword0_mask;
+		check("AVI infoframe", config.avi[i], state.avi[i] & mask);
+	}
+	return same;
 }
 
 } // namespace ptl

@@ -410,6 +410,8 @@ HwState read_hw_state(GpuImpl<G> *gpu, Port port) {
 
 	auto transcoder = *state.transcoder;
 	auto pipe = static_cast<regs::Pipe>(std::to_underlying(transcoder));
+	if (port == Port::Tc1)
+		state.hdmi = read_hdmi(mmio, transcoder);
 
 	state.transcoder_enabled =
 	    get<TRANSCODER_CONF::Enable>(regs::read<TRANSCODER_CONF>(mmio, transcoder));
@@ -657,6 +659,10 @@ void log_hw_state(const HwState &state) {
 		    m_n.tu
 		);
 	}
+	if (state.hdmi) {
+		lil_log(INFO, "ptl: TMDS clock %u kHz\n", state.port_clock);
+		log_hdmi(*state.hdmi);
+	}
 
 	const auto &pc = state.pipe;
 	lil_log(
@@ -803,7 +809,10 @@ compute_config(GpuImpl<G> *gpu, Port port, const LilModeInfo &mode) {
 			break;
 		case Port::Tc1:
 			reversal = gpu->hdmi.lane_reversal;
-			if (auto err = compute_hdmi_config(config, reversal); err != LIL_SUCCESS)
+			if (auto err = compute_hdmi_config(
+			        config, mode, gpu->hdmi_sink ? gpu->hdmi_sink->cta : edid::CtaInfo{}, reversal
+			    );
+			    err != LIL_SUCCESS)
 				return std::unexpected(err);
 			// Pipe B's half of the DBUF, which the firmware did not allocate. Linux:
 			// skl_watermark.c, mbus_ddb_offset()
@@ -970,6 +979,8 @@ bool verify(const ModeConfig &config, const HwState &state) {
 	if (state.typec && !verify_typec(*state.typec))
 		same = false;
 	if (!verify_pll(config.pll, state.pll))
+		same = false;
+	if (config.hdmi && state.hdmi && !verify_hdmi(*config.hdmi, *state.hdmi))
 		same = false;
 	check("port bpc", config.bpc, state.bpc);
 	check("pipe bpc", config.bpc, state.pipe_bpc);

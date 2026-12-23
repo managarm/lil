@@ -467,6 +467,21 @@ struct EdpConfig {
 	std::optional<BacklightConfig> backlight;
 };
 
+// The type of HDMI's signal and the packets that it carries: in a ModeConfig as computed, in a
+// HwState as read back.
+struct HdmiConfig {
+	// Hdmi, or Dvi for sinks that only take DVI signals, which carry no packets.
+	regs::cpu::TRANSCODER_DDI_FUNC_CTL::Mode mode{};
+	bool gcp_enabled = false;
+	// TRANSCODER_DIP_GCP, which is 0 for 8 bits per color.
+	uint32_t gcp = 0;
+	bool avi_enabled = false;
+	// TRANSCODER_DIP_AVI_DATA
+	std::array<uint32_t, 8> avi{};
+	// Whether there are packets that lil does not send.
+	bool other_packets = false;
+};
+
 // The display hardware's state that a CRTC's mode determines, as compute_config() computes it.
 struct ModeConfig {
 	regs::Port port{};
@@ -495,6 +510,8 @@ struct ModeConfig {
 	PlaneConfig plane;
 	// Has a value for port A.
 	std::optional<EdpConfig> edp;
+	// Has a value for port TC1.
+	std::optional<HdmiConfig> hdmi;
 };
 
 // The configurations of the active pipes, or nullptr.
@@ -619,6 +636,8 @@ struct HwState {
 	std::optional<EdpState> edp;
 	// Has a value for port TC1.
 	std::optional<TypecState> typec;
+	// Has a value for port TC1 if a transcoder drives it.
+	std::optional<HdmiConfig> hdmi;
 };
 
 // The most modes that lil takes from a sink's EDID.
@@ -1090,8 +1109,19 @@ template <Generation G>
     requires GenIn<G, regs::PTL>
 bool probe_hdmi(GpuImpl<G> *gpu, LilConnector *connector);
 
-// Computes the signal for config's pixel clock.
-LilError compute_hdmi_config(ModeConfig &config, bool reversal);
+// Computes the signal for mode, whose pixel clock config has, and the packets for the sink.
+LilError compute_hdmi_config(
+    ModeConfig &config, const LilModeInfo &mode, const edid::CtaInfo &sink, bool reversal
+);
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+HdmiConfig read_hdmi(regs::Mmio<G> mmio, regs::Transcoder transcoder);
+
+void log_hdmi(const HdmiConfig &hdmi);
+
+// Logs every field in which state differs from config; true if there is none.
+bool verify_hdmi(const HdmiConfig &config, const HdmiConfig &state);
 
 // The panel's backlight; its controller is fallback if the VBT does not select a valid one.
 VbtBacklight vbt_backlight(const vbt::Bdb &bdb, vbt::Panel panel, regs::PanelController fallback);
