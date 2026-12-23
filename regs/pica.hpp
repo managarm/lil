@@ -154,7 +154,30 @@ struct TCSS_DDI_STATUS : Register<TCSS_DDI_STATUS> {
 	using fields = FieldList<PinAssignment, Ready, LiveTbt, LiveAlt>;
 };
 
-static_assert(check<TCSS_DDI_STATUS>());
+// The mailbox through which the display sends commands to the Type-C subsystem.
+//
+// PTL: intel_cx0_phy_regs.h, TCSS_DISP_MAILBOX_IN_CMD and TCSS_DISP_MAILBOX_IN_DATA
+struct TCSS_DISP_MAILBOX_IN_CMD : Register<TCSS_DISP_MAILBOX_IN_CMD> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x161300);
+
+	// Submits the command, and reads 1 until it has been processed.
+	struct RunBusy : Field<bool, bit(31)> {};
+	struct Command : Field<uint8_t, bits(7, 0)> {};
+
+	using fields = FieldList<RunBusy, Command>;
+};
+
+struct TCSS_DISP_MAILBOX_IN_DATA : Register<TCSS_DISP_MAILBOX_IN_DATA> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x161304);
+
+	struct Data : Field<uint32_t, bits(31, 0)> {};
+
+	using fields = FieldList<Data>;
+};
+
+static_assert(check<TCSS_DDI_STATUS, TCSS_DISP_MAILBOX_IN_CMD, TCSS_DISP_MAILBOX_IN_DATA>());
 
 #pragma mark - Port buffers
 
