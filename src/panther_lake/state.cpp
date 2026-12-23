@@ -798,7 +798,13 @@ compute_config(GpuImpl<G> *gpu, Port port, const LilModeInfo &mode) {
 			pipe_ddb = gpu->boot_state.pipe_ddb;
 			break;
 		case Port::Tc1:
-			return std::unexpected(LIL_UNSUPPORTED);
+			if (auto err = compute_hdmi_config(config); err != LIL_SUCCESS)
+				return std::unexpected(err);
+			reversal = gpu->hdmi.lane_reversal;
+			// Pipe B's half of the DBUF, which the firmware did not allocate. Linux:
+			// skl_watermark.c, mbus_ddb_offset()
+			pipe_ddb = {.start = 0, .end = 2048};
+			break;
 	}
 
 	// Linux: intel_ddi.c, intel_ddi_init_dp_buf_reg() and mtl_port_buf_ctl_program()

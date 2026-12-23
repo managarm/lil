@@ -9,13 +9,15 @@ template <Generation G>
     requires GenIn<G, regs::PTL>
 LilError
 GpuOps<G>::check_crtc_modes(size_t count, LilCrtc *const *crtcs, const LilModeInfo *modes) {
-	if (count > 1)
-		return LIL_NO_RESOURCES;
-
+	uint8_t used_ports = 0;
 	for (size_t i = 0; i < count; i++) {
-		auto config = ptl::compute_config(
-		    GpuImpl<G>::from(this), ptl::connector_port(*crtcs[i]->connector), modes[i]
-		);
+		auto port = ptl::connector_port(*crtcs[i]->connector);
+		uint8_t mask = 1 << std::to_underlying(port);
+		if (used_ports & mask)
+			return LIL_NO_RESOURCES;
+		used_ports |= mask;
+
+		auto config = ptl::compute_config(GpuImpl<G>::from(this), port, modes[i]);
 		if (!config)
 			return config.error();
 	}
@@ -202,6 +204,10 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	// What is still enabled, such as the firmware's configuration when disable() was skipped, is
 	// turned off first, so that the modeset programs everything in full.
 	tear_down(gpu, port, pipe_id);
+
+	// lil does not drive HDMI yet.
+	if (port == regs::Port::Tc1)
+		return LIL_UNSUPPORTED;
 
 	if (auto err = modeset_edp(gpu, pipe_id, current_mode, *config); err != LIL_SUCCESS)
 		return err;

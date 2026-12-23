@@ -16,6 +16,7 @@
 #include "src/base.hpp"
 #include "src/dp-aux.hpp"
 #include "src/dp-link-training.hpp"
+#include "src/edid.hpp"
 
 namespace ptl {
 
@@ -416,7 +417,8 @@ struct ModeConfig {
 	// In kHz.
 	uint32_t pixel_clock = 0;
 	uint8_t lanes = 0;
-	// The clock of the port's PHY in kHz: the symbol clock of a DisplayPort link.
+	// The clock of the port's PHY in kHz: the symbol clock of a DisplayPort link, or HDMI's TMDS
+	// character clock.
 	uint32_t port_clock = 0;
 	PllConfig pll;
 	BufferConfig buffer;
@@ -540,8 +542,23 @@ struct HwState {
 	std::optional<EdpState> edp;
 };
 
-// The most modes that lil takes from the eDP panel's EDID.
+// The most modes that lil takes from a sink's EDID.
 inline constexpr size_t max_edid_modes = 8;
+
+// The bits per color of HDMI, which every sink takes.
+inline constexpr uint8_t hdmi_bpc = 8;
+
+// What the last probe of the HDMI connector found.
+struct HdmiSink {
+	bool hotplug_pin = false;
+	bool hotplug_detection = false;
+	bool connected = false;
+	// The base block and the first extension block, or 0 where nothing was read.
+	std::array<uint8_t, 2 * edid::block_size> edid_blocks{};
+	edid::CtaInfo cta;
+	std::array<LilModeInfo, max_edid_modes> modes{};
+	size_t num_modes = 0;
+};
 
 // The eDP panel's backlight, as the VBT's backlight entry of the panel describes it. Linux:
 // intel_bios.c, parse_lfp_backlight()
@@ -576,6 +593,19 @@ struct EdpPort {
 	bool ssc = true;
 };
 
+// The port of the HDMI connector, as the VBT's child device describes it. Only TC1 is supported.
+struct HdmiPort {
+	bool lane_reversal = false;
+	// The GMBUS pin pair of the sink's EDID.
+	uint8_t ddc_pin = 0;
+};
+
+// The ports that the VBT describes and that lil supports.
+struct VbtPorts {
+	std::optional<EdpPort> edp;
+	std::optional<HdmiPort> hdmi;
+};
+
 } // namespace ptl
 
 template <Generation G>
@@ -601,6 +631,11 @@ struct GpuOps<G> : Gpu {
 	bool use_fastest_link = false;
 	// Whether the backlight is on, which it is while a CRTC on the eDP panel is.
 	bool backlight_enabled = false;
+
+	// Valid if the GPU has an HDMI connector.
+	ptl::HdmiPort hdmi{};
+	// Without a value until the connector is probed.
+	std::optional<ptl::HdmiSink> hdmi_sink;
 
 	// The state that the firmware left the hardware in, boot_state that of port A.
 	ptl::DisplayState boot_display{};
@@ -776,8 +811,7 @@ template <Generation G>
     requires GenIn<G, regs::PTL>
 void log_sink_link(GpuImpl<G> *gpu);
 
-// The eDP port that the VBT describes; std::nullopt if it has none on port A.
-std::optional<EdpPort> vbt_edp_port(const vbt::Bdb &bdb);
+VbtPorts vbt_ports(const vbt::Bdb &bdb);
 
 // The highest link rate of the panel as the symbol clock in kHz, or 0 if the VBT does not limit it.
 uint32_t vbt_panel_max_rate(const vbt::Bdb &bdb, vbt::Panel panel);
@@ -940,6 +974,14 @@ void disable_plane(GpuImpl<G> *gpu, regs::Pipe pipe);
 template <Generation G>
     requires GenIn<G, regs::PTL>
 size_t read_edid_modes(GpuImpl<G> *gpu, LilModeInfo *out, size_t max, uint8_t *pnp_id);
+
+// Reads the EDID of the HDMI connector's sink into gpu->hdmi_sink; false if there is no sink.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+bool probe_hdmi(GpuImpl<G> *gpu, LilConnector *connector);
+
+// Computes the signal for config's pixel clock.
+LilError compute_hdmi_config(ModeConfig &config);
 
 // The panel's backlight; its controller is fallback if the VBT does not select a valid one.
 VbtBacklight vbt_backlight(const vbt::Bdb &bdb, vbt::Panel panel, regs::PanelController fallback);
