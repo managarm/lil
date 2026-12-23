@@ -132,6 +132,31 @@ write_once(regs::Mmio<G> mmio, PortLane lane, uint16_t address, uint8_t data, bo
 // Linux: intel_cx0_phy_regs.h, XELPDP_PORT_POWERDOWN_UPDATE_TIMEOUT_MS
 constexpr uint64_t powerdown_timeout_us = 2000;
 
+// Overrides the levels of the port's first lanes transmitters. Like Linux, a failed transaction
+// does not stop the ones after it; the first error is returned. Linux: intel_cx0_phy.c,
+// intel_cx0_phy_set_signal_levels()
+template <Generation G>
+LilError
+write_tx_levels(GpuImpl<G> *gpu, Port port, uint8_t lanes, const ptl::cx0::TxLevels &tx_levels) {
+	namespace cx0 = ptl::cx0;
+
+	LilError err = LIL_SUCCESS;
+	auto modify = [&](PhyLane lane, uint16_t address, uint8_t clear, uint8_t set) {
+		auto result = ptl::phy_modify(gpu, port, lane, address, clear, set, true);
+		if (err == LIL_SUCCESS)
+			err = result;
+	};
+	for (unsigned ln = 0; ln < lanes; ln++) {
+		auto lane = static_cast<PhyLane>(ln / 2);
+		uint8_t levels[] = {tx_levels.pre_cursor, tx_levels.vswing, tx_levels.post_cursor};
+		for (unsigned control = 0; control < 3; control++)
+			modify(lane, cx0::vdr_override(ln, control), cx0::override_level_mask, levels[control]);
+	}
+	for (auto lane : regs::all<PhyLane, G>)
+		modify(lane, cx0::vdr_ovrd, 0, cx0::ovrd_tx1 | cx0::ovrd_tx2);
+	return err;
+}
+
 } // namespace
 
 namespace ptl {
@@ -308,16 +333,16 @@ std::expected<PhyTx, LilError> read_phy_tx(GpuImpl<G> *gpu, Port port) {
 	uint8_t cmn3 = 0;
 	uint8_t tx1 = 0;
 	if (!read(PhyLane::Zero, c10::vdr_cmn3, cmn3) || !read(PhyLane::Zero, c10::vdr_tx1, tx1)
-	    || !read(PhyLane::Zero, c10::vdr_ovrd, tx.overrides))
+	    || !read(PhyLane::Zero, cx0::vdr_ovrd, tx.overrides))
 		return std::unexpected(LIL_TIMEOUT);
 	tx.vboost = cmn3 >> c10::level3_shift;
 	tx.termctl = tx1 >> c10::level3_shift;
 	for (unsigned ln = 0; ln < tx.levels.size(); ln++) {
 		auto lane = static_cast<PhyLane>(ln / 2);
 		for (unsigned control = 0; control < 3; control++) {
-			if (!read(lane, c10::vdr_override(ln, control), tx.levels[ln][control]))
+			if (!read(lane, cx0::vdr_override(ln, control), tx.levels[ln][control]))
 				return std::unexpected(LIL_TIMEOUT);
-			tx.levels[ln][control] &= c10::override_level_mask;
+			tx.levels[ln][control] &= cx0::override_level_mask;
 		}
 	}
 	return tx;
@@ -339,31 +364,18 @@ LilError set_signal_levels(GpuImpl<G> *gpu, Port port, uint8_t lanes, dp_trainin
 	// returned.
 	program_msgbus_timer(gpu, port);
 	LilError err = LIL_SUCCESS;
-	auto modify = [&](PhyLane lane, uint16_t address, uint8_t clear, uint8_t set, bool committed) {
-		auto result = phy_modify(gpu, port, lane, address, clear, set, committed);
+	auto note = [&](LilError result) {
 		if (err == LIL_SUCCESS)
 			err = result;
 	};
 	auto both = [&](uint16_t address, uint8_t clear, uint8_t set, bool committed) {
 		for (auto lane : regs::all<PhyLane, G>)
-			modify(lane, address, clear, set, committed);
+			note(phy_modify(gpu, port, lane, address, clear, set, committed));
 	};
 	both(c10::vdr_control1, 0, c10::control_msgbus_access, true);
 	both(c10::vdr_cmn3, c10::level3_mask, vboost << c10::level3_shift, false);
 	both(c10::vdr_tx1, c10::level3_mask, termctl << c10::level3_shift, true);
-	for (unsigned ln = 0; ln < lanes; ln++) {
-		auto lane = static_cast<PhyLane>(ln / 2);
-		uint8_t levels[] = {entry.pre_cursor, entry.vswing, entry.post_cursor};
-		for (unsigned control = 0; control < 3; control++)
-			modify(
-			    lane,
-			    c10::vdr_override(ln, control),
-			    c10::override_level_mask,
-			    levels[control],
-			    true
-			);
-	}
-	both(c10::vdr_ovrd, 0, c10::ovrd_tx1 | c10::ovrd_tx2, true);
+	note(write_tx_levels(gpu, port, lanes, entry));
 	both(c10::vdr_control1, 0, c10::control_update_cfg, true);
 	return err;
 }

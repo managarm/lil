@@ -241,6 +241,25 @@ inline constexpr uint8_t control2_disable_tx = 1 << 6;
 inline constexpr uint16_t vdr_custom_width = 0xD02;
 inline constexpr uint8_t custom_width_mask = 0b11;
 
+// PHY_C10_VDR_OVRD: the override enables of the levels below, for TX1 and TX2 of a lane.
+inline constexpr uint16_t vdr_ovrd = 0xD71;
+inline constexpr uint8_t ovrd_tx1 = 1 << 0;
+inline constexpr uint8_t ovrd_tx2 = 1 << 2;
+inline constexpr uint8_t override_level_mask = 0b11'1111;
+
+// PHY_CX0_VDROVRD_CTL: the pre-cursor (control 0), swing (1) and post-cursor (2) level of the
+// port's transmitter ln, on the PHY lane ln / 2.
+constexpr uint16_t vdr_override(unsigned ln, unsigned control) {
+	return 0xD80 + ((ln / 2) ^ (ln % 2)) * 0x10 + control;
+}
+
+// The drive levels of a transmitter.
+struct TxLevels {
+	uint8_t vswing;
+	uint8_t pre_cursor;
+	uint8_t post_cursor;
+};
+
 } // namespace cx0
 
 // Registers of the C10 PHY on its message bus. Linux: intel_cx0_phy_regs.h
@@ -258,17 +277,6 @@ inline constexpr uint16_t vdr_cmn3 = 0xC23;
 inline constexpr uint16_t vdr_tx1 = 0xC31;
 inline constexpr unsigned level3_shift = 5;
 inline constexpr uint8_t level3_mask = 0b111 << level3_shift;
-// PHY_C10_VDR_OVRD: the override enables of the levels below, for TX1 and TX2 of a lane.
-inline constexpr uint16_t vdr_ovrd = 0xD71;
-inline constexpr uint8_t ovrd_tx1 = 1 << 0;
-inline constexpr uint8_t ovrd_tx2 = 1 << 2;
-inline constexpr uint8_t override_level_mask = 0b11'1111;
-
-// PHY_CX0_VDROVRD_CTL: the pre-cursor (control 0), swing (1) and post-cursor (2) level of the
-// port's transmitter ln, on the PHY lane ln / 2.
-constexpr uint16_t vdr_override(unsigned ln, unsigned control) {
-	return 0xD80 + ((ln / 2) ^ (ln % 2)) * 0x10 + control;
-}
 
 // PHY_C10_VDR_PLL(0), PHY_C10_VDR_CMN(0) and PHY_C10_VDR_TX(0)
 inline constexpr uint16_t vdr_pll0 = 0xC00;
