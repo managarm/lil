@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <lil/imports.h>
+#include <span>
 
 #include "src/edid.hpp"
 
@@ -185,6 +187,22 @@ Hertz<Prefix::None> refresh_rate(const LilModeInfo &mode) {
 	return Hertz<Prefix::None, uint64_t>{(clock + pixels / 2) / pixels};
 }
 
+// The tags of the CTA-861 extension's data blocks.
+constexpr uint8_t video_data_block = 2;
+
+// Calls fn with the tag and the data of each block of the extension's data block collection, which
+// lies between its header and its detailed timings.
+template <typename F>
+void for_each_data_block(const uint8_t *cta, F fn) {
+	size_t end = std::min<size_t>(cta[2], block_size);
+	for (size_t off = 4; off < end;) {
+		uint8_t tag = cta[off] >> 5;
+		size_t len = cta[off] & 0x1F;
+		fn(tag, std::span{cta + off + 1, std::min(len, block_size - off - 1)});
+		off += 1 + len;
+	}
+}
+
 struct ModeList {
 	LilModeInfo *out;
 	size_t max;
@@ -251,19 +269,17 @@ size_t collect_modes(
 				timing_to_mode(edid, timing, &mode);
 				list.add(mode);
 			}
-
-			// Short video descriptors of the video data blocks (tag 2).
-			for (size_t off = 4; off < dtd_offset && off < block_size;) {
-				uint8_t tag = cta[off] >> 5;
-				size_t len = cta[off] & 0x1F;
-				for (size_t i = 1; tag == 2 && i <= len && off + i < block_size; i++) {
-					uint8_t svd = cta[off + i];
-					// VICs 1 to 64 use bit 7 to mark the sink's native modes.
-					list.add(find_known_mode((svd & 0x7F) <= 64 ? svd & 0x7F : svd));
-				}
-				off += 1 + len;
-			}
 		}
+
+		for_each_data_block(cta, [&](uint8_t tag, std::span<const uint8_t> data) {
+			if (tag != video_data_block)
+				return;
+			// Short video descriptors
+			for (uint8_t svd : data) {
+				// VICs 1 to 64 use bit 7 to mark the sink's native modes.
+				list.add(find_known_mode((svd & 0x7F) <= 64 ? svd & 0x7F : svd));
+			}
+		});
 	}
 
 	// Standard timings: (hactive / 8 - 31, aspect ratio and refresh rate - 60); 0x0101 is unused.
