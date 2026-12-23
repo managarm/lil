@@ -190,6 +190,7 @@ void change_phy_power(GpuImpl<G> *gpu, uint8_t power_state) {
 	// Linux: intel_cx0_phy.c, intel_cx0_powerdown_change_sequence()
 	regs::modify<PORT_BUF_CTL2>(
 	    mmio,
+	    regs::Port::A,
 	    PORT_BUF_CTL2::Lane0PowerdownState{power_state},
 	    PORT_BUF_CTL2::Lane1PowerdownState{power_state}
 	);
@@ -198,10 +199,13 @@ void change_phy_power(GpuImpl<G> *gpu, uint8_t power_state) {
 			bus_reset(mmio, lane);
 	}
 	regs::modify<PORT_BUF_CTL2>(
-	    mmio, PORT_BUF_CTL2::Lane0PowerdownUpdate{true}, PORT_BUF_CTL2::Lane1PowerdownUpdate{true}
+	    mmio,
+	    regs::Port::A,
+	    PORT_BUF_CTL2::Lane0PowerdownUpdate{true},
+	    PORT_BUF_CTL2::Lane1PowerdownUpdate{true}
 	);
 	if (!wait_for(powerdown_timeout_us, [&] {
-		    auto buf = regs::read<PORT_BUF_CTL2>(mmio);
+		    auto buf = regs::read<PORT_BUF_CTL2>(mmio, regs::Port::A);
 		    return !get<PORT_BUF_CTL2::Lane0PowerdownUpdate>(buf)
 		           && !get<PORT_BUF_CTL2::Lane1PowerdownUpdate>(buf);
 	    }))

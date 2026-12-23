@@ -231,7 +231,7 @@ HwState read_hw_state(GpuImpl<G> *gpu) {
 	}
 
 	auto buf = regs::read<DDI_BUF_CTL>(mmio, regs::Port::A);
-	auto phy_buf = regs::read<PORT_BUF_CTL1>(mmio);
+	auto phy_buf = regs::read<PORT_BUF_CTL1>(mmio, regs::Port::A);
 	auto port_transcoder = state.transcoder.value_or(Transcoder::A);
 	auto tp = regs::read<DP_TP_CTL>(mmio, port_transcoder);
 	state.port = {

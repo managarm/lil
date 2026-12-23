@@ -237,7 +237,7 @@ LilError enable_port(GpuImpl<G> *gpu, const ModeConfig &config) {
 	const auto &port = config.port;
 
 	// Linux: intel_ddi.c, mtl_ddi_pre_enable_dp(), after the PLL.
-	regs::modify<PORT_BUF_CTL1>(mmio, PORT_BUF_CTL1::IoSelectTbt{port.tbt_io});
+	regs::modify<PORT_BUF_CTL1>(mmio, Port::A, PORT_BUF_CTL1::IoSelectTbt{port.tbt_io});
 	regs::write<TRANSCODER_CLK_SEL>(mmio, transcoder, TRANSCODER_CLK_SEL::Phy{port.clock_phy});
 	regs::write<TRANSCODER_DP2_CTL>(mmio, transcoder, regs::Value<TRANSCODER_DP2_CTL, G>{});
 	write_ddi_func(mmio, config, false);
@@ -262,6 +262,7 @@ LilError enable_port(GpuImpl<G> *gpu, const ModeConfig &config) {
 	training_port.set_training(dp_training::Pattern::Pattern1, {});
 	regs::modify<PORT_BUF_CTL1>(
 	    mmio,
+	    Port::A,
 	    PORT_BUF_CTL1::PortWidth{port_buf_width(port.phy_lanes)},
 	    PORT_BUF_CTL1::DataWidth{port.phy_data_width},
 	    PORT_BUF_CTL1::PortReversal{port.phy_reversal}
@@ -276,7 +277,7 @@ LilError enable_port(GpuImpl<G> *gpu, const ModeConfig &config) {
 	    DDI_BUF_CTL::PortWidth{ddi_buf_width(port.lanes)}
 	);
 	if (!wait_for(buf_timeout_us, [&] {
-		    return !get<PORT_BUF_CTL1::PhyIdle>(regs::read<PORT_BUF_CTL1>(mmio));
+		    return !get<PORT_BUF_CTL1::PhyIdle>(regs::read<PORT_BUF_CTL1>(mmio, Port::A));
 	    }))
 		lil_log(WARNING, "ptl: port A's buffer does not become active\n");
 
@@ -334,7 +335,7 @@ void disable_port(GpuImpl<G> *gpu, Transcoder transcoder) {
 	dp_aux::set_sink_power(gpu, edp_aux<G>(), false);
 	regs::modify<DDI_BUF_CTL>(mmio, Port::A, DDI_BUF_CTL::Enable{false});
 	if (!wait_for(buf_timeout_us, [&] {
-		    return get<PORT_BUF_CTL1::PhyIdle>(regs::read<PORT_BUF_CTL1>(mmio));
+		    return get<PORT_BUF_CTL1::PhyIdle>(regs::read<PORT_BUF_CTL1>(mmio, Port::A));
 	    }))
 		lil_log(WARNING, "ptl: port A's buffer does not become idle\n");
 	regs::modify<DDI_BUF_CTL>(mmio, Port::A, DDI_BUF_CTL::D2dLinkEnable{false});
@@ -345,7 +346,7 @@ void disable_port(GpuImpl<G> *gpu, Transcoder transcoder) {
 	regs::modify<DP_TP_CTL>(mmio, transcoder, DP_TP_CTL::Enable{false});
 	regs::write<TRANSCODER_DP2_CTL>(mmio, transcoder, regs::Value<TRANSCODER_DP2_CTL, G>{});
 	regs::write<TRANSCODER_CLK_SEL>(mmio, transcoder, regs::Value<TRANSCODER_CLK_SEL, G>{});
-	regs::modify<PORT_BUF_CTL1>(mmio, PORT_BUF_CTL1::IoSelectTbt{false});
+	regs::modify<PORT_BUF_CTL1>(mmio, Port::A, PORT_BUF_CTL1::IoSelectTbt{false});
 }
 
 template LilError enable_port(GpuImpl<Generation::PantherLake> *, const ModeConfig &);

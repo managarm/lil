@@ -52,42 +52,51 @@ template <Generation G>
 void reset_lanes(GpuImpl<G> *gpu, const ptl::PllConfig &config) {
 	auto mmio = gpu->mmio();
 	auto status = [&] {
-		auto buf = regs::read<PORT_BUF_CTL2>(mmio);
+		auto buf = regs::read<PORT_BUF_CTL2>(mmio, regs::Port::A);
 		return lane_mask(
 		    get<PORT_BUF_CTL2::Lane0PhyStatus>(buf), get<PORT_BUF_CTL2::Lane1PhyStatus>(buf)
 		);
 	};
 
 	if (!ptl::wait_for(soc_ready_timeout_us, [&] {
-		    return get<PORT_BUF_CTL1::SocPhyReady>(regs::read<PORT_BUF_CTL1>(mmio));
+		    return get<PORT_BUF_CTL1::SocPhyReady>(regs::read<PORT_BUF_CTL1>(mmio, regs::Port::A));
 	    }))
 		lil_log(WARNING, "ptl: port A's PHY does not leave the SoC's reset\n");
 	regs::modify<PORT_BUF_CTL2>(
-	    mmio, PORT_BUF_CTL2::Lane0PipeReset{true}, PORT_BUF_CTL2::Lane1PipeReset{true}
+	    mmio,
+	    regs::Port::A,
+	    PORT_BUF_CTL2::Lane0PipeReset{true},
+	    PORT_BUF_CTL2::Lane1PipeReset{true}
 	);
 	if (!ptl::wait_for(reset_start_timeout_us, [&] { return status() == 0b11; }))
 		lil_log(WARNING, "ptl: the lanes of port A's PHY do not enter reset\n");
 
 	regs::modify<PORT_CLOCK_CTL>(
 	    mmio,
+	    regs::Port::A,
 	    PORT_CLOCK_CTL::Lane0RefclkRequest{(config.refclk_requests & 0b01) != 0},
 	    PORT_CLOCK_CTL::Lane1RefclkRequest{(config.refclk_requests & 0b10) != 0}
 	);
 	if (!ptl::wait_for(refclk_timeout_us, [&] {
-		    return refclk_acks(regs::read<PORT_CLOCK_CTL>(mmio)) == config.refclk_acks;
+		    return refclk_acks(regs::read<PORT_CLOCK_CTL>(mmio, regs::Port::A))
+		           == config.refclk_acks;
 	    }))
 		lil_log(WARNING, "ptl: port A's PHY gets no reference clock\n");
 
 	ptl::change_phy_power(gpu, state_p2);
-	regs::modify<PORT_BUF_CTL2>(mmio, PORT_BUF_CTL2::ReadyState{config.ready_state});
+	regs::modify<PORT_BUF_CTL2>(mmio, regs::Port::A, PORT_BUF_CTL2::ReadyState{config.ready_state});
 	regs::modify<PORT_BUF_CTL3>(
 	    mmio,
+	    regs::Port::A,
 	    PORT_BUF_CTL3::ActiveState{config.active_state},
 	    PORT_BUF_CTL3::PllLaneStaggeringDelay{config.staggering_delay}
 	);
 
 	regs::modify<PORT_BUF_CTL2>(
-	    mmio, PORT_BUF_CTL2::Lane0PipeReset{false}, PORT_BUF_CTL2::Lane1PipeReset{false}
+	    mmio,
+	    regs::Port::A,
+	    PORT_BUF_CTL2::Lane0PipeReset{false},
+	    PORT_BUF_CTL2::Lane1PipeReset{false}
 	);
 	if (!ptl::wait_for(reset_end_timeout_us, [&] { return status() == 0; }))
 		lil_log(WARNING, "ptl: the lanes of port A's PHY do not leave reset\n");
@@ -146,8 +155,8 @@ template <Generation G>
     requires GenIn<G, regs::PTL>
 PllConfig read_pll(GpuImpl<G> *gpu) {
 	auto mmio = gpu->mmio();
-	auto clock = regs::read<PORT_CLOCK_CTL>(mmio);
-	auto buf3 = regs::read<PORT_BUF_CTL3>(mmio);
+	auto clock = regs::read<PORT_CLOCK_CTL>(mmio, regs::Port::A);
+	auto buf3 = regs::read<PORT_BUF_CTL3>(mmio, regs::Port::A);
 	PllConfig pll{
 	    .pll_requests = lane_mask(
 	        get<PORT_CLOCK_CTL::Lane0PllRequest>(clock), get<PORT_CLOCK_CTL::Lane1PllRequest>(clock)
@@ -162,7 +171,8 @@ PllConfig read_pll(GpuImpl<G> *gpu) {
 	    .forward_clock = get<PORT_CLOCK_CTL::ForwardClockUngate>(clock),
 	    .lane1_clock = get<PORT_CLOCK_CTL::Lane1ClockSelect>(clock),
 	    .ssc = get<PORT_CLOCK_CTL::SscEnablePllB>(clock),
-	    .ready_state = get<PORT_BUF_CTL2::ReadyState>(regs::read<PORT_BUF_CTL2>(mmio)),
+	    .ready_state =
+	        get<PORT_BUF_CTL2::ReadyState>(regs::read<PORT_BUF_CTL2>(mmio, regs::Port::A)),
 	    .active_state = get<PORT_BUF_CTL3::ActiveState>(buf3),
 	    .staggering_delay = get<PORT_BUF_CTL3::PllLaneStaggeringDelay>(buf3),
 	    .c10 = {},
@@ -277,9 +287,12 @@ LilError enable_pll(GpuImpl<G> *gpu, const PllConfig &config, uint32_t rate) {
 	// Linux: intel_cx0_phy.c, intel_cx0pll_enable() and intel_program_port_clock_ctl(). The timer
 	// of the message buses has to be set before the first power state change.
 	program_msgbus_timer(gpu);
-	regs::modify<PORT_BUF_CTL1>(mmio, PORT_BUF_CTL1::PortReversal{config.lane1_clock});
+	regs::modify<PORT_BUF_CTL1>(
+	    mmio, regs::Port::A, PORT_BUF_CTL1::PortReversal{config.lane1_clock}
+	);
 	regs::modify<PORT_CLOCK_CTL>(
 	    mmio,
+	    regs::Port::A,
 	    PORT_CLOCK_CTL::Lane1ClockSelect{config.lane1_clock},
 	    PORT_CLOCK_CTL::ForwardClockUngate{config.forward_clock},
 	    PORT_CLOCK_CTL::DdiClockSelect{config.ddi_clock},
@@ -298,11 +311,12 @@ LilError enable_pll(GpuImpl<G> *gpu, const PllConfig &config, uint32_t rate) {
 	);
 	regs::modify<PORT_CLOCK_CTL>(
 	    mmio,
+	    regs::Port::A,
 	    PORT_CLOCK_CTL::Lane0PllRequest{(config.pll_requests & 0b01) != 0},
 	    PORT_CLOCK_CTL::Lane1PllRequest{(config.pll_requests & 0b10) != 0}
 	);
 	if (!wait_for(pll_enable_timeout_us, [&] {
-		    return pll_acks(regs::read<PORT_CLOCK_CTL>(mmio)) == config.pll_acks;
+		    return pll_acks(regs::read<PORT_CLOCK_CTL>(mmio, regs::Port::A)) == config.pll_acks;
 	    })) {
 		lil_log(ERROR, "ptl: port A's PLL does not lock\n");
 		return LIL_TIMEOUT;
@@ -320,6 +334,7 @@ void disable_pll(GpuImpl<G> *gpu) {
 	change_phy_power(gpu, state_p2pg);
 	regs::modify<PORT_CLOCK_CTL>(
 	    mmio,
+	    regs::Port::A,
 	    PORT_CLOCK_CTL::Lane0PllRequest{false},
 	    PORT_CLOCK_CTL::Lane1PllRequest{false},
 	    PORT_CLOCK_CTL::Lane0RefclkRequest{false},
@@ -329,14 +344,14 @@ void disable_pll(GpuImpl<G> *gpu) {
 	    mmio, regs::Port::A, regs::cpu::DDI_CLK_VALFREQ::Frequency{0}
 	);
 	if (!wait_for(pll_disable_timeout_us, [&] {
-		    auto clock = regs::read<PORT_CLOCK_CTL>(mmio);
+		    auto clock = regs::read<PORT_CLOCK_CTL>(mmio, regs::Port::A);
 		    return !pll_acks(clock) && !refclk_acks(clock);
 	    }))
 		lil_log(WARNING, "ptl: port A's PLL does not stop\n");
 	regs::modify<PORT_CLOCK_CTL>(
-	    mmio, PORT_CLOCK_CTL::DdiClockSelect{PORT_CLOCK_CTL::DdiClock::None}
+	    mmio, regs::Port::A, PORT_CLOCK_CTL::DdiClockSelect{PORT_CLOCK_CTL::DdiClock::None}
 	);
-	regs::modify<PORT_CLOCK_CTL>(mmio, PORT_CLOCK_CTL::ForwardClockUngate{false});
+	regs::modify<PORT_CLOCK_CTL>(mmio, regs::Port::A, PORT_CLOCK_CTL::ForwardClockUngate{false});
 }
 
 template LilError enable_pll(GpuImpl<Generation::PantherLake> *, const PllConfig &, uint32_t);

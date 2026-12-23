@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 #include "regs/base.hpp"
+#include "regs/cpu_display.hpp"
 
 namespace regs {
 
@@ -87,12 +88,12 @@ static_assert(check<DP_AUX_CH_CTL>());
 
 #pragma mark - Port buffers
 
-// Port buffer control 1 of port A, the PHY-side counterpart of DDI_BUF_CTL.
+// Port buffer control 1, the PHY-side counterpart of DDI_BUF_CTL.
 //
 // PTL: intel_cx0_phy_regs.h, XELPDP_PORT_BUF_CTL1
 struct PORT_BUF_CTL1 : Register<PORT_BUF_CTL1> {
 	static constexpr Gens gens = PTL;
-	static constexpr auto addresses = at(0x16FA00);
+	static constexpr auto addresses = per<Port>({0x16FA00, 0x16F200});
 
 	enum class Width : uint8_t {
 		X1 = 0,
@@ -113,12 +114,12 @@ struct PORT_BUF_CTL1 : Register<PORT_BUF_CTL1> {
 	using fields = FieldList<SocPhyReady, DataWidth, PortReversal, IoSelectTbt, PhyIdle, PortWidth>;
 };
 
-// Port buffer control 2 of port A: the resets and power states of its PHY's lanes.
+// Port buffer control 2: the resets and power states of the lanes of the port's PHY.
 //
 // PTL: intel_cx0_phy_regs.h, XELPDP_PORT_BUF_CTL2
 struct PORT_BUF_CTL2 : Register<PORT_BUF_CTL2> {
 	static constexpr Gens gens = PTL;
-	static constexpr auto addresses = at(0x16FA04);
+	static constexpr auto addresses = per<Port>({0x16FA04, 0x16F204});
 
 	struct Lane0PipeReset : Field<bool, bit(31)> {};
 	struct Lane1PipeReset : Field<bool, bit(30)> {};
@@ -145,12 +146,12 @@ struct PORT_BUF_CTL2 : Register<PORT_BUF_CTL2> {
 	    ReadyState>;
 };
 
-// Port buffer control 3 of port A
+// Port buffer control 3
 //
 // PTL: intel_cx0_phy_regs.h, XELPDP_PORT_BUF_CTL3
 struct PORT_BUF_CTL3 : Register<PORT_BUF_CTL3> {
 	static constexpr Gens gens = PTL;
-	static constexpr auto addresses = at(0x16FA08);
+	static constexpr auto addresses = per<Port>({0x16FA08, 0x16F208});
 
 	struct PllLaneStaggeringDelay : Field<uint8_t, bits(15, 8)> {};
 	// The power state of active lanes.
@@ -163,13 +164,13 @@ static_assert(check<PORT_BUF_CTL1, PORT_BUF_CTL2, PORT_BUF_CTL3>());
 
 #pragma mark - Port clocks
 
-// Port clock control of port A: the PLL and reference clock of its PHY's lanes, and the clock that
-// the port takes from them.
+// Port clock control: the PLL and reference clock of the lanes of the port's PHY, and the clock
+// that the port takes from them.
 //
 // PTL: intel_cx0_phy_regs.h, XELPDP_PORT_CLOCK_CTL
 struct PORT_CLOCK_CTL : Register<PORT_CLOCK_CTL> {
 	static constexpr Gens gens = PTL;
-	static constexpr auto addresses = at(0x16FA60);
+	static constexpr auto addresses = per<Port>({0x16FA60, 0x16F260});
 
 	enum class DdiClock : uint8_t {
 		None = 0x0,
