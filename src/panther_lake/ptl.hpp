@@ -229,6 +229,20 @@ struct Watermarks {
 	bool operator==(const Watermarks &) const = default;
 };
 
+// Registers that the C10 and the C20 PHY have on their message bus. Linux: intel_cx0_phy_regs.h
+namespace cx0 {
+
+// PHY_CX0_TX_CONTROL(tx, 2) of the port's transmitter ln, on the PHY lane ln / 2.
+constexpr uint16_t tx_control2(unsigned ln) { return 0x400 + (ln % 2) * 0x200 + 2; }
+inline constexpr uint8_t control2_disable_tx = 1 << 6;
+
+// PHY_C10_VDR_CUSTOM_WIDTH and PHY_C20_VDR_CUSTOM_WIDTH, which is 0 for the 10-bit symbols of
+// 8b/10b links.
+inline constexpr uint16_t vdr_custom_width = 0xD02;
+inline constexpr uint8_t custom_width_mask = 0b11;
+
+} // namespace cx0
+
 // Registers of the C10 PHY on its message bus. Linux: intel_cx0_phy_regs.h
 namespace c10 {
 
@@ -260,14 +274,6 @@ constexpr uint16_t vdr_override(unsigned ln, unsigned control) {
 inline constexpr uint16_t vdr_pll0 = 0xC00;
 inline constexpr uint16_t vdr_cmn0 = 0xC20;
 inline constexpr uint16_t vdr_tx0 = 0xC30;
-
-// PHY_CX0_TX_CONTROL(tx, 2) of the port's transmitter ln, on the PHY lane ln / 2.
-constexpr uint16_t tx_control2(unsigned ln) { return 0x400 + (ln % 2) * 0x200 + 2; }
-inline constexpr uint8_t control2_disable_tx = 1 << 6;
-
-// PHY_C10_VDR_CUSTOM_WIDTH, which is 0 for the 10-bit symbols of 8b/10b links.
-inline constexpr uint16_t vdr_custom_width = 0xD02;
-inline constexpr uint8_t custom_width_mask = 0b11;
 
 // The registers that set up the PHY's PLL.
 struct Pll {
@@ -305,8 +311,8 @@ struct PllConfig {
 	uint8_t active_state = 0;
 	uint8_t staggering_delay = 0;
 	uint8_t disabled_tx = 0;
-	// Only read back while the PLL is requested.
-	c10::Pll c10;
+	// Has a value for port A, but is only read back while the PLL is requested.
+	std::optional<c10::Pll> c10;
 
 	bool operator==(const PllConfig &) const = default;
 };

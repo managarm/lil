@@ -106,7 +106,9 @@ void reset_lanes(GpuImpl<G> *gpu, Port port, const ptl::PllConfig &config) {
 // intel_cx0_phy.c, intel_c10_pll_program() and intel_cx0_program_phy_lane()
 template <Generation G>
 LilError write_phy_config(GpuImpl<G> *gpu, Port port, const ptl::PllConfig &config) {
+	namespace cx0 = ptl::cx0;
 	namespace c10 = ptl::c10;
+	const auto &c10_pll = *config.c10;
 
 	if (auto err = ptl::begin_phy_access(gpu, port); err != LIL_SUCCESS)
 		return err;
@@ -126,21 +128,21 @@ LilError write_phy_config(GpuImpl<G> *gpu, Port port, const ptl::PllConfig &conf
 	};
 
 	// Lane 0 holds the PLL's registers, also for reversed lanes.
-	for (unsigned i = 0; i < config.c10.pll.size(); i++)
-		write(c10::vdr_pll0 + i, config.c10.pll[i], i % 4 == 0);
-	write(c10::vdr_cmn0, config.c10.cmn, true);
-	write(c10::vdr_tx0, config.c10.tx, true);
+	for (unsigned i = 0; i < c10_pll.pll.size(); i++)
+		write(c10::vdr_pll0 + i, c10_pll.pll[i], i % 4 == 0);
+	write(c10::vdr_cmn0, c10_pll.cmn, true);
+	write(c10::vdr_tx0, c10_pll.tx, true);
 	for (auto lane : regs::all<PhyLane, G>)
-		modify(lane, c10::vdr_custom_width, c10::custom_width_mask, 0);
+		modify(lane, cx0::vdr_custom_width, cx0::custom_width_mask, 0);
 	modify(PhyLane::Zero, c10::vdr_control1, 0, c10::control_master_lane | c10::control_update_cfg);
 
 	note(ptl::begin_phy_access(gpu, port));
 	for (unsigned ln = 0; ln < num_tx; ln++)
 		modify(
 		    static_cast<PhyLane>(ln / 2),
-		    c10::tx_control2(ln),
-		    c10::control2_disable_tx,
-		    config.disabled_tx & (1 << ln) ? c10::control2_disable_tx : 0
+		    cx0::tx_control2(ln),
+		    cx0::control2_disable_tx,
+		    config.disabled_tx & (1 << ln) ? cx0::control2_disable_tx : 0
 		);
 	for (auto lane : regs::all<PhyLane, G>)
 		modify(lane, c10::vdr_control1, 0, c10::control_update_cfg);
@@ -174,7 +176,7 @@ PllConfig read_pll(GpuImpl<G> *gpu, Port port) {
 	    .ready_state = get<PORT_BUF_CTL2::ReadyState>(regs::read<PORT_BUF_CTL2>(mmio, port)),
 	    .active_state = get<PORT_BUF_CTL3::ActiveState>(buf3),
 	    .staggering_delay = get<PORT_BUF_CTL3::PllLaneStaggeringDelay>(buf3),
-	    .c10 = {},
+	    .c10 = std::nullopt,
 	};
 
 	// The PHY only answers while its PLL runs. Linux: intel_cx0_phy.c,
@@ -185,12 +187,13 @@ PllConfig read_pll(GpuImpl<G> *gpu, Port port) {
 	auto read = [&](PhyLane lane, uint16_t address) {
 		return phy_read(gpu, port, lane, address).value_or(0);
 	};
-	for (unsigned i = 0; i < pll.c10.pll.size(); i++)
-		pll.c10.pll[i] = read(PhyLane::Zero, c10::vdr_pll0 + i);
-	pll.c10.cmn = read(PhyLane::Zero, c10::vdr_cmn0);
-	pll.c10.tx = read(PhyLane::Zero, c10::vdr_tx0);
+	auto &c10_pll = pll.c10.emplace();
+	for (unsigned i = 0; i < c10_pll.pll.size(); i++)
+		c10_pll.pll[i] = read(PhyLane::Zero, c10::vdr_pll0 + i);
+	c10_pll.cmn = read(PhyLane::Zero, c10::vdr_cmn0);
+	c10_pll.tx = read(PhyLane::Zero, c10::vdr_tx0);
 	for (unsigned ln = 0; ln < num_tx; ln++) {
-		if (read(static_cast<PhyLane>(ln / 2), c10::tx_control2(ln)) & c10::control2_disable_tx)
+		if (read(static_cast<PhyLane>(ln / 2), cx0::tx_control2(ln)) & cx0::control2_disable_tx)
 			pll.disabled_tx |= 1 << ln;
 	}
 	return pll;
@@ -218,7 +221,9 @@ void log_pll(Port port, const PllConfig &pll) {
 	    pll.staggering_delay,
 	    pll.disabled_tx
 	);
-	const auto &c = pll.c10;
+	if (!pll.c10)
+		return;
+	const auto &c = *pll.c10;
 	lil_log(
 	    INFO,
 	    "ptl: C10 PLL at %u kHz: tx %#x, cmn %#x, registers %02x %02x %02x %02x  %02x %02x %02x "
@@ -268,14 +273,14 @@ PllConfig compute_pll(uint32_t rate, uint8_t lanes, bool reversal, bool ssc) {
 	    .active_state = state_p0,
 	    .staggering_delay = 0,
 	    .disabled_tx = disabled,
-	    .c10 = {},
+	    .c10 = c10::Pll{},
 	};
 	for (const auto &entry : c10::edp_plls) {
 		if (entry.rate == rate)
 			pll.c10 = entry.pll;
 	}
 	if (!ssc)
-		std::fill(pll.c10.pll.begin() + c10::ssc_begin, pll.c10.pll.begin() + c10::ssc_end, 0);
+		std::fill(pll.c10->pll.begin() + c10::ssc_begin, pll.c10->pll.begin() + c10::ssc_end, 0);
 	return pll;
 }
 
@@ -373,17 +378,21 @@ bool verify_pll(const PllConfig &config, const PllConfig &state) {
 	check("PHY active state", config.active_state, state.active_state);
 	check("PLL staggering delay", config.staggering_delay, state.staggering_delay);
 	check("disabled transmitters", config.disabled_tx, state.disabled_tx);
-	check("C10 PLL tx", config.c10.tx, state.c10.tx);
-	check("C10 PLL cmn", config.c10.cmn, state.c10.cmn);
-	for (size_t i = 0; i < config.c10.pll.size(); i++) {
-		if (config.c10.pll[i] == state.c10.pll[i])
+	if (!config.c10)
+		return same;
+	const auto &c = *config.c10;
+	auto s = state.c10.value_or(c10::Pll{});
+	check("C10 PLL tx", c.tx, s.tx);
+	check("C10 PLL cmn", c.cmn, s.cmn);
+	for (size_t i = 0; i < c.pll.size(); i++) {
+		if (c.pll[i] == s.pll[i])
 			continue;
 		lil_log(
 		    WARNING,
 		    "ptl: verify: C10 PLL register %zu is %#x instead of %#x\n",
 		    i,
-		    state.c10.pll[i],
-		    config.c10.pll[i]
+		    s.pll[i],
+		    c.pll[i]
 		);
 		same = false;
 	}
