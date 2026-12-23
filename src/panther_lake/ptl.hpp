@@ -741,6 +741,21 @@ template <Generation G>
     requires GenIn<G, regs::PTL>
 void write_ddi_func(regs::Mmio<G> mmio, const ModeConfig &config, bool enable);
 
+// Brings up the link between the display and the port's PHY.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void enable_d2d_link(GpuImpl<G> *gpu, regs::Port port);
+
+// Enables the port's buffer, whose D2D link is up, and waits until its PHY is active.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void enable_port_buffer(GpuImpl<G> *gpu, regs::Port port, const PortConfig &config);
+
+// Disables the port's buffer, waits until its PHY is idle and takes the D2D link down.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void disable_port_buffer(GpuImpl<G> *gpu, regs::Port port);
+
 // Enables port A for the transcoder of config and trains its link, whose PLL runs.
 template <Generation G>
     requires GenIn<G, regs::PTL>

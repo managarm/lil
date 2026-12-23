@@ -20,42 +20,16 @@ constexpr uint8_t dpcd_rev_12 = 0x12;
 using regs::get;
 using regs::Port;
 using regs::Transcoder;
-using regs::cpu::DDI_BUF_CTL;
 using regs::cpu::DP_TP_CTL;
 using regs::cpu::DP_TP_STATUS;
 using regs::cpu::TRANSCODER_CLK_SEL;
 using regs::cpu::TRANSCODER_DP2_CTL;
 using regs::pica::PORT_BUF_CTL1;
 
-// Linux: intel_ddi.c, intel_wait_ddi_buf_active(), intel_wait_ddi_buf_idle(),
-// mtl_ddi_enable_d2d() and intel_ddi_set_idle_link_train()
-constexpr uint64_t buf_timeout_us = 10'000;
-constexpr uint64_t d2d_timeout_us = 100;
+// Linux: intel_ddi.c, intel_ddi_set_idle_link_train()
 constexpr uint64_t idle_pattern_timeout_us = 2'000;
 
 constexpr uint8_t lane_count_enhanced_framing = 0x80;
-
-DDI_BUF_CTL::Width ddi_buf_width(uint8_t lanes) {
-	switch (lanes) {
-		case 1:
-			return DDI_BUF_CTL::Width::X1;
-		case 2:
-			return DDI_BUF_CTL::Width::X2;
-		default:
-			return DDI_BUF_CTL::Width::X4;
-	}
-}
-
-PORT_BUF_CTL1::Width port_buf_width(uint8_t lanes) {
-	switch (lanes) {
-		case 1:
-			return PORT_BUF_CTL1::Width::X1;
-		case 2:
-			return PORT_BUF_CTL1::Width::X2;
-		default:
-			return PORT_BUF_CTL1::Width::X4;
-	}
-}
 
 DP_TP_CTL::Training training_pattern(dp_training::Pattern pattern) {
 	switch (pattern) {
@@ -243,8 +217,7 @@ LilError enable_port(GpuImpl<G> *gpu, const ModeConfig &config) {
 	write_ddi_func(mmio, config, false);
 	dp_aux::set_sink_power(gpu, edp_aux<G>(), true);
 
-	// Linux: intel_ddi.c, mtl_ddi_prepare_link_retrain(), intel_ddi_buf_enable() and
-	// intel_wait_ddi_buf_active()
+	// Linux: intel_ddi.c, mtl_ddi_prepare_link_retrain()
 	regs::write<DP_TP_CTL>(
 	    mmio,
 	    transcoder,
@@ -253,33 +226,10 @@ LilError enable_port(GpuImpl<G> *gpu, const ModeConfig &config) {
 	    DP_TP_CTL::EnhancedFraming{port.enhanced_framing},
 	    DP_TP_CTL::LinkTraining{DP_TP_CTL::Training::Pattern1}
 	);
-	regs::modify<DDI_BUF_CTL>(mmio, Port::A, DDI_BUF_CTL::D2dLinkEnable{true});
-	if (!wait_for(d2d_timeout_us, [&] {
-		    return get<DDI_BUF_CTL::D2dLinkState>(regs::read<DDI_BUF_CTL>(mmio, Port::A));
-	    }))
-		lil_log(WARNING, "ptl: port A's D2D link does not come up\n");
+	enable_d2d_link(gpu, Port::A);
 	TrainingPort<G> training_port{gpu, transcoder, config.lanes};
 	training_port.set_training(dp_training::Pattern::Pattern1, {});
-	regs::modify<PORT_BUF_CTL1>(
-	    mmio,
-	    Port::A,
-	    PORT_BUF_CTL1::PortWidth{port_buf_width(port.phy_lanes)},
-	    PORT_BUF_CTL1::DataWidth{port.phy_data_width},
-	    PORT_BUF_CTL1::PortReversal{port.phy_reversal}
-	);
-	regs::write<DDI_BUF_CTL>(
-	    mmio,
-	    Port::A,
-	    DDI_BUF_CTL::Enable{port.enabled},
-	    DDI_BUF_CTL::D2dLinkEnable{port.d2d},
-	    DDI_BUF_CTL::DataWidth{port.data_width},
-	    DDI_BUF_CTL::PortReversal{port.reversal},
-	    DDI_BUF_CTL::PortWidth{ddi_buf_width(port.lanes)}
-	);
-	if (!wait_for(buf_timeout_us, [&] {
-		    return !get<PORT_BUF_CTL1::PhyIdle>(regs::read<PORT_BUF_CTL1>(mmio, Port::A));
-	    }))
-		lil_log(WARNING, "ptl: port A's buffer does not become active\n");
+	enable_port_buffer(gpu, Port::A, port);
 
 	// The sink's link configuration. Linux: intel_dp_link_training.c,
 	// intel_dp_prepare_link_train(), intel_dp_link_training_set_mode() and
@@ -330,19 +280,9 @@ template <Generation G>
 void disable_port(GpuImpl<G> *gpu, Transcoder transcoder) {
 	auto mmio = gpu->mmio();
 
-	// Linux: intel_ddi.c, intel_ddi_post_disable_dp(), intel_ddi_buf_disable() and
-	// mtl_ddi_disable_d2d(), without panel power and the PLL.
+	// Linux: intel_ddi.c, intel_ddi_post_disable_dp(), without panel power and the PLL.
 	dp_aux::set_sink_power(gpu, edp_aux<G>(), false);
-	regs::modify<DDI_BUF_CTL>(mmio, Port::A, DDI_BUF_CTL::Enable{false});
-	if (!wait_for(buf_timeout_us, [&] {
-		    return get<PORT_BUF_CTL1::PhyIdle>(regs::read<PORT_BUF_CTL1>(mmio, Port::A));
-	    }))
-		lil_log(WARNING, "ptl: port A's buffer does not become idle\n");
-	regs::modify<DDI_BUF_CTL>(mmio, Port::A, DDI_BUF_CTL::D2dLinkEnable{false});
-	if (!wait_for(d2d_timeout_us, [&] {
-		    return !get<DDI_BUF_CTL::D2dLinkState>(regs::read<DDI_BUF_CTL>(mmio, Port::A));
-	    }))
-		lil_log(WARNING, "ptl: port A's D2D link does not go down\n");
+	disable_port_buffer(gpu, Port::A);
 	regs::modify<DP_TP_CTL>(mmio, transcoder, DP_TP_CTL::Enable{false});
 	regs::write<TRANSCODER_DP2_CTL>(mmio, transcoder, regs::Value<TRANSCODER_DP2_CTL, G>{});
 	regs::write<TRANSCODER_CLK_SEL>(mmio, transcoder, regs::Value<TRANSCODER_CLK_SEL, G>{});
