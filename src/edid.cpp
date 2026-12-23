@@ -98,6 +98,9 @@ static_assert(sizeof(DetailTiming) == 18);
 constexpr int negative = 1;
 constexpr int positive = 2;
 
+// Whether a detailed timing is interlaced, in which case it only describes a field.
+bool interlaced(const DetailTiming &timing) { return timing.features & 0x80; }
+
 struct KnownMode {
 	// The CTA-861 video identification code, or 0 if the mode has none.
 	uint8_t vic;
@@ -225,7 +228,7 @@ size_t collect_modes(
 
 	// Detailed timings; descriptors with a pixel clock of 0 hold other data.
 	for (auto &timing : edid->detailTimings) {
-		if (!timing.pixelClock)
+		if (!timing.pixelClock || interlaced(timing))
 			continue;
 		LilModeInfo mode = {};
 		timing_to_mode(edid, timing, &mode);
@@ -242,6 +245,8 @@ size_t collect_modes(
 				memcpy(&timing, cta + off, sizeof(timing));
 				if (!timing.pixelClock)
 					break;
+				if (interlaced(timing))
+					continue;
 				LilModeInfo mode = {};
 				timing_to_mode(edid, timing, &mode);
 				list.add(mode);
