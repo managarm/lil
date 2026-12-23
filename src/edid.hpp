@@ -80,4 +80,17 @@ size_t collect_modes(
     size_t max
 );
 
+// What the CTA-861 extension block says about the sink besides its modes.
+struct CtaInfo {
+	// Whether the sink takes HDMI signals; others only take DVI ones.
+	bool hdmi = false;
+	// Whether the sink follows the RGB quantization range that the source declares.
+	bool rgb_range_selectable = false;
+};
+
+CtaInfo parse_cta(const uint8_t *cta);
+
+// The CTA-861 video identification code of the mode, or 0 if lil knows none.
+uint8_t video_code(const LilModeInfo &mode);
+
 } // namespace edid
