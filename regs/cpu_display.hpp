@@ -450,7 +450,7 @@ struct TRANSCODER_DDI_FUNC_CTL : Register<TRANSCODER_DDI_FUNC_CTL> {
 	// Set for active high sync pulses.
 	struct VsyncHigh : Field<bool, bit(17)> {};
 	struct HsyncHigh : Field<bool, bit(16)> {};
-	// The DisplayPort lanes, minus 1.
+	// The lanes, minus 1. Linux also sets it for HDMI, whose TMDS signal takes 4.
 	struct PortWidth : Field<uint8_t, bits(3, 1)> {};
 
 	using fields = FieldList<Enable, Port, ModeSelect, Bpc, VsyncHigh, HsyncHigh, PortWidth>;
@@ -568,6 +568,75 @@ static_assert(check<
               TRANSCODER_SET_CONTEXT_LATENCY,
               TRANSCODER_CHICKEN,
               DP_MIN_HBLANK_CTL>());
+
+#pragma mark - Infoframes
+
+// Transcoder data island packet control: the infoframes and other packets that HDMI, or DisplayPort
+// as SDPs, carries during blanking. VIDEO_DIP_CTL in src/regs.hpp describes the register of KBL.
+//
+// PTL: intel_display_regs.h, HSW_TVIDEO_DIP_CTL
+struct TRANSCODER_DIP_CTL : Register<TRANSCODER_DIP_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60200).stride(0x1000);
+
+	struct DrmEnable : Field<bool, bit(28)> {};
+	struct AdaptiveSyncEnable : Field<bool, bit(23)> {};
+	struct VscEnable : Field<bool, bit(20)> {};
+	// The general control packet, TRANSCODER_DIP_GCP.
+	struct GcpEnable : Field<bool, bit(16)> {};
+	// The AVI infoframe, TRANSCODER_DIP_AVI_DATA.
+	struct AviEnable : Field<bool, bit(12)> {};
+	struct VendorEnable : Field<bool, bit(8)> {};
+	struct GmpEnable : Field<bool, bit(4)> {};
+	struct SpdEnable : Field<bool, bit(0)> {};
+
+	using fields = FieldList<
+	    DrmEnable,
+	    AdaptiveSyncEnable,
+	    VscEnable,
+	    GcpEnable,
+	    AviEnable,
+	    VendorEnable,
+	    GmpEnable,
+	    SpdEnable>;
+};
+
+// Transcoder general control packet, which HDMI sinks expect; its color depth and phase only matter
+// above 8 bits per color.
+//
+// PTL: intel_display_regs.h, HSW_TVIDEO_DIP_GCP
+struct TRANSCODER_DIP_GCP : Register<TRANSCODER_DIP_GCP> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60210).stride(0x1000);
+
+	struct ColorIndication : Field<bool, bit(2)> {};
+	struct DefaultPhaseEnable : Field<bool, bit(1)> {};
+	struct AvMute : Field<bool, bit(0)> {};
+
+	using fields = FieldList<ColorIndication, DefaultPhaseEnable, AvMute>;
+};
+
+// Dword N (0 to 7) of the transcoder's AVI infoframe, from its first byte in the lowest bits on.
+// Byte 3 of the first dword is a hole for the ECC of the header. All dwords have to be written, as
+// the hardware computes the ECC over them.
+//
+// PTL: intel_display_regs.h, HSW_TVIDEO_DIP_AVI_DATA; intel_hdmi.c, intel_write_infoframe() and
+// hsw_write_infoframe()
+template <unsigned N>
+struct TRANSCODER_DIP_AVI_DATA : Register<TRANSCODER_DIP_AVI_DATA<N>> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60220 + N * 4).stride(0x1000);
+
+	struct Data : Register<TRANSCODER_DIP_AVI_DATA<N>>::template Field<uint32_t, bits(31, 0)> {};
+
+	using fields = FieldList<Data>;
+};
+
+static_assert(check<
+              TRANSCODER_DIP_CTL,
+              TRANSCODER_DIP_GCP,
+              TRANSCODER_DIP_AVI_DATA<0>,
+              TRANSCODER_DIP_AVI_DATA<7>>());
 
 #pragma mark - VRR timing generator
 
