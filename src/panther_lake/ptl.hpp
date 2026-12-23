@@ -286,6 +286,52 @@ struct Pll {
 
 } // namespace c10
 
+// Registers of the C20 PHY on its message bus. Linux: intel_cx0_phy_regs.h
+namespace c20 {
+
+// The registers through which the PHY's SRAM is accessed, a 16-bit word at a time.
+inline constexpr uint16_t sram_write_address_low = 0xC02;
+inline constexpr uint16_t sram_write_address_high = 0xC03;
+inline constexpr uint16_t sram_write_data_low = 0xC04;
+inline constexpr uint16_t sram_write_data_high = 0xC05;
+inline constexpr uint16_t sram_read_address_low = 0xC06;
+inline constexpr uint16_t sram_read_address_high = 0xC07;
+inline constexpr uint16_t sram_read_data_low = 0xC08;
+inline constexpr uint16_t sram_read_data_high = 0xC09;
+
+// PHY_C20_VDR_CUSTOM_SERDES_RATE: the protocol (HDMI FRL, DisplayPort) and the DisplayPort rate,
+// all 0 for TMDS, and the context that the PHY uses, B if set.
+inline constexpr uint16_t vdr_serdes_rate = 0xD00;
+inline constexpr uint8_t serdes_rate_mask = 1 << 7 | 1 << 6 | 0b1111 << 1;
+inline constexpr uint8_t serdes_context_b = 1 << 0;
+// PHY_C20_VDR_HDMI_RATE, which is 0 for TMDS.
+inline constexpr uint16_t vdr_hdmi_rate = 0xD01;
+inline constexpr uint8_t hdmi_rate_mask = 0b11;
+
+// The SRAM addresses of a context, i.e. of one of the two configurations that the PHY holds. Word i
+// of a block lies at the block's address minus i.
+struct Context {
+	uint16_t tx;
+	uint16_t cmn;
+	uint16_t mpllb;
+};
+inline constexpr Context context_a{.tx = 0xCF2E, .cmn = 0xCDAA, .mpllb = 0xCB5A};
+inline constexpr Context context_b{.tx = 0xCF2A, .cmn = 0xCDA5, .mpllb = 0xCB4E};
+
+// The SRAM words that set up the PHY's PLL B, and the rate registers.
+struct Pll {
+	std::array<uint16_t, 3> tx{};
+	std::array<uint16_t, 4> cmn{};
+	std::array<uint16_t, 11> mpllb{};
+	uint8_t custom_width = 0;
+	uint8_t serdes_rate = 0;
+	uint8_t hdmi_rate = 0;
+
+	bool operator==(const Pll &) const = default;
+};
+
+} // namespace c20
+
 // The transmitter settings of port A's C10 PHY.
 struct PhyTx {
 	uint8_t vboost = 0;
@@ -313,6 +359,8 @@ struct PllConfig {
 	uint8_t disabled_tx = 0;
 	// Has a value for port A, but is only read back while the PLL is requested.
 	std::optional<c10::Pll> c10;
+	// Likewise for port TC1.
+	std::optional<c20::Pll> c20;
 
 	bool operator==(const PllConfig &) const = default;
 };
@@ -749,6 +797,11 @@ LilError phy_modify(
     bool committed
 );
 
+// Reads a word of the SRAM of the port's C20 PHY.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+std::expected<uint16_t, LilError> c20_sram_read(GpuImpl<G> *gpu, regs::Port port, uint16_t address);
+
 // Changes the power state of both lanes of the port's PHY.
 template <Generation G>
     requires GenIn<G, regs::PTL>
@@ -779,7 +832,10 @@ PllConfig read_pll(GpuImpl<G> *gpu, regs::Port port);
 void log_pll(regs::Port port, const PllConfig &pll);
 
 // The PLL's configuration for a link of rate kHz as select_link() returns it.
-PllConfig compute_pll(uint32_t rate, uint8_t lanes, bool reversal, bool ssc);
+PllConfig compute_edp_pll(uint32_t rate, uint8_t lanes, bool reversal, bool ssc);
+
+// The PLL's configuration for a TMDS clock of rate kHz.
+PllConfig compute_hdmi_pll(uint32_t rate, bool reversal);
 
 // Logs every field in which state differs from config; true if there is none.
 bool verify_pll(const PllConfig &config, const PllConfig &state);
@@ -1019,7 +1075,7 @@ template <Generation G>
 bool probe_hdmi(GpuImpl<G> *gpu, LilConnector *connector);
 
 // Computes the signal for config's pixel clock.
-LilError compute_hdmi_config(ModeConfig &config);
+LilError compute_hdmi_config(ModeConfig &config, bool reversal);
 
 // The panel's backlight; its controller is fallback if the VBT does not select a valid one.
 VbtBacklight vbt_backlight(const vbt::Bdb &bdb, vbt::Panel panel, regs::PanelController fallback);

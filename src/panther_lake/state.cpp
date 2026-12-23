@@ -229,7 +229,7 @@ LilError compute_edp_config(GpuImpl<G> *gpu, const LilModeInfo &mode, ptl::ModeC
 	config.lanes = link->lanes;
 	config.port_clock = link->rate;
 	bool ssc = gpu->edp.ssc && sink.ssc;
-	config.pll = ptl::compute_pll(link->rate, link->lanes, gpu->edp.lane_reversal, ssc);
+	config.pll = ptl::compute_edp_pll(link->rate, link->lanes, gpu->edp.lane_reversal, ssc);
 
 	ptl::EdpConfig edp;
 	// eDP 1.4 sinks that list their rates take the rate's index. Linux: intel_dp.c,
@@ -802,9 +802,9 @@ compute_config(GpuImpl<G> *gpu, Port port, const LilModeInfo &mode) {
 			pipe_ddb = gpu->boot_state.pipe_ddb;
 			break;
 		case Port::Tc1:
-			if (auto err = compute_hdmi_config(config); err != LIL_SUCCESS)
-				return std::unexpected(err);
 			reversal = gpu->hdmi.lane_reversal;
+			if (auto err = compute_hdmi_config(config, reversal); err != LIL_SUCCESS)
+				return std::unexpected(err);
 			// Pipe B's half of the DBUF, which the firmware did not allocate. Linux:
 			// skl_watermark.c, mbus_ddb_offset()
 			pipe_ddb = {.start = 0, .end = 2048};

@@ -140,7 +140,7 @@ bool probe_hdmi(GpuImpl<G> *gpu, LilConnector *connector) {
 
 template bool probe_hdmi(GpuImpl<Generation::PantherLake> *, LilConnector *);
 
-LilError compute_hdmi_config(ModeConfig &config) {
+LilError compute_hdmi_config(ModeConfig &config, bool reversal) {
 	if (config.pixel_clock < min_tmds_clock.kHz() || config.pixel_clock > max_tmds_clock.kHz())
 		return LIL_UNSUPPORTED;
 	config.bpc = hdmi_bpc;
@@ -148,6 +148,7 @@ LilError compute_hdmi_config(ModeConfig &config) {
 	config.lanes = 4;
 	// With 8 bits per color, a TMDS character carries a color of a pixel.
 	config.port_clock = config.pixel_clock;
+	config.pll = compute_hdmi_pll(config.port_clock, reversal);
 	return LIL_SUCCESS;
 }
 

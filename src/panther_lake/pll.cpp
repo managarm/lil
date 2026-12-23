@@ -8,6 +8,7 @@
 #include "regs/pica.hpp"
 #include "src/gpu.hpp"
 #include "src/panther_lake/c10-pll.hpp"
+#include "src/panther_lake/c20-pll.hpp"
 #include "src/panther_lake/ptl.hpp"
 
 using namespace regs::pica;
@@ -149,6 +150,90 @@ LilError write_phy_config(GpuImpl<G> *gpu, Port port, const ptl::PllConfig &conf
 	return err;
 }
 
+// Reads the context that the PHY uses. Linux: intel_cx0_phy.c, intel_c20pll_readout_hw_state() and
+// intel_c20_readout_vdr_params()
+template <Generation G>
+ptl::c20::Pll read_c20_pll(GpuImpl<G> *gpu, Port port) {
+	namespace cx0 = ptl::cx0;
+	namespace c20 = ptl::c20;
+
+	auto read = [&](uint16_t address) -> uint8_t {
+		return ptl::phy_read(gpu, port, PhyLane::Zero, address).value_or(0);
+	};
+	auto read_words = [&](uint16_t address, auto &words) {
+		for (auto &word : words)
+			word = ptl::c20_sram_read(gpu, port, address--).value_or(0);
+	};
+
+	c20::Pll pll;
+	uint8_t serdes_rate = read(c20::vdr_serdes_rate);
+	const auto &context = serdes_rate & c20::serdes_context_b ? c20::context_b : c20::context_a;
+	pll.custom_width = read(cx0::vdr_custom_width) & cx0::custom_width_mask;
+	pll.serdes_rate = serdes_rate & c20::serdes_rate_mask;
+	pll.hdmi_rate = read(c20::vdr_hdmi_rate) & c20::hdmi_rate_mask;
+	read_words(context.tx, pll.tx);
+	read_words(context.cmn, pll.cmn);
+	read_words(context.mpllb, pll.mpllb);
+	return pll;
+}
+
+void log_c20_pll(const ptl::c20::Pll &pll) {
+	const auto &m = pll.mpllb;
+	lil_log(
+	    INFO,
+	    "ptl: C20 PLL at %u kHz: tx %04x %04x %04x, cmn %04x %04x %04x %04x, MPLLB %04x %04x %04x "
+	    "%04x %04x %04x %04x %04x %04x %04x %04x; custom width %u, protocol and rate %#x, HDMI "
+	    "rate %u\n",
+	    ptl::c20::pll_rate(pll),
+	    pll.tx[0],
+	    pll.tx[1],
+	    pll.tx[2],
+	    pll.cmn[0],
+	    pll.cmn[1],
+	    pll.cmn[2],
+	    pll.cmn[3],
+	    m[0],
+	    m[1],
+	    m[2],
+	    m[3],
+	    m[4],
+	    m[5],
+	    m[6],
+	    m[7],
+	    m[8],
+	    m[9],
+	    m[10],
+	    pll.custom_width,
+	    pll.serdes_rate,
+	    pll.hdmi_rate
+	);
+}
+
+// The clocks and power states for a port whose lanes lanes are used.
+ptl::PllConfig compute_port_clock(uint8_t lanes, bool reversal, bool ssc) {
+	// The lane that generates the port's clock. Linux: intel_cx0_phy.c, intel_cx0pll_enable(),
+	// intel_program_port_clock_ctl(), intel_cx0_setup_powerdown() and
+	// intel_cx0_program_phy_lane()
+	uint8_t master = reversal ? 0b10 : 0b01;
+	uint8_t disabled = reversal ? 0b1111 >> lanes : 0b1111 << lanes & 0b1111;
+	return {
+	    .pll_requests = master,
+	    .pll_acks = master,
+	    .refclk_requests = master,
+	    .refclk_acks = master,
+	    .ddi_clock = PORT_CLOCK_CTL::DdiClock::MaxPclk,
+	    .forward_clock = true,
+	    .lane1_clock = reversal,
+	    .ssc = ssc,
+	    .ready_state = state_p2,
+	    .active_state = state_p0,
+	    .staggering_delay = 0,
+	    .disabled_tx = disabled,
+	    .c10 = std::nullopt,
+	    .c20 = std::nullopt,
+	};
+}
+
 } // namespace
 
 namespace ptl {
@@ -177,21 +262,29 @@ PllConfig read_pll(GpuImpl<G> *gpu, Port port) {
 	    .active_state = get<PORT_BUF_CTL3::ActiveState>(buf3),
 	    .staggering_delay = get<PORT_BUF_CTL3::PllLaneStaggeringDelay>(buf3),
 	    .c10 = std::nullopt,
+	    .c20 = std::nullopt,
 	};
 
 	// The PHY only answers while its PLL runs. Linux: intel_cx0_phy.c,
-	// intel_cx0pll_readout_hw_state(), intel_c10pll_readout_hw_state() and
-	// intel_readout_lane_count()
-	if (!pll.pll_requests || begin_phy_access(gpu, port) != LIL_SUCCESS)
+	// intel_cx0pll_readout_hw_state(), intel_c10pll_readout_hw_state(),
+	// intel_c20pll_readout_hw_state() and intel_readout_lane_count()
+	if (!pll.pll_requests)
 		return pll;
 	auto read = [&](PhyLane lane, uint16_t address) {
 		return phy_read(gpu, port, lane, address).value_or(0);
 	};
-	auto &c10_pll = pll.c10.emplace();
-	for (unsigned i = 0; i < c10_pll.pll.size(); i++)
-		c10_pll.pll[i] = read(PhyLane::Zero, c10::vdr_pll0 + i);
-	c10_pll.cmn = read(PhyLane::Zero, c10::vdr_cmn0);
-	c10_pll.tx = read(PhyLane::Zero, c10::vdr_tx0);
+	if (port == Port::A) {
+		if (begin_phy_access(gpu, port) != LIL_SUCCESS)
+			return pll;
+		auto &c10_pll = pll.c10.emplace();
+		for (unsigned i = 0; i < c10_pll.pll.size(); i++)
+			c10_pll.pll[i] = read(PhyLane::Zero, c10::vdr_pll0 + i);
+		c10_pll.cmn = read(PhyLane::Zero, c10::vdr_cmn0);
+		c10_pll.tx = read(PhyLane::Zero, c10::vdr_tx0);
+	} else {
+		program_msgbus_timer(gpu, port);
+		pll.c20 = read_c20_pll(gpu, port);
+	}
 	for (unsigned ln = 0; ln < num_tx; ln++) {
 		if (read(static_cast<PhyLane>(ln / 2), cx0::tx_control2(ln)) & cx0::control2_disable_tx)
 			pll.disabled_tx |= 1 << ln;
@@ -221,6 +314,8 @@ void log_pll(Port port, const PllConfig &pll) {
 	    pll.staggering_delay,
 	    pll.disabled_tx
 	);
+	if (pll.c20)
+		log_c20_pll(*pll.c20);
 	if (!pll.c10)
 		return;
 	const auto &c = *pll.c10;
@@ -254,33 +349,28 @@ void log_pll(Port port, const PllConfig &pll) {
 	);
 }
 
-PllConfig compute_pll(uint32_t rate, uint8_t lanes, bool reversal, bool ssc) {
-	// The lane that generates the port's clock. Linux: intel_cx0_phy.c, intel_cx0pll_enable(),
-	// intel_program_port_clock_ctl(), intel_cx0_setup_powerdown() and
-	// intel_cx0_program_phy_lane()
-	uint8_t master = reversal ? 0b10 : 0b01;
-	uint8_t disabled = reversal ? 0b1111 >> lanes : 0b1111 << lanes & 0b1111;
-	PllConfig pll{
-	    .pll_requests = master,
-	    .pll_acks = master,
-	    .refclk_requests = master,
-	    .refclk_acks = master,
-	    .ddi_clock = PORT_CLOCK_CTL::DdiClock::MaxPclk,
-	    .forward_clock = true,
-	    .lane1_clock = reversal,
-	    .ssc = ssc,
-	    .ready_state = state_p2,
-	    .active_state = state_p0,
-	    .staggering_delay = 0,
-	    .disabled_tx = disabled,
-	    .c10 = c10::Pll{},
-	};
+PllConfig compute_edp_pll(uint32_t rate, uint8_t lanes, bool reversal, bool ssc) {
+	auto pll = compute_port_clock(lanes, reversal, ssc);
+	pll.c10.emplace();
 	for (const auto &entry : c10::edp_plls) {
 		if (entry.rate == rate)
 			pll.c10 = entry.pll;
 	}
 	if (!ssc)
 		std::fill(pll.c10->pll.begin() + c10::ssc_begin, pll.c10->pll.begin() + c10::ssc_end, 0);
+	return pll;
+}
+
+PllConfig compute_hdmi_pll(uint32_t rate, bool reversal) {
+	// Linux: intel_cx0_phy.c, intel_c20pll_calc_state()
+	constexpr uint8_t lanes = 4;
+	auto pll = compute_port_clock(lanes, reversal, false);
+	pll.c20 = c20::compute_hdmi_pll(rate);
+	for (const auto &entry : c20::hdmi_plls) {
+		// Linux: intel_dpll.c, intel_dpll_clock_matches()
+		if (entry.rate + 1 >= rate && entry.rate <= rate + 1)
+			pll.c20 = entry.pll;
+	}
 	return pll;
 }
 
@@ -378,6 +468,31 @@ bool verify_pll(const PllConfig &config, const PllConfig &state) {
 	check("PHY active state", config.active_state, state.active_state);
 	check("PLL staggering delay", config.staggering_delay, state.staggering_delay);
 	check("disabled transmitters", config.disabled_tx, state.disabled_tx);
+	if (config.c20) {
+		const auto &c = *config.c20;
+		auto s = state.c20.value_or(c20::Pll{});
+		auto check_words = [&](const char *name, const auto &computed, const auto &actual) {
+			for (size_t i = 0; i < computed.size(); i++) {
+				if (computed[i] == actual[i])
+					continue;
+				lil_log(
+				    WARNING,
+				    "ptl: verify: C20 PLL %s word %zu is %#x instead of %#x\n",
+				    name,
+				    i,
+				    actual[i],
+				    computed[i]
+				);
+				same = false;
+			}
+		};
+		check_words("tx", c.tx, s.tx);
+		check_words("cmn", c.cmn, s.cmn);
+		check_words("MPLLB", c.mpllb, s.mpllb);
+		check("C20 custom width", c.custom_width, s.custom_width);
+		check("C20 protocol and rate", c.serdes_rate, s.serdes_rate);
+		check("C20 HDMI rate", c.hdmi_rate, s.hdmi_rate);
+	}
 	if (!config.c10)
 		return same;
 	const auto &c = *config.c10;
