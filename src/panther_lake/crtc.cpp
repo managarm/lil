@@ -155,6 +155,29 @@ LilError enable_link(GpuImpl<G> *gpu, const ptl::ModeConfig &config) {
 	return ptl::enable_port(gpu, config);
 }
 
+// Enables the transcoder and pipe of config, which the CRTC on pipe_id has from then on.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void start_pipe(GpuImpl<G> *gpu, unsigned pipe_id, const ptl::ModeConfig &config) {
+	gpu->pipes[pipe_id].config = config;
+	ptl::enable_pipe(gpu, config);
+	gpu->port_state(config.port).transcoder_enabled = true;
+	ptl::write_pkgc_latency(gpu);
+}
+
+// Enables the plane of the running pipe, unless it has yet to get a surface.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void show_surface(GpuImpl<G> *gpu, unsigned pipe_id) {
+	auto &state = gpu->pipes[pipe_id];
+	if (!state.stride)
+		return;
+	ptl::enable_plane(
+	    gpu, static_cast<regs::Pipe>(pipe_id), state.config->plane, state.surface, state.stride
+	);
+	state.plane_enabled = true;
+}
+
 // The eDP panel's part of a modeset, which trains the link before the pipe runs.
 template <Generation G>
     requires GenIn<G, regs::PTL>
@@ -177,21 +200,8 @@ modeset_edp(GpuImpl<G> *gpu, unsigned pipe_id, const LilModeInfo &mode, ptl::Mod
 		return err;
 	ptl::log_sink_link(gpu);
 
-	auto &state = gpu->pipes[pipe_id];
-
-	state.config = config;
-	ptl::enable_pipe(gpu, config);
-	gpu->port_state(config.port).transcoder_enabled = true;
-	ptl::write_pkgc_latency(gpu);
-
-	// The plane is enabled once it has a surface.
-	if (state.stride) {
-		ptl::enable_plane(
-		    gpu, static_cast<regs::Pipe>(pipe_id), config.plane, state.surface, state.stride
-		);
-		state.plane_enabled = true;
-	}
-
+	start_pipe(gpu, pipe_id, config);
+	show_surface(gpu, pipe_id);
 	turn_on_backlight(gpu, *config.edp);
 	return LIL_SUCCESS;
 }
