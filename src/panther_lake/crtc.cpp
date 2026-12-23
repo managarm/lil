@@ -118,6 +118,47 @@ LilError enable_link(GpuImpl<G> *gpu, unsigned pipe_id, const ptl::ModeConfig &c
 	return ptl::enable_port(gpu, config);
 }
 
+// The eDP panel's part of a modeset, which trains the link before the pipe runs.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError
+modeset_edp(GpuImpl<G> *gpu, unsigned pipe_id, const LilModeInfo &mode, ptl::ModeConfig config) {
+	auto err = enable_link(gpu, pipe_id, config);
+	if (err != LIL_SUCCESS) {
+		// If the link is already the fastest one, it gets a second try. Linux:
+		// intel_dp_link_training.c, intel_dp_get_link_train_fallback_values()
+		lil_log(WARNING, "ptl: trying again with the eDP panel's fastest link\n");
+		gpu->use_fastest_link = true;
+		auto fastest = ptl::compute_config(gpu, config.port, mode);
+		if (!fastest)
+			return fastest.error();
+		config = *fastest;
+		tear_down(gpu, pipe_id);
+		err = enable_link(gpu, pipe_id, config);
+	}
+	// What is on after a failure stays on until disable() turns it off.
+	if (err != LIL_SUCCESS)
+		return err;
+	ptl::log_sink_link(gpu);
+
+	auto &state = gpu->pipes[pipe_id];
+
+	state.config = config;
+	ptl::enable_pipe(gpu, config);
+	state.transcoder_enabled = true;
+
+	// The plane is enabled once it has a surface.
+	if (state.stride) {
+		ptl::enable_plane(
+		    gpu, static_cast<regs::Pipe>(pipe_id), config.plane, state.surface, state.stride
+		);
+		state.plane_enabled = true;
+	}
+
+	turn_on_backlight(gpu, *config.edp);
+	return LIL_SUCCESS;
+}
+
 } // namespace
 
 template <Generation G>
@@ -132,41 +173,12 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	// turned off first, so that the modeset programs everything in full.
 	tear_down(gpu, pipe_id);
 
-	auto err = enable_link(gpu, pipe_id, *config);
-	if (err != LIL_SUCCESS) {
-		// If the link is already the fastest one, it gets a second try. Linux:
-		// intel_dp_link_training.c, intel_dp_get_link_train_fallback_values()
-		lil_log(WARNING, "ptl: trying again with the eDP panel's fastest link\n");
-		gpu->use_fastest_link = true;
-		config = ptl::compute_config(gpu, port, current_mode);
-		if (!config)
-			return config.error();
-		tear_down(gpu, pipe_id);
-		err = enable_link(gpu, pipe_id, *config);
-	}
-	// What is on after a failure stays on until disable() turns it off.
-	if (err != LIL_SUCCESS)
+	if (auto err = modeset_edp(gpu, pipe_id, current_mode, *config); err != LIL_SUCCESS)
 		return err;
-	ptl::log_sink_link(gpu);
 
-	auto &state = gpu->pipes[pipe_id];
-
-	state.config = *config;
-	ptl::enable_pipe(gpu, *config);
-	state.transcoder_enabled = true;
-
-	// The plane is enabled once it has a surface.
-	if (state.stride) {
-		ptl::enable_plane(
-		    gpu, static_cast<regs::Pipe>(pipe_id), config->plane, state.surface, state.stride
-		);
-		state.plane_enabled = true;
-	}
-
-	turn_on_backlight(gpu, *config->edp);
-
+	const auto &state = gpu->pipes[pipe_id];
 	if (state.plane_enabled)
-		ptl::verify(*config, ptl::read_hw_state(gpu, port), ptl::read_display_state(gpu));
+		ptl::verify(*state.config, ptl::read_hw_state(gpu, port), ptl::read_display_state(gpu));
 	return LIL_SUCCESS;
 }
 
