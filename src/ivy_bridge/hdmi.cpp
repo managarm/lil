@@ -48,7 +48,6 @@ LilConnectorInfo get_connector_info(Gpu *gpu, LilConnector *connector) {
 	auto modes = static_cast<LilModeInfo *>(lil_malloc(sizeof(LilModeInfo) * max_modes));
 	memset(modes, 0, sizeof(LilModeInfo) * max_modes);
 
-	// gmbus::read() ORs the data into the buffer.
 	DisplayData edid = {};
 	if (!gmbus::read(
 	        gpu, connector, edid_address, 0, sizeof(edid), reinterpret_cast<uint8_t *>(&edid)

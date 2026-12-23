@@ -150,7 +150,7 @@ bool transfer(
 		for (int i = 0; i < 4; i++) {
 			if (progress == len)
 				break;
-			buf[progress++] |= data >> (8 * i);
+			buf[progress++] = data >> (8 * i);
 		}
 	};
 
@@ -177,6 +177,7 @@ bool transfer(
 		gmbus_command_val |= GMBUS_WRITE;
 
 retry:
+	progress = 0;
 	if (!setup(gpu, con))
 		return false;
 
