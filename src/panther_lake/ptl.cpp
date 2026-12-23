@@ -213,20 +213,22 @@ bool init_gpu(GpuImpl<G> *gpu) {
 		write_panel_delays(gpu, compute_panel_power(gpu->backlight.controller, gpu->panel_delays));
 
 	// The first disable() turns off the firmware's backlight, plane, pipe, port, panel power and
-	// PLL. A panel that the firmware lit from a transcoder other than A stays as it is, as the CRTC
-	// would not turn that transcoder off first; compute_config() rejects every mode then.
+	// PLL.
 	const auto &boot = gpu->boot_state;
-	if (edp && boot.transcoder.value_or(regs::Transcoder::A) == regs::Transcoder::A) {
+	if (edp) {
 		const auto &panel_power = boot.edp->panel_power;
 		gpu->panel_powered = panel_power.on || panel_power.target_on || panel_power.force_vdd;
-		gpu->pll_enabled = boot.pll.pll_requests != 0;
 		gpu->backlight_enabled =
 		    panel_power.backlight
 		    || (gpu->backlight.display_pwm() && boot.edp->backlight.pwm_enabled);
-		auto &pipe = gpu->pipes[std::to_underlying(regs::Pipe::A)];
-		pipe.port_enabled = boot.buffer.enabled;
-		pipe.transcoder_enabled = boot.transcoder.has_value();
-		pipe.plane_enabled = boot.plane.enabled;
+		auto transcoder = boot.transcoder.value_or(port_transcoder(boot.port));
+		gpu->port_state(boot.port) = {
+		    .pll_enabled = boot.pll.pll_requests != 0,
+		    .buffer_enabled = boot.buffer.enabled,
+		    .transcoder = transcoder,
+		    .transcoder_enabled = boot.transcoder.has_value(),
+		};
+		gpu->pipes[std::to_underlying(transcoder)].plane_enabled = boot.plane.enabled;
 	}
 
 	gpu->scanout_needs_flush = true;

@@ -422,14 +422,22 @@ struct ModeConfig {
 struct PipeState {
 	// The configuration of the CRTC that holds the pipe, while it is enabled.
 	std::optional<ModeConfig> config;
-	// Whether port A is enabled with a trained link for the pipe's transcoder.
-	bool port_enabled = false;
-	// Whether the transcoder is enabled, together with its pipe.
-	bool transcoder_enabled = false;
 	// Whether plane 1 is enabled, which takes a CRTC and a surface.
 	bool plane_enabled = false;
 	GpuAddr surface = 0;
 	GpuAddr stride = 0;
+};
+
+// What is enabled of a port, by lil or by the firmware.
+struct PortState {
+	bool pll_enabled = false;
+	// Whether the buffer is enabled, on port A together with the link.
+	bool buffer_enabled = false;
+	// The transcoder that drives the port, which is only valid while the buffer or the transcoder
+	// is enabled. The firmware may have chosen another one than port_transcoder().
+	regs::Transcoder transcoder{};
+	// Whether the transcoder is enabled, together with its pipe.
+	bool transcoder_enabled = false;
 };
 
 // The state of the display as a whole, as read_display_state() reads it back.
@@ -447,8 +455,8 @@ struct DisplayState {
 	// The memory bandwidth or frequency that the firmware demands, which lil leaves as it is.
 	uint16_t qgv_bandwidth = 0;
 	uint8_t qgv_index = 0;
-	// Whether a transcoder runs that does not drive the eDP panel.
-	bool other_transcoders = false;
+	// The transcoders that run without driving the eDP panel, with a bit per transcoder.
+	uint8_t other_transcoders = 0;
 };
 
 // The part of a HwState that only the eDP panel has.
@@ -554,8 +562,6 @@ struct GpuOps<G> : Gpu {
 	ptl::PanelDelays panel_delays{};
 	// Whether the panel has power, which it has while a CRTC on it is enabled.
 	bool panel_powered = false;
-	// Whether port A's PLL runs, which it does while a CRTC on the panel is enabled.
-	bool pll_enabled = false;
 	// Whether the panel gets the fastest link instead of the slowest one that carries the mode.
 	bool use_fastest_link = false;
 	// Whether the backlight is on, which it is while a CRTC on the eDP panel is.
@@ -566,6 +572,9 @@ struct GpuOps<G> : Gpu {
 	ptl::HwState boot_state{};
 
 	std::array<ptl::PipeState, regs::all<regs::Pipe, G>.size()> pipes{};
+	std::array<ptl::PortState, regs::all<regs::Port, G>.size()> ports{};
+
+	ptl::PortState &port_state(regs::Port port) { return ports[std::to_underlying(port)]; }
 
 	void gtt_clear();
 	void gtt_map(uint64_t host, GpuAddr gpu_addr);

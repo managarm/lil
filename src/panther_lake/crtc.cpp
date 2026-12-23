@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <lil/imports.h>
+#include <utility>
 
 #include "src/gpu.hpp"
 #include "src/panther_lake/ptl.hpp"
@@ -68,53 +69,59 @@ void turn_off_backlight(GpuImpl<G> *gpu) {
 	gpu->backlight_enabled = false;
 }
 
-// Turns off what is enabled of the CRTC's backlight, plane, pipe, port, panel power and PLL, in
-// that order. The CRTC has no configuration until a modeset succeeds.
+// Turns off what is enabled of the port's backlight, plane, pipe, buffer, panel power and PLL, in
+// that order, whichever transcoder drives the port. The port's CRTC on pipe_id has no configuration
+// until a modeset succeeds.
 template <Generation G>
     requires GenIn<G, regs::PTL>
-void tear_down(GpuImpl<G> *gpu, unsigned pipe_id) {
-	if (gpu->backlight_enabled)
+void tear_down(GpuImpl<G> *gpu, regs::Port port, unsigned pipe_id) {
+	bool edp = port == regs::Port::A;
+	if (edp && gpu->backlight_enabled)
 		turn_off_backlight(gpu);
 
-	auto &state = gpu->pipes[pipe_id];
-	if (state.plane_enabled) {
-		ptl::disable_plane(gpu, static_cast<regs::Pipe>(pipe_id));
-		state.plane_enabled = false;
-	}
+	auto &state = gpu->port_state(port);
 	if (state.transcoder_enabled) {
-		ptl::disable_pipe(gpu, static_cast<regs::Transcoder>(pipe_id));
+		auto pipe = std::to_underlying(state.transcoder);
+		if (gpu->pipes[pipe].plane_enabled) {
+			ptl::disable_plane(gpu, static_cast<regs::Pipe>(pipe));
+			gpu->pipes[pipe].plane_enabled = false;
+		}
+		ptl::disable_pipe(gpu, state.transcoder);
 		state.transcoder_enabled = false;
 	}
-	if (state.port_enabled) {
-		ptl::disable_port(gpu, static_cast<regs::Transcoder>(pipe_id));
-		state.port_enabled = false;
+	if (state.buffer_enabled) {
+		ptl::disable_port(gpu, state.transcoder);
+		state.buffer_enabled = false;
 	}
-	if (gpu->panel_powered) {
+	if (edp && gpu->panel_powered) {
 		ptl::power_down_panel(gpu, gpu->backlight.controller);
 		gpu->panel_powered = false;
 	}
-	if (gpu->pll_enabled) {
-		ptl::disable_pll(gpu, regs::Port::A);
-		gpu->pll_enabled = false;
+	if (state.pll_enabled) {
+		ptl::disable_pll(gpu, port);
+		state.pll_enabled = false;
 		ptl::request_pm_demand(gpu, ptl::idle_pm_demand(gpu->boot_display));
 	}
-	state.config.reset();
+	gpu->pipes[pipe_id].config.reset();
 }
 
 // Powers the panel up and trains its link. After a failure, tear_down() turns off what is on.
 template <Generation G>
     requires GenIn<G, regs::PTL>
-LilError enable_link(GpuImpl<G> *gpu, unsigned pipe_id, const ptl::ModeConfig &config) {
+LilError enable_link(GpuImpl<G> *gpu, const ptl::ModeConfig &config) {
+	auto &state = gpu->port_state(config.port);
+
 	// Linux powers the panel up before starting the PLL, as Bspec does. Linux: intel_ddi.c,
 	// intel_ddi_pre_pll_enable()
 	ptl::request_pm_demand(gpu, config.pm_demand);
 	gpu->panel_powered = true;
 	ptl::power_up_panel(gpu, config.edp->panel_power);
-	gpu->pll_enabled = true;
+	state.pll_enabled = true;
 	if (auto err = ptl::enable_pll(gpu, config.port, config.pll, config.port_clock);
 	    err != LIL_SUCCESS)
 		return err;
-	gpu->pipes[pipe_id].port_enabled = true;
+	state.transcoder = config.transcoder;
+	state.buffer_enabled = true;
 	return ptl::enable_port(gpu, config);
 }
 
@@ -123,7 +130,7 @@ template <Generation G>
     requires GenIn<G, regs::PTL>
 LilError
 modeset_edp(GpuImpl<G> *gpu, unsigned pipe_id, const LilModeInfo &mode, ptl::ModeConfig config) {
-	auto err = enable_link(gpu, pipe_id, config);
+	auto err = enable_link(gpu, config);
 	if (err != LIL_SUCCESS) {
 		// If the link is already the fastest one, it gets a second try. Linux:
 		// intel_dp_link_training.c, intel_dp_get_link_train_fallback_values()
@@ -133,8 +140,8 @@ modeset_edp(GpuImpl<G> *gpu, unsigned pipe_id, const LilModeInfo &mode, ptl::Mod
 		if (!fastest)
 			return fastest.error();
 		config = *fastest;
-		tear_down(gpu, pipe_id);
-		err = enable_link(gpu, pipe_id, config);
+		tear_down(gpu, config.port, pipe_id);
+		err = enable_link(gpu, config);
 	}
 	// What is on after a failure stays on until disable() turns it off.
 	if (err != LIL_SUCCESS)
@@ -145,7 +152,7 @@ modeset_edp(GpuImpl<G> *gpu, unsigned pipe_id, const LilModeInfo &mode, ptl::Mod
 
 	state.config = config;
 	ptl::enable_pipe(gpu, config);
-	state.transcoder_enabled = true;
+	gpu->port_state(config.port).transcoder_enabled = true;
 
 	// The plane is enabled once it has a surface.
 	if (state.stride) {
@@ -171,7 +178,7 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 
 	// What is still enabled, such as the firmware's configuration when disable() was skipped, is
 	// turned off first, so that the modeset programs everything in full.
-	tear_down(gpu, pipe_id);
+	tear_down(gpu, port, pipe_id);
 
 	if (auto err = modeset_edp(gpu, pipe_id, current_mode, *config); err != LIL_SUCCESS)
 		return err;
@@ -185,7 +192,7 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 template <Generation G>
     requires GenIn<G, regs::PTL>
 void CrtcOps<G>::disable(GpuImpl<G> *gpu) {
-	tear_down(gpu, pipe_id);
+	tear_down(gpu, ptl::connector_port(*connector), pipe_id);
 
 	auto &state = gpu->pipes[pipe_id];
 	// The surface may be freed while the CRTC is off; the next one comes with set_surface().
