@@ -26,20 +26,55 @@ GpuOps<Generation::PantherLake>::check_crtc_modes(size_t, LilCrtc *const *, cons
 
 namespace {
 
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void turn_on_backlight(GpuImpl<G> *gpu, const ptl::EdpConfig &config) {
+	const auto &backlight = config.backlight;
+	if (backlight) {
+		// Keep the firmware's duty cycle, as Linux does. Without one, take the VBT's initial level,
+		// which Linux only logs, or full brightness if the VBT has none.
+		uint32_t period = backlight->period;
+		const auto &boot = *gpu->boot_state.edp;
+		const auto &vbt = gpu->backlight;
+		uint64_t duty;
+		if (boot.backlight.pwm_enabled && boot.backlight_duty && boot.backlight_duty <= period) {
+			duty = boot.backlight_duty;
+		} else {
+			duty = uint64_t{period} * (vbt.level ? vbt.level : 255) / 255;
+		}
+		// The VBT's minimum, of which some are bogus and as high as the maximum. Linux:
+		// intel_backlight.c, get_backlight_min_vbt()
+		uint32_t min_level = std::min<uint32_t>(vbt.min_level, 64);
+		duty = std::max(duty, uint64_t{period} * min_level / 255);
+		ptl::enable_backlight_pwm(gpu, *backlight, static_cast<uint32_t>(duty));
+	}
+	// Backlights that something else controls need the panel power sequencer's enable, too. Linux:
+	// intel_dp.c, intel_edp_backlight_on()
+	ptl::enable_panel_backlight(
+	    gpu, gpu->backlight.controller, uint32_t{gpu->panel_delays.backlight_on} * 100
+	);
+	gpu->backlight_enabled = true;
+}
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void turn_off_backlight(GpuImpl<G> *gpu) {
+	// Linux: intel_dp.c, intel_edp_backlight_off()
+	ptl::disable_panel_backlight(
+	    gpu, gpu->backlight.controller, uint32_t{gpu->panel_delays.backlight_off} * 100
+	);
+	if (gpu->backlight.display_pwm())
+		ptl::disable_backlight_pwm(gpu, gpu->backlight.controller);
+	gpu->backlight_enabled = false;
+}
+
 // Turns off what is enabled of the CRTC's backlight, plane, pipe, port, panel power and PLL, in
 // that order. The CRTC has no configuration until a modeset succeeds.
 template <Generation G>
     requires GenIn<G, regs::PTL>
 void tear_down(GpuImpl<G> *gpu, unsigned pipe_id) {
-	if (gpu->backlight_enabled) {
-		// Linux: intel_dp.c, intel_edp_backlight_off()
-		ptl::disable_panel_backlight(
-		    gpu, gpu->backlight.controller, uint32_t{gpu->panel_delays.backlight_off} * 100
-		);
-		if (gpu->backlight.display_pwm())
-			ptl::disable_backlight_pwm(gpu, gpu->backlight.controller);
-		gpu->backlight_enabled = false;
-	}
+	if (gpu->backlight_enabled)
+		turn_off_backlight(gpu);
 
 	auto &state = gpu->pipes[pipe_id];
 	if (state.plane_enabled) {
@@ -128,31 +163,7 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 		state.plane_enabled = true;
 	}
 
-	const auto &backlight = config->edp->backlight;
-	if (backlight) {
-		// Keep the firmware's duty cycle, as Linux does. Without one, take the VBT's initial level,
-		// which Linux only logs, or full brightness if the VBT has none.
-		uint32_t period = backlight->period;
-		const auto &boot = *gpu->boot_state.edp;
-		const auto &vbt = gpu->backlight;
-		uint64_t duty;
-		if (boot.backlight.pwm_enabled && boot.backlight_duty && boot.backlight_duty <= period) {
-			duty = boot.backlight_duty;
-		} else {
-			duty = uint64_t{period} * (vbt.level ? vbt.level : 255) / 255;
-		}
-		// The VBT's minimum, of which some are bogus and as high as the maximum. Linux:
-		// intel_backlight.c, get_backlight_min_vbt()
-		uint32_t min_level = std::min<uint32_t>(vbt.min_level, 64);
-		duty = std::max(duty, uint64_t{period} * min_level / 255);
-		ptl::enable_backlight_pwm(gpu, *backlight, static_cast<uint32_t>(duty));
-	}
-	// Backlights that something else controls need the panel power sequencer's enable, too. Linux:
-	// intel_dp.c, intel_edp_backlight_on()
-	ptl::enable_panel_backlight(
-	    gpu, gpu->backlight.controller, uint32_t{gpu->panel_delays.backlight_on} * 100
-	);
-	gpu->backlight_enabled = true;
+	turn_on_backlight(gpu, *config->edp);
 
 	if (state.plane_enabled)
 		ptl::verify(*config, ptl::read_hw_state(gpu, port), ptl::read_display_state(gpu));
