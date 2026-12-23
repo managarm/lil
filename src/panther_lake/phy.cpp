@@ -220,6 +220,29 @@ std::expected<uint16_t, LilError> c20_sram_read(GpuImpl<G> *gpu, Port port, uint
 
 template <Generation G>
     requires GenIn<G, regs::PTL>
+LilError c20_sram_write(GpuImpl<G> *gpu, Port port, uint16_t address, uint16_t data) {
+	// Linux: intel_cx0_phy.c, intel_c20_sram_write(). The last write commits the word, so it must
+	// not follow a failed one.
+	const struct {
+		uint16_t reg;
+		uint8_t data;
+		bool committed;
+	} writes[] = {
+	    {c20::sram_write_address_high, static_cast<uint8_t>(address >> 8), false},
+	    {c20::sram_write_address_low, static_cast<uint8_t>(address), false},
+	    {c20::sram_write_data_high, static_cast<uint8_t>(data >> 8), false},
+	    {c20::sram_write_data_low, static_cast<uint8_t>(data), true},
+	};
+	for (const auto &w : writes) {
+		if (auto err = phy_write(gpu, port, PhyLane::Zero, w.reg, w.data, w.committed);
+		    err != LIL_SUCCESS)
+			return err;
+	}
+	return LIL_SUCCESS;
+}
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
 void change_phy_power(GpuImpl<G> *gpu, Port port, uint8_t power_state) {
 	auto mmio = gpu->mmio();
 
@@ -373,6 +396,7 @@ set_signal_levels(GpuImpl<Generation::PantherLake> *, Port, uint8_t, dp_training
 template void program_msgbus_timer(GpuImpl<Generation::PantherLake> *, Port);
 template std::expected<uint16_t, LilError>
 c20_sram_read(GpuImpl<Generation::PantherLake> *, Port, uint16_t);
+template LilError c20_sram_write(GpuImpl<Generation::PantherLake> *, Port, uint16_t, uint16_t);
 template void change_phy_power(GpuImpl<Generation::PantherLake> *, Port, uint8_t);
 template LilError begin_phy_access(GpuImpl<Generation::PantherLake> *, Port);
 template std::expected<PhyTx, LilError> read_phy_tx(GpuImpl<Generation::PantherLake> *, Port);

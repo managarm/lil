@@ -289,6 +289,10 @@ struct Pll {
 // Registers of the C20 PHY on its message bus. Linux: intel_cx0_phy_regs.h
 namespace c20 {
 
+// RAWLANEAONX_DIG_TX_MPLLB_CAL_DONE_BANK: SRAM words that mark PLL B's calibration as done.
+inline constexpr uint16_t mpllb_cal_done_bank = 0x303D;
+inline constexpr unsigned num_cal_done_banks = 4;
+
 // The registers through which the PHY's SRAM is accessed, a 16-bit word at a time.
 inline constexpr uint16_t sram_write_address_low = 0xC02;
 inline constexpr uint16_t sram_write_address_high = 0xC03;
@@ -797,10 +801,14 @@ LilError phy_modify(
     bool committed
 );
 
-// Reads a word of the SRAM of the port's C20 PHY.
+// Accesses a word of the SRAM of the port's C20 PHY.
 template <Generation G>
     requires GenIn<G, regs::PTL>
 std::expected<uint16_t, LilError> c20_sram_read(GpuImpl<G> *gpu, regs::Port port, uint16_t address);
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError c20_sram_write(GpuImpl<G> *gpu, regs::Port port, uint16_t address, uint16_t data);
 
 // Changes the power state of both lanes of the port's PHY.
 template <Generation G>

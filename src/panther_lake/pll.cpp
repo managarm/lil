@@ -20,11 +20,16 @@ namespace {
 
 constexpr unsigned num_tx = 4;
 
+// Linux: intel_cx0_phy.c, intel_c20_pll_program()
+constexpr uint64_t cal_done_delay_us = 4000;
+
 // The power states of the PHY's lanes. Linux: intel_cx0_phy_regs.h, XELPDP_P0_STATE_ACTIVE,
-// XELPDP_P2_STATE_READY (also XELPDP_P2_STATE_RESET) and XELPDP_P2PG_STATE_DISABLE
+// XELPDP_P2_STATE_READY (also XELPDP_P2_STATE_RESET), XELPDP_P2PG_STATE_DISABLE and
+// XELPDP_P4PG_STATE_DISABLE
 constexpr uint8_t state_p0 = 0x0;
 constexpr uint8_t state_p2 = 0x2;
 constexpr uint8_t state_p2pg = 0x9;
+constexpr uint8_t state_p4pg = 0xC;
 
 // Linux: intel_cx0_phy_regs.h
 constexpr uint64_t soc_ready_timeout_us = 100;
@@ -103,10 +108,10 @@ void reset_lanes(GpuImpl<G> *gpu, Port port, const ptl::PllConfig &config) {
 		);
 }
 
-// Writes the PHY's PLL registers and turns off the transmitters that the link does not use. Linux:
-// intel_cx0_phy.c, intel_c10_pll_program() and intel_cx0_program_phy_lane()
+// Writes a C10 PHY's PLL registers and turns off the transmitters that the link does not use.
+// Linux: intel_cx0_phy.c, intel_c10_pll_program() and intel_cx0_program_phy_lane()
 template <Generation G>
-LilError write_phy_config(GpuImpl<G> *gpu, Port port, const ptl::PllConfig &config) {
+LilError write_c10_config(GpuImpl<G> *gpu, Port port, const ptl::PllConfig &config) {
 	namespace cx0 = ptl::cx0;
 	namespace c10 = ptl::c10;
 	const auto &c10_pll = *config.c10;
@@ -147,6 +152,66 @@ LilError write_phy_config(GpuImpl<G> *gpu, Port port, const ptl::PllConfig &conf
 		);
 	for (auto lane : regs::all<PhyLane, G>)
 		modify(lane, c10::vdr_control1, 0, c10::control_update_cfg);
+	return err;
+}
+
+// The same for a C20 PHY, whose configuration lies in its SRAM. Linux: intel_cx0_phy.c,
+// intel_c20_pll_program() and intel_cx0_program_phy_lane()
+template <Generation G>
+LilError write_c20_config(GpuImpl<G> *gpu, Port port, const ptl::PllConfig &config) {
+	namespace cx0 = ptl::cx0;
+	namespace c20 = ptl::c20;
+	const auto &pll = *config.c20;
+
+	// The new configuration goes into the context that the PHY does not use.
+	auto serdes_rate = ptl::phy_read(gpu, port, PhyLane::Zero, c20::vdr_serdes_rate);
+	if (!serdes_rate)
+		return serdes_rate.error();
+	bool use_b = !(*serdes_rate & c20::serdes_context_b);
+	const auto &context = use_b ? c20::context_b : c20::context_a;
+
+	LilError err = LIL_SUCCESS;
+	auto note = [&](LilError result) {
+		if (err == LIL_SUCCESS)
+			err = result;
+	};
+	auto write_words = [&](uint16_t address, const auto &words) {
+		for (auto word : words)
+			note(ptl::c20_sram_write(gpu, port, address--, word));
+	};
+	auto modify = [&](PhyLane lane, uint16_t address, uint8_t clear, uint8_t set) {
+		note(ptl::phy_modify(gpu, port, lane, address, clear, set, true));
+	};
+	auto modify_both = [&](uint16_t address, uint8_t clear, uint8_t set) {
+		for (auto lane : regs::all<PhyLane, G>)
+			modify(lane, address, clear, set);
+	};
+
+	// Calibrate the PLL anew, in case that the PHY ran another protocol before.
+	for (unsigned i = 0; i < c20::num_cal_done_banks; i++)
+		note(ptl::c20_sram_write(gpu, port, c20::mpllb_cal_done_bank + i, 0));
+	lil_usleep(cal_done_delay_us);
+
+	write_words(context.tx, pll.tx);
+	write_words(context.cmn, pll.cmn);
+	write_words(context.mpllb, pll.mpllb);
+	modify_both(cx0::vdr_custom_width, cx0::custom_width_mask, pll.custom_width);
+	modify_both(c20::vdr_serdes_rate, c20::serdes_rate_mask, pll.serdes_rate);
+	modify_both(c20::vdr_hdmi_rate, c20::hdmi_rate_mask, pll.hdmi_rate);
+	// The PHY must not switch to a context that was not written in full.
+	if (err != LIL_SUCCESS)
+		return err;
+	modify_both(
+	    c20::vdr_serdes_rate, c20::serdes_context_b, use_b ? c20::serdes_context_b : uint8_t{0}
+	);
+
+	for (unsigned ln = 0; ln < num_tx; ln++)
+		modify(
+		    static_cast<PhyLane>(ln / 2),
+		    cx0::tx_control2(ln),
+		    cx0::control2_disable_tx,
+		    config.disabled_tx & (1 << ln) ? cx0::control2_disable_tx : 0
+		);
 	return err;
 }
 
@@ -394,7 +459,9 @@ LilError enable_pll(GpuImpl<G> *gpu, Port port, const PllConfig &config, uint32_
 	);
 	reset_lanes(gpu, port, config);
 	change_phy_power(gpu, port, config.ready_state);
-	if (auto err = write_phy_config(gpu, port, config); err != LIL_SUCCESS) {
+	auto err =
+	    config.c20 ? write_c20_config(gpu, port, config) : write_c10_config(gpu, port, config);
+	if (err != LIL_SUCCESS) {
 		lil_log(ERROR, "ptl: configuring port %s's PHY failed\n", port_name(port));
 		return err;
 	}
@@ -422,9 +489,9 @@ template <Generation G>
 void disable_pll(GpuImpl<G> *gpu, Port port) {
 	auto mmio = gpu->mmio();
 
-	// Linux: intel_cx0_phy.c, intel_cx0pll_disable()
+	// Linux: intel_cx0_phy.c, intel_cx0pll_disable() and cx0_power_control_disable_val()
 	program_msgbus_timer(gpu, port);
-	change_phy_power(gpu, port, state_p2pg);
+	change_phy_power(gpu, port, port == Port::A ? state_p2pg : state_p4pg);
 	regs::modify<PORT_CLOCK_CTL>(
 	    mmio,
 	    port,
