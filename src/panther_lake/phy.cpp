@@ -380,6 +380,14 @@ LilError set_signal_levels(GpuImpl<G> *gpu, Port port, uint8_t lanes, dp_trainin
 	return err;
 }
 
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError set_hdmi_signal_levels(GpuImpl<G> *gpu, Port port, uint8_t lanes) {
+	// Linux: intel_ddi_buf_trans.c, _mtl_c20_trans_hdmi, whose first entry Linux always uses
+	program_msgbus_timer(gpu, port);
+	return write_tx_levels(gpu, port, lanes, {.vswing = 48, .pre_cursor = 0, .post_cursor = 0});
+}
+
 void log_phy_tx(const PhyTx &tx) {
 	lil_log(
 	    INFO,
@@ -405,6 +413,7 @@ void log_phy_tx(const PhyTx &tx) {
 
 template LilError
 set_signal_levels(GpuImpl<Generation::PantherLake> *, Port, uint8_t, dp_training::Drive);
+template LilError set_hdmi_signal_levels(GpuImpl<Generation::PantherLake> *, Port, uint8_t);
 template void program_msgbus_timer(GpuImpl<Generation::PantherLake> *, Port);
 template std::expected<uint16_t, LilError>
 c20_sram_read(GpuImpl<Generation::PantherLake> *, Port, uint16_t);

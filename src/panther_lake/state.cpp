@@ -820,7 +820,8 @@ compute_config(GpuImpl<G> *gpu, Port port, const LilModeInfo &mode) {
 			break;
 	}
 
-	// Linux: intel_ddi.c, intel_ddi_init_dp_buf_reg() and mtl_port_buf_ctl_program()
+	// Linux: intel_ddi.c, intel_ddi_init_dp_buf_reg() and mtl_port_buf_ctl_program(), for HDMI
+	// intel_ddi_enable_hdmi()
 	config.buffer = {
 	    .enabled = true,
 	    .d2d = true,

@@ -117,6 +117,22 @@ void log_sink(const ptl::HdmiSink &sink) {
 		lil_log(WARNING, "ptl: the HDMI sink has no mode up to %u kHz\n", max_tmds_clock.kHz());
 }
 
+template <Generation G>
+void disable_packets(regs::Mmio<G> mmio, Transcoder transcoder) {
+	regs::modify<TRANSCODER_DIP_CTL>(
+	    mmio,
+	    transcoder,
+	    TRANSCODER_DIP_CTL::DrmEnable{false},
+	    TRANSCODER_DIP_CTL::AdaptiveSyncEnable{false},
+	    TRANSCODER_DIP_CTL::VscEnable{false},
+	    TRANSCODER_DIP_CTL::GcpEnable{false},
+	    TRANSCODER_DIP_CTL::AviEnable{false},
+	    TRANSCODER_DIP_CTL::VendorEnable{false},
+	    TRANSCODER_DIP_CTL::GmpEnable{false},
+	    TRANSCODER_DIP_CTL::SpdEnable{false}
+	);
+}
+
 } // namespace
 
 namespace ptl {
@@ -241,5 +257,59 @@ bool verify_hdmi(const HdmiConfig &config, const HdmiConfig &state) {
 	}
 	return same;
 }
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void prepare_hdmi_transcoder(GpuImpl<G> *gpu, const ModeConfig &config) {
+	auto mmio = gpu->mmio();
+	auto transcoder = config.transcoder;
+	const auto &hdmi = *config.hdmi;
+
+	// Linux: intel_ddi.c, intel_ddi_pre_enable_hdmi(), after the PLL
+	regs::write<TRANSCODER_CLK_SEL>(mmio, transcoder, TRANSCODER_CLK_SEL::Phy{config.clock_phy});
+
+	// Linux: intel_hdmi.c, hsw_set_infoframes() and hsw_write_infoframe()
+	disable_packets(mmio, transcoder);
+	if (hdmi.gcp_enabled) {
+		regs::write<TRANSCODER_DIP_GCP>(
+		    mmio, transcoder, regs::Value<TRANSCODER_DIP_GCP, G>{hdmi.gcp}
+		);
+		regs::modify<TRANSCODER_DIP_CTL>(mmio, transcoder, TRANSCODER_DIP_CTL::GcpEnable{true});
+	}
+	if (hdmi.avi_enabled) {
+		[&]<size_t... N>(std::index_sequence<N...>) {
+			(regs::write<TRANSCODER_DIP_AVI_DATA<N>>(
+			     mmio, transcoder, typename TRANSCODER_DIP_AVI_DATA<N>::Data{hdmi.avi[N]}
+			 ),
+			 ...);
+		}(std::make_index_sequence<std::tuple_size_v<avi::Infoframe>>{});
+		regs::modify<TRANSCODER_DIP_CTL>(mmio, transcoder, TRANSCODER_DIP_CTL::AviEnable{true});
+	}
+}
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void enable_hdmi_port(GpuImpl<G> *gpu, const ModeConfig &config) {
+	// Linux: intel_ddi.c, intel_ddi_enable_hdmi()
+	enable_d2d_link(gpu, config.port);
+	if (set_hdmi_signal_levels(gpu, config.port, config.lanes) != LIL_SUCCESS)
+		lil_log(WARNING, "ptl: setting the drive levels of HDMI failed\n");
+	enable_port_buffer(gpu, config.port, config.buffer);
+}
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void disable_hdmi_port(GpuImpl<G> *gpu, Transcoder transcoder) {
+	auto mmio = gpu->mmio();
+
+	// Linux: intel_ddi.c, intel_ddi_post_disable_hdmi(), without the PLL
+	disable_packets(mmio, transcoder);
+	disable_port_buffer(gpu, regs::Port::Tc1);
+	regs::write<TRANSCODER_CLK_SEL>(mmio, transcoder, regs::Value<TRANSCODER_CLK_SEL, G>{});
+}
+
+template void prepare_hdmi_transcoder(GpuImpl<Generation::PantherLake> *, const ModeConfig &);
+template void enable_hdmi_port(GpuImpl<Generation::PantherLake> *, const ModeConfig &);
+template void disable_hdmi_port(GpuImpl<Generation::PantherLake> *, Transcoder);
 
 } // namespace ptl

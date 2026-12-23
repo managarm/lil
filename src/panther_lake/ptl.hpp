@@ -860,6 +860,11 @@ template <Generation G>
 LilError
 set_signal_levels(GpuImpl<G> *gpu, regs::Port port, uint8_t lanes, dp_training::Drive drive);
 
+// Programs the transmitters of the port's C20 PHY for TMDS.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError set_hdmi_signal_levels(GpuImpl<G> *gpu, regs::Port port, uint8_t lanes);
+
 template <Generation G>
     requires GenIn<G, regs::PTL>
 PllConfig read_pll(GpuImpl<G> *gpu, regs::Port port);
@@ -1056,7 +1061,24 @@ template <Generation G>
     requires GenIn<G, regs::PTL>
 void disable_port(GpuImpl<G> *gpu, regs::Transcoder transcoder);
 
-// Enables the transcoder and pipe of config on port A's trained link, without planes.
+// Connects the disabled transcoder of config to its port, whose PLL runs, and sets up its packets.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void prepare_hdmi_transcoder(GpuImpl<G> *gpu, const ModeConfig &config);
+
+// Enables the HDMI port, whose transcoder runs.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void enable_hdmi_port(GpuImpl<G> *gpu, const ModeConfig &config);
+
+// Disables the HDMI port and undoes prepare_hdmi_transcoder() for the transcoder, which is
+// disabled.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void disable_hdmi_port(GpuImpl<G> *gpu, regs::Transcoder transcoder);
+
+// Enables the transcoder and pipe of config, without planes, on port A's trained link or after
+// prepare_hdmi_transcoder().
 template <Generation G>
     requires GenIn<G, regs::PTL>
 void enable_pipe(GpuImpl<G> *gpu, const ModeConfig &config);

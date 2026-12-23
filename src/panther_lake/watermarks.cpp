@@ -520,7 +520,7 @@ compute_watermarks(const ModeConfig &config, const DisplayState &display, DdbRan
 			break;
 		cursor_size = cursor_level.min_ddb_alloc;
 	}
-	// 32 blocks while a single pipe is active.
+	// Linux only takes 8 blocks while several pipes are active, which hardly matters to plane 1.
 	cursor_size = std::max<uint32_t>(cursor_size, 32);
 
 	// Plane 1 gets the rest of the pipe's blocks. Linux: skl_watermark.c,

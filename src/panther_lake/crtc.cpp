@@ -115,7 +115,10 @@ void tear_down(GpuImpl<G> *gpu, regs::Port port, unsigned pipe_id) {
 		state.transcoder_enabled = false;
 	}
 	if (state.buffer_enabled) {
-		ptl::disable_port(gpu, state.transcoder);
+		if (edp)
+			ptl::disable_port(gpu, state.transcoder);
+		else
+			ptl::disable_hdmi_port(gpu, state.transcoder);
 		state.buffer_enabled = false;
 	}
 	if (edp && gpu->panel_powered) {
@@ -206,10 +209,11 @@ modeset_edp(GpuImpl<G> *gpu, unsigned pipe_id, const LilModeInfo &mode, ptl::Mod
 	return LIL_SUCCESS;
 }
 
-// HDMI's part of a modeset. After a failure, tear_down() turns off what is on.
+// HDMI's part of a modeset, which enables the port once the pipe runs. After a failure, tear_down()
+// turns off what is on.
 template <Generation G>
     requires GenIn<G, regs::PTL>
-LilError modeset_hdmi(GpuImpl<G> *gpu, const ptl::ModeConfig &config) {
+LilError modeset_hdmi(GpuImpl<G> *gpu, unsigned pipe_id, const ptl::ModeConfig &config) {
 	auto &state = gpu->port_state(config.port);
 
 	raise_pm_demand(gpu, config);
@@ -221,15 +225,13 @@ LilError modeset_hdmi(GpuImpl<G> *gpu, const ptl::ModeConfig &config) {
 	    err != LIL_SUCCESS)
 		return err;
 
-	// lil does not drive the port and the pipe yet.
-	auto typec = ptl::read_typec(gpu->mmio());
-	auto pll = ptl::read_pll(gpu, config.port);
-	ptl::log_typec(typec);
-	ptl::log_pll(config.port, pll);
-	bool same = ptl::verify_typec(typec);
-	if (ptl::verify_pll(config.pll, pll) && same)
-		lil_log(INFO, "ptl: port TC1's PHY and PLL are set up as computed\n");
-	return LIL_UNSUPPORTED;
+	state.transcoder = config.transcoder;
+	state.buffer_enabled = true;
+	ptl::prepare_hdmi_transcoder(gpu, config);
+	start_pipe(gpu, pipe_id, config);
+	ptl::enable_hdmi_port(gpu, config);
+	show_surface(gpu, pipe_id);
+	return LIL_SUCCESS;
 }
 
 } // namespace
@@ -247,7 +249,7 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	tear_down(gpu, port, pipe_id);
 
 	auto err = port == regs::Port::A ? modeset_edp(gpu, pipe_id, current_mode, *config)
-	                                 : modeset_hdmi(gpu, *config);
+	                                 : modeset_hdmi(gpu, pipe_id, *config);
 	if (err != LIL_SUCCESS) {
 		// A PLL without an active pipe would not count towards the PM demand of later modesets.
 		tear_down(gpu, port, pipe_id);
