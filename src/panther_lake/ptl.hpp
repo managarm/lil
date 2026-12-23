@@ -407,15 +407,22 @@ struct ModeConfig {
 	// The clock of the port's PHY in kHz: the symbol clock of a DisplayPort link.
 	uint32_t port_clock = 0;
 	PllConfig pll;
-	PmDemand pm_demand;
-	// The latency that package C-states may have, in us.
-	uint16_t pkgc_latency = 0;
 	BufferConfig buffer;
 	PipeConfig pipe;
 	Watermarks wm;
 	PlaneConfig plane;
 	// Has a value for port A.
 	std::optional<EdpConfig> edp;
+};
+
+// The configurations of the active pipes, or nullptr.
+using ActiveConfigs = std::array<const ModeConfig *, regs::index_count<regs::Pipe>>;
+
+// What lil programs of the display as a whole, which the active pipes determine together.
+struct DisplayConfig {
+	PmDemand pm_demand;
+	// The latency that package C-states may have, in us.
+	uint16_t pkgc_latency = 0;
 };
 
 // What lil has programmed into a pipe.
@@ -570,6 +577,8 @@ struct GpuOps<G> : Gpu {
 	// The state that the firmware left the hardware in, boot_state that of port A.
 	ptl::DisplayState boot_display{};
 	ptl::HwState boot_state{};
+	// The last PM demand that was submitted, at first by the firmware.
+	ptl::PmDemand pm_demand{};
 
 	std::array<ptl::PipeState, regs::all<regs::Pipe, G>.size()> pipes{};
 	std::array<ptl::PortState, regs::all<regs::Port, G>.size()> ports{};
@@ -714,12 +723,15 @@ template <Generation G>
     requires GenIn<G, regs::PTL>
 void read_pm_demand(regs::Mmio<G> mmio, DisplayState &state);
 
-// The demand of a pipe on port A with a link of rate kHz, or without that pipe. If the firmware
-// left other transcoders running, as boot has them, it does not fall below the firmware's demand.
-PmDemand compute_pm_demand(const DisplayState &boot, uint32_t rate);
-PmDemand idle_pm_demand(const DisplayState &boot);
+// The demand of the active pipes. If the firmware left other transcoders running, as boot has them,
+// it does not fall below the firmware's demand.
+PmDemand compute_pm_demand(const DisplayState &boot, const ActiveConfigs &active);
 
-// Submits demand to the SoC's power management and waits until it is met.
+// The demand that meets both.
+PmDemand max_pm_demand(const PmDemand &a, const PmDemand &b);
+
+// Submits demand to the SoC's power management, unless it is the last one, and waits until it is
+// met.
 template <Generation G>
     requires GenIn<G, regs::PTL>
 void request_pm_demand(GpuImpl<G> *gpu, const PmDemand &demand);
@@ -789,7 +801,7 @@ std::optional<Watermarks>
 compute_watermarks(const ModeConfig &config, const DisplayState &display, DdbRange pipe_ddb);
 
 // The latency that package C-states may have while a pipe with this line time, in units of
-// 0.125 us, is active.
+// 0.125 us, is active, or without an active pipe if it is 0.
 uint16_t compute_pkgc_latency(const DisplayState &display, uint16_t linetime);
 
 // The configuration of the port's CRTC for mode.
@@ -798,8 +810,21 @@ template <Generation G>
 std::expected<ModeConfig, LilError>
 compute_config(GpuImpl<G> *gpu, regs::Port port, const LilModeInfo &mode);
 
+// The configurations of the pipes that lil runs.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+ActiveConfigs active_configs(const GpuImpl<G> *gpu);
+
+DisplayConfig compute_display_config(const DisplayState &boot, const ActiveConfigs &active);
+
 // Logs every field in which the hardware's state differs from config; true if there is none.
-bool verify(const ModeConfig &config, const HwState &state, const DisplayState &display);
+bool verify(const ModeConfig &config, const HwState &state);
+bool verify_display(const DisplayConfig &config, const DisplayState &state);
+
+// Reads the state of the active pipe with config and of the display back, and verifies them.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void verify_modeset(GpuImpl<G> *gpu, const ModeConfig &config);
 
 // Writes TRANS_DDI_FUNC_CTL for config, which enables the transcoder's DDI function if enable.
 template <Generation G>
@@ -835,6 +860,11 @@ void disable_port(GpuImpl<G> *gpu, regs::Transcoder transcoder);
 template <Generation G>
     requires GenIn<G, regs::PTL>
 void enable_pipe(GpuImpl<G> *gpu, const ModeConfig &config);
+
+// Lets package C-states have the latency that the active pipes allow.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void write_pkgc_latency(GpuImpl<G> *gpu);
 
 // Disables the transcoder and pipe, whose planes are already disabled, and deselects its port.
 template <Generation G>

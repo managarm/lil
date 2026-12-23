@@ -784,7 +784,6 @@ compute_config(GpuImpl<G> *gpu, Port port, const LilModeInfo &mode) {
 		case Port::Tc1:
 			return std::unexpected(LIL_UNSUPPORTED);
 	}
-	config.pm_demand = compute_pm_demand(display, config.port_clock);
 
 	// Linux: intel_ddi.c, intel_ddi_init_dp_buf_reg() and mtl_port_buf_ctl_program()
 	config.buffer = {
@@ -845,14 +844,44 @@ compute_config(GpuImpl<G> *gpu, Port port, const LilModeInfo &mode) {
 	if (!wm)
 		return std::unexpected(LIL_UNSUPPORTED);
 	config.wm = *wm;
-	config.pkgc_latency = compute_pkgc_latency(display, wm->linetime);
 	return config;
 }
 
 template std::expected<ModeConfig, LilError>
 compute_config(GpuImpl<Generation::PantherLake> *, Port, const LilModeInfo &);
 
-bool verify(const ModeConfig &config, const HwState &state, const DisplayState &display) {
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+ActiveConfigs active_configs(const GpuImpl<G> *gpu) {
+	ActiveConfigs active{};
+	for (size_t i = 0; i < gpu->pipes.size(); i++) {
+		if (gpu->pipes[i].config)
+			active[i] = &*gpu->pipes[i].config;
+	}
+	return active;
+}
+
+template ActiveConfigs active_configs(const GpuImpl<Generation::PantherLake> *);
+
+DisplayConfig compute_display_config(const DisplayState &boot, const ActiveConfigs &active) {
+	// The longest line time counts, to a multiple of which the latency is rounded up. Linux:
+	// skl_watermark.c, intel_program_dpkgc_latency()
+	uint16_t linetime = 0;
+	for (const auto *config : active) {
+		if (config)
+			linetime = std::max(linetime, config->wm.linetime);
+	}
+	uint16_t pkgc_latency = compute_pkgc_latency(boot, linetime);
+	// The firmware's limit also covers the transcoders that it left running.
+	if (boot.other_transcoders)
+		pkgc_latency = std::min(pkgc_latency, boot.pkgc_latency);
+	return {
+	    .pm_demand = compute_pm_demand(boot, active),
+	    .pkgc_latency = pkgc_latency,
+	};
+}
+
+bool verify(const ModeConfig &config, const HwState &state) {
 	if (!state.transcoder) {
 		lil_log(WARNING, "ptl: verify: no transcoder drives port %s\n", port_name(state.port));
 		return false;
@@ -904,14 +933,6 @@ bool verify(const ModeConfig &config, const HwState &state, const DisplayState &
 	check("port clock", config.port_clock, state.port_clock);
 	if (!verify_pll(config.pll, state.pll))
 		same = false;
-	const auto &cpm = config.pm_demand;
-	const auto &spm = display.pm_demand;
-	check("PM demand voltage index", cpm.voltage_index, spm.voltage_index);
-	check("PM demand pipes", cpm.pipes, spm.pipes);
-	check("PM demand PHYs", cpm.phys, spm.phys);
-	check("PM demand PLLs", cpm.plls, spm.plls);
-	check("PM demand CDCLK", cpm.cdclk, spm.cdclk);
-	check("PM demand DDI clock", cpm.ddi_clock, spm.ddi_clock);
 	check("port bpc", config.bpc, state.bpc);
 	check("pipe bpc", config.bpc, state.pipe_bpc);
 
@@ -946,7 +967,6 @@ bool verify(const ModeConfig &config, const HwState &state, const DisplayState &
 	check("output CSC", cfg.output_csc, hw.output_csc);
 	if (!verify_watermarks(config.wm, state.wm))
 		same = false;
-	check("package C-state latency", config.pkgc_latency, display.pkgc_latency);
 
 	const auto &cp = config.plane;
 	const auto &sp = state.plane;
@@ -1013,5 +1033,36 @@ bool verify(const ModeConfig &config, const HwState &state, const DisplayState &
 	}
 	return same;
 }
+
+bool verify_display(const DisplayConfig &config, const DisplayState &state) {
+	bool same = true;
+	auto check = [&](const char *name, unsigned computed, unsigned actual) {
+		if (computed == actual)
+			return;
+		lil_log(WARNING, "ptl: verify: %s is %u instead of %u\n", name, actual, computed);
+		same = false;
+	};
+	const auto &cpm = config.pm_demand;
+	const auto &spm = state.pm_demand;
+	check("PM demand voltage index", cpm.voltage_index, spm.voltage_index);
+	check("PM demand pipes", cpm.pipes, spm.pipes);
+	check("PM demand PHYs", cpm.phys, spm.phys);
+	check("PM demand PLLs", cpm.plls, spm.plls);
+	check("PM demand CDCLK", cpm.cdclk, spm.cdclk);
+	check("PM demand DDI clock", cpm.ddi_clock, spm.ddi_clock);
+	check("package C-state latency", config.pkgc_latency, state.pkgc_latency);
+	return same;
+}
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void verify_modeset(GpuImpl<G> *gpu, const ModeConfig &config) {
+	verify(config, read_hw_state(gpu, config.port));
+	verify_display(
+	    compute_display_config(gpu->boot_display, active_configs(gpu)), read_display_state(gpu)
+	);
+}
+
+template void verify_modeset(GpuImpl<Generation::PantherLake> *, const ModeConfig &);
 
 } // namespace ptl

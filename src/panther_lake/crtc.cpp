@@ -69,6 +69,27 @@ void turn_off_backlight(GpuImpl<G> *gpu) {
 	gpu->backlight_enabled = false;
 }
 
+// Requests the PM demand of the active pipes, after one was enabled or disabled.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void request_active_pm_demand(GpuImpl<G> *gpu) {
+	ptl::request_pm_demand(
+	    gpu, ptl::compute_pm_demand(gpu->boot_display, ptl::active_configs(gpu))
+	);
+}
+
+// Raises the PM demand to what the pipe of config needs in addition to the active ones, without
+// lowering it before the pipe is enabled. Linux: intel_pmdemand.c,
+// intel_pmdemand_pre_plane_update()
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void raise_pm_demand(GpuImpl<G> *gpu, const ptl::ModeConfig &config) {
+	auto active = ptl::active_configs(gpu);
+	active[std::to_underlying(config.transcoder)] = &config;
+	auto demand = ptl::compute_pm_demand(gpu->boot_display, active);
+	ptl::request_pm_demand(gpu, ptl::max_pm_demand(gpu->pm_demand, demand));
+}
+
 // Turns off what is enabled of the port's backlight, plane, pipe, buffer, panel power and PLL, in
 // that order, whichever transcoder drives the port. The port's CRTC on pipe_id has no configuration
 // until a modeset succeeds.
@@ -76,6 +97,7 @@ template <Generation G>
     requires GenIn<G, regs::PTL>
 void tear_down(GpuImpl<G> *gpu, regs::Port port, unsigned pipe_id) {
 	bool edp = port == regs::Port::A;
+	gpu->pipes[pipe_id].config.reset();
 	if (edp && gpu->backlight_enabled)
 		turn_off_backlight(gpu);
 
@@ -87,6 +109,7 @@ void tear_down(GpuImpl<G> *gpu, regs::Port port, unsigned pipe_id) {
 			gpu->pipes[pipe].plane_enabled = false;
 		}
 		ptl::disable_pipe(gpu, state.transcoder);
+		ptl::write_pkgc_latency(gpu);
 		state.transcoder_enabled = false;
 	}
 	if (state.buffer_enabled) {
@@ -100,9 +123,8 @@ void tear_down(GpuImpl<G> *gpu, regs::Port port, unsigned pipe_id) {
 	if (state.pll_enabled) {
 		ptl::disable_pll(gpu, port);
 		state.pll_enabled = false;
-		ptl::request_pm_demand(gpu, ptl::idle_pm_demand(gpu->boot_display));
+		request_active_pm_demand(gpu);
 	}
-	gpu->pipes[pipe_id].config.reset();
 }
 
 // Powers the panel up and trains its link. After a failure, tear_down() turns off what is on.
@@ -113,7 +135,7 @@ LilError enable_link(GpuImpl<G> *gpu, const ptl::ModeConfig &config) {
 
 	// Linux powers the panel up before starting the PLL, as Bspec does. Linux: intel_ddi.c,
 	// intel_ddi_pre_pll_enable()
-	ptl::request_pm_demand(gpu, config.pm_demand);
+	raise_pm_demand(gpu, config);
 	gpu->panel_powered = true;
 	ptl::power_up_panel(gpu, config.edp->panel_power);
 	state.pll_enabled = true;
@@ -153,6 +175,7 @@ modeset_edp(GpuImpl<G> *gpu, unsigned pipe_id, const LilModeInfo &mode, ptl::Mod
 	state.config = config;
 	ptl::enable_pipe(gpu, config);
 	gpu->port_state(config.port).transcoder_enabled = true;
+	ptl::write_pkgc_latency(gpu);
 
 	// The plane is enabled once it has a surface.
 	if (state.stride) {
@@ -183,9 +206,11 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	if (auto err = modeset_edp(gpu, pipe_id, current_mode, *config); err != LIL_SUCCESS)
 		return err;
 
+	request_active_pm_demand(gpu);
+
 	const auto &state = gpu->pipes[pipe_id];
 	if (state.plane_enabled)
-		ptl::verify(*state.config, ptl::read_hw_state(gpu, port), ptl::read_display_state(gpu));
+		ptl::verify_modeset(gpu, *state.config);
 	return LIL_SUCCESS;
 }
 

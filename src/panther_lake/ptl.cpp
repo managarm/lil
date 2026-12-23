@@ -55,7 +55,13 @@ void verify_boot_state(GpuImpl<G> *gpu) {
 		    modes[i].vactive,
 		    modes[i].clock
 		);
-		if (ptl::verify(*config, state, gpu->boot_display))
+		ptl::ActiveConfigs active{};
+		active[std::to_underlying(config->transcoder)] = &*config;
+		bool same = ptl::verify(*config, state);
+		if (ptl::verify_display(
+		        ptl::compute_display_config(gpu->boot_display, active), gpu->boot_display
+		    )
+		    && same)
 			lil_log(INFO, "ptl: the firmware's state matches the computed configuration\n");
 		return;
 	}
@@ -175,6 +181,7 @@ bool init_gpu(GpuImpl<G> *gpu) {
 	}
 
 	gpu->boot_display = read_display_state(gpu);
+	gpu->pm_demand = gpu->boot_display.pm_demand;
 	gpu->boot_state = read_hw_state(gpu, regs::Port::A);
 	// Linux: intel_ddi.c, intel_ddi_init()
 	gpu->edp.lane_reversal |= gpu->boot_state.buffer.reversal;
