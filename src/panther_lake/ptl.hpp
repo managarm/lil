@@ -2,6 +2,7 @@
 
 #include <array>
 #include <expected>
+#include <lil/imports.h>
 #include <lil/intel.h>
 #include <optional>
 #include <span>
@@ -10,13 +11,18 @@
 #include "regs/cpu_display.hpp"
 #include "regs/mmio.hpp"
 #include "regs/pch_display.hpp"
+#include "regs/pica.hpp"
 #include "src/base.hpp"
 #include "src/dp-aux.hpp"
+#include "src/dp-link-training.hpp"
 
 namespace ptl {
 
 // Port A as TRANSCODER_DDI_FUNC_CTL selects it.
 inline constexpr uint8_t trans_ddi_port_a = 1;
+
+// MAX_LINK_RATE and LINK_BW_SET count the link rate in 0.27 Gbps, i.e. the symbol clock in 27 MHz.
+inline constexpr uint32_t link_bw_unit = 27'000;
 
 // The timings of a transcoder, in pixels and lines (not minus 1).
 struct Timings {
@@ -177,6 +183,84 @@ struct Watermarks {
 	bool operator==(const Watermarks &) const = default;
 };
 
+// Registers of the C10 PHY on its message bus. Linux: intel_cx0_phy_regs.h
+namespace c10 {
+
+// PHY_C10_VDR_CONTROL(1): message bus access to the PHY's other registers, and the update of
+// their configuration.
+inline constexpr uint16_t vdr_control1 = 0xC70;
+inline constexpr uint8_t control_msgbus_access = 1 << 2;
+inline constexpr uint8_t control_master_lane = 1 << 1;
+inline constexpr uint8_t control_update_cfg = 1 << 0;
+// PHY_C10_VDR_CMN(3) and PHY_C10_VDR_TX(1), whose bits 7:5 hold the transmitters' voltage boost
+// and termination.
+inline constexpr uint16_t vdr_cmn3 = 0xC23;
+inline constexpr uint16_t vdr_tx1 = 0xC31;
+inline constexpr unsigned level3_shift = 5;
+inline constexpr uint8_t level3_mask = 0b111 << level3_shift;
+// PHY_C10_VDR_OVRD: the override enables of the levels below, for TX1 and TX2 of a lane.
+inline constexpr uint16_t vdr_ovrd = 0xD71;
+inline constexpr uint8_t ovrd_tx1 = 1 << 0;
+inline constexpr uint8_t ovrd_tx2 = 1 << 2;
+inline constexpr uint8_t override_level_mask = 0b11'1111;
+
+// PHY_CX0_VDROVRD_CTL: the pre-cursor (control 0), swing (1) and post-cursor (2) level of the
+// port's transmitter ln, on the PHY lane ln / 2.
+constexpr uint16_t vdr_override(unsigned ln, unsigned control) {
+	return 0xD80 + ((ln / 2) ^ (ln % 2)) * 0x10 + control;
+}
+
+} // namespace c10
+
+// The transmitter settings of port A's C10 PHY.
+struct PhyTx {
+	uint8_t vboost = 0;
+	uint8_t termctl = 0;
+	// PHY_C10_VDR_OVRD of PHY lane 0.
+	uint8_t overrides = 0;
+	// The pre-cursor, swing and post-cursor levels of each of the port's transmitters.
+	std::array<std::array<uint8_t, 3>, 4> levels{};
+};
+
+// Port A and its DisplayPort link on the source side: what layer 4 programs.
+struct PortConfig {
+	// DDI_BUF_CTL
+	bool enabled = false;
+	bool d2d = false;
+	uint8_t lanes = 0;
+	bool reversal = false;
+	uint8_t data_width = 0;
+	// PORT_BUF_CTL1
+	uint8_t phy_lanes = 0;
+	bool phy_reversal = false;
+	uint8_t phy_data_width = 0;
+	bool tbt_io = false;
+	// DP_TP_CTL and TRANS_CLK_SEL of the transcoder.
+	bool transport_enabled = false;
+	bool transport_mst = false;
+	bool enhanced_framing = false;
+	regs::cpu::DP_TP_CTL::Training training{};
+	uint8_t clock_phy = 0;
+
+	bool operator==(const PortConfig &) const = default;
+};
+
+// The eDP panel's DisplayPort capabilities, which are read once, as the panel cannot change.
+struct SinkCaps {
+	uint8_t dpcd_rev = 0;
+	uint8_t edp_rev = 0;
+	// The fastest link rate of MAX_LINK_RATE, as the symbol clock in kHz.
+	uint32_t max_rate = 0;
+	uint8_t max_lanes = 0;
+	bool enhanced_framing = false;
+	bool tps3 = false;
+	uint8_t training_aux_rd_interval = 0;
+	// The link rates that eDP 1.4 sinks list, as symbol clocks in kHz; LINK_RATE_SET selects one
+	// of them by its index.
+	std::array<uint32_t, 8> rates{};
+	size_t num_rates = 0;
+};
+
 // The display hardware's state that a CRTC's mode determines, as compute_config() computes it.
 struct ModeConfig {
 	// Also the index of the pipe.
@@ -193,6 +277,10 @@ struct ModeConfig {
 	uint8_t lanes = 0;
 	// In kHz.
 	uint32_t link_rate = 0;
+	PortConfig port;
+	// The sink's LINK_BW_SET, or 0 and its LINK_RATE_SET.
+	uint8_t link_bw = 0;
+	uint8_t rate_select = 0;
 	PipeConfig pipe;
 	Watermarks wm;
 	PlaneConfig plane;
@@ -204,6 +292,8 @@ struct ModeConfig {
 struct PipeState {
 	// The configuration of the CRTC that holds the pipe, while it is enabled.
 	std::optional<ModeConfig> config;
+	// Whether port A is enabled with a trained link for the pipe's transcoder.
+	bool port_enabled = false;
 	// Whether the transcoder is enabled, together with its pipe.
 	bool transcoder_enabled = false;
 	// Whether plane 1 is enabled, which takes a CRTC and a surface.
@@ -229,6 +319,7 @@ struct HwState {
 	uint8_t lanes = 0;
 	// The link rate that port A's PHY is clocked for, in kHz.
 	uint32_t link_rate = 0;
+	PortConfig port;
 	PipeConfig pipe;
 	Watermarks wm;
 	// The DBUF blocks of the transcoder's pipe: the union of its planes' allocations.
@@ -293,6 +384,8 @@ struct GpuOps<G> : Gpu {
 
 	// Valid if the GPU has an eDP connector.
 	ptl::EdpPort edp{};
+	// Valid if the GPU has an eDP connector and dpcd_rev is not 0.
+	ptl::SinkCaps edp_sink{};
 	// The modes of the eDP panel's EDID, which are read once, as the panel cannot change. Linux:
 	// intel_dp.c, intel_edp_init_connector()
 	std::array<LilModeInfo, ptl::max_edid_modes> edp_modes{};
@@ -339,6 +432,66 @@ struct ConnectorOps<G> : LilConnector {
 };
 
 namespace ptl {
+
+// Polls until done() holds, every 10 us; false on a timeout.
+template <typename F>
+bool wait_for(uint64_t timeout_us, F done) {
+	for (uint64_t waited = 0; waited < timeout_us; waited += 10) {
+		if (done())
+			return true;
+		lil_usleep(10);
+	}
+	return done();
+}
+
+// Sets up the message buses of port A's PHY for transactions.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void program_msgbus_timer(GpuImpl<G> *gpu);
+
+// A read, write or read-modify-write of a register of a lane of port A's PHY, tried three times.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+std::expected<uint8_t, LilError> phy_read(GpuImpl<G> *gpu, regs::PhyLane lane, uint16_t address);
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError
+phy_write(GpuImpl<G> *gpu, regs::PhyLane lane, uint16_t address, uint8_t data, bool committed);
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError phy_modify(
+    GpuImpl<G> *gpu,
+    regs::PhyLane lane,
+    uint16_t address,
+    uint8_t clear,
+    uint8_t set,
+    bool committed
+);
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+std::expected<PhyTx, LilError> read_phy_tx(GpuImpl<G> *gpu);
+
+void log_phy_tx(const PhyTx &tx);
+
+// Programs the transmitters of the link's lanes for the levels of link training.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError set_signal_levels(GpuImpl<G> *gpu, uint8_t lanes, dp_training::Drive drive);
+
+// Reads the eDP panel's capabilities; std::nullopt if it does not answer.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+std::optional<SinkCaps> read_sink_caps(GpuImpl<G> *gpu);
+
+void log_sink_caps(const SinkCaps &caps);
+
+// Logs the link that the eDP panel was trained for and the panel's view of it.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void log_sink_link(GpuImpl<G> *gpu);
 
 // The eDP port that the VBT describes; std::nullopt if it has none on port A.
 std::optional<EdpPort> vbt_edp_port(const vbt::Bdb &bdb);
@@ -394,7 +547,22 @@ bool verify(const ModeConfig &config, const HwState &state);
 // modeset has to keep as the firmware left it.
 bool matches_unprogrammed_layers(const ModeConfig &config, const HwState &state);
 
-// Enables the transcoder and pipe of config on port A's link as it is, without planes.
+// Writes TRANS_DDI_FUNC_CTL for config, which enables the transcoder's DDI function if enable.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void write_ddi_func(regs::Mmio<G> mmio, const ModeConfig &config, bool enable);
+
+// Enables port A for the transcoder of config and trains its link, whose PLL runs.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError enable_port(GpuImpl<G> *gpu, const ModeConfig &config);
+
+// Disables port A, whose transcoder is disabled, and puts the eDP panel into its power-down state.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void disable_port(GpuImpl<G> *gpu, regs::Transcoder transcoder);
+
+// Enables the transcoder and pipe of config on port A's trained link, without planes.
 template <Generation G>
     requires GenIn<G, regs::PTL>
 void enable_pipe(GpuImpl<G> *gpu, const ModeConfig &config);

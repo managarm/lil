@@ -6,6 +6,7 @@
 #include "regs/cpu_display.hpp"
 #include "regs/mmio.hpp"
 #include "regs/pch_display.hpp"
+#include "regs/pica.hpp"
 #include "src/gpu.hpp"
 #include "src/panther_lake/ptl.hpp"
 
@@ -13,6 +14,7 @@ using namespace regs::cpu;
 using namespace regs::pch;
 using regs::get;
 using regs::Transcoder;
+using regs::pica::PORT_BUF_CTL1;
 
 namespace {
 
@@ -84,6 +86,33 @@ ptl::LinkMN link_m_n(uint32_t bpp, uint32_t lanes, uint32_t pixel_clock, uint32_
 	compute_m_n(m_n.link_m, m_n.link_n, pixel_clock, rate, 0x8'0000);
 	return m_n;
 }
+
+uint8_t ddi_buf_lanes(DDI_BUF_CTL::Width width) {
+	switch (width) {
+		case DDI_BUF_CTL::Width::X1:
+			return 1;
+		case DDI_BUF_CTL::Width::X2:
+			return 2;
+		case DDI_BUF_CTL::Width::X4:
+			return 4;
+	}
+	return 0;
+}
+
+uint8_t port_buf_lanes(PORT_BUF_CTL1::Width width) {
+	switch (width) {
+		case PORT_BUF_CTL1::Width::X1:
+			return 1;
+		case PORT_BUF_CTL1::Width::X2:
+			return 2;
+		case PORT_BUF_CTL1::Width::X4:
+			return 4;
+	}
+	return 0;
+}
+
+// Port A's PHY, as TRANS_CLK_SEL selects it.
+constexpr uint8_t clock_phy_a = 1;
 
 // Linux: intel_cdclk.c, bxt_get_cdclk(), bxt_de_pll_readout() and icl_readout_refclk()
 template <Generation G>
@@ -192,6 +221,30 @@ HwState read_hw_state(GpuImpl<G> *gpu) {
 	state.wm.pkgc_latency = get<LNL_PKG_C_LATENCY::Latency>(regs::read<LNL_PKG_C_LATENCY>(mmio));
 	state.link_rate =
 	    get<DDI_CLK_VALFREQ::Frequency>(regs::read<DDI_CLK_VALFREQ>(mmio, regs::Port::A));
+
+	auto buf = regs::read<DDI_BUF_CTL>(mmio, regs::Port::A);
+	auto phy_buf = regs::read<PORT_BUF_CTL1>(mmio);
+	auto port_transcoder = state.transcoder.value_or(Transcoder::A);
+	auto tp = regs::read<DP_TP_CTL>(mmio, port_transcoder);
+	state.port = {
+	    .enabled = get<DDI_BUF_CTL::Enable>(buf),
+	    .d2d = get<DDI_BUF_CTL::D2dLinkEnable>(buf),
+	    .lanes = ddi_buf_lanes(get<DDI_BUF_CTL::PortWidth>(buf)),
+	    .reversal = get<DDI_BUF_CTL::PortReversal>(buf),
+	    .data_width = get<DDI_BUF_CTL::DataWidth>(buf),
+	    .phy_lanes = port_buf_lanes(get<PORT_BUF_CTL1::PortWidth>(phy_buf)),
+	    .phy_reversal = get<PORT_BUF_CTL1::PortReversal>(phy_buf),
+	    .phy_data_width = get<PORT_BUF_CTL1::DataWidth>(phy_buf),
+	    .tbt_io = get<PORT_BUF_CTL1::IoSelectTbt>(phy_buf),
+	    .transport_enabled = get<DP_TP_CTL::Enable>(tp),
+	    .transport_mst = get<DP_TP_CTL::ModeMst>(tp),
+	    .enhanced_framing = get<DP_TP_CTL::EnhancedFraming>(tp),
+	    .training = get<DP_TP_CTL::LinkTraining>(tp),
+	    .clock_phy =
+	        get<TRANSCODER_CLK_SEL::Phy>(regs::read<TRANSCODER_CLK_SEL>(mmio, port_transcoder)),
+	};
+	if (get<DDI_BUF_CTL::TransSelect>(buf) || get<DP_TP_CTL::FecEnable>(tp))
+		lil_log(WARNING, "ptl: port A uses features that lil does not\n");
 
 	if (!state.transcoder)
 		return state;
@@ -353,6 +406,27 @@ void log_hw_state(const HwState &state) {
 	    b.enabled ? "enabled" : "disabled"
 	);
 
+	const auto &port = state.port;
+	lil_log(
+	    INFO,
+	    "ptl: port A %s, D2D %s, %u lanes%s, data width %u; PHY %u lanes%s, data width %u%s; "
+	    "transport %s%s%s, training %u; clock of PHY %u\n",
+	    port.enabled ? "enabled" : "disabled",
+	    port.d2d ? "enabled" : "disabled",
+	    port.lanes,
+	    port.reversal ? " reversed" : "",
+	    port.data_width,
+	    port.phy_lanes,
+	    port.phy_reversal ? " reversed" : "",
+	    port.phy_data_width,
+	    port.tbt_io ? ", Thunderbolt" : "",
+	    port.transport_enabled ? "enabled" : "disabled",
+	    port.transport_mst ? ", MST" : "",
+	    port.enhanced_framing ? ", enhanced framing" : "",
+	    std::to_underlying(port.training),
+	    port.clock_phy
+	);
+
 	if (!state.transcoder) {
 		lil_log(INFO, "ptl: no transcoder drives port A\n");
 		return;
@@ -481,9 +555,11 @@ std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilMod
 	    || !fits(mode.vsyncEnd))
 		return std::unexpected(LIL_UNSUPPORTED);
 
-	// Until lil programs the port, the link is the one that the firmware trained.
+	// Until lil programs the PLL, the link has the rate and lanes of the firmware's.
 	const auto &boot = gpu->boot_state;
-	if (!boot.transcoder || !boot.link_rate || !boot.lanes || !mode.clock)
+	const auto &sink = gpu->edp_sink;
+	if (!boot.transcoder || !boot.link_rate || !boot.lanes || !mode.clock || !sink.dpcd_rev
+	    || boot.lanes > sink.max_lanes || (gpu->edp.max_lanes && boot.lanes > *gpu->edp.max_lanes))
 		return std::unexpected(LIL_UNSUPPORTED);
 
 	auto pixel_clock = static_cast<uint32_t>(mode.clock);
@@ -546,6 +622,38 @@ std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilMod
 	config.pixel_clock = pixel_clock;
 	config.lanes = boot.lanes;
 	config.link_rate = boot.link_rate;
+
+	// eDP 1.4 sinks that list their rates take the rate's index. Linux: intel_dp.c,
+	// intel_dp_compute_rate()
+	if (sink.num_rates) {
+		size_t index = 0;
+		while (index < sink.num_rates && sink.rates[index] != config.link_rate)
+			index++;
+		if (index == sink.num_rates)
+			return std::unexpected(LIL_UNSUPPORTED);
+		config.rate_select = static_cast<uint8_t>(index);
+	} else {
+		config.link_bw = static_cast<uint8_t>(config.link_rate / link_bw_unit);
+	}
+
+	// Linux: intel_ddi.c, intel_ddi_init_dp_buf_reg(), mtl_ddi_prepare_link_retrain(),
+	// mtl_port_buf_ctl_program() and intel_ddi_enable_transcoder_clock()
+	config.port = {
+	    .enabled = true,
+	    .d2d = true,
+	    .lanes = config.lanes,
+	    .reversal = gpu->edp.lane_reversal,
+	    .data_width = 0,
+	    .phy_lanes = config.lanes,
+	    .phy_reversal = gpu->edp.lane_reversal,
+	    .phy_data_width = 0,
+	    .tbt_io = false,
+	    .transport_enabled = true,
+	    .transport_mst = false,
+	    .enhanced_framing = sink.enhanced_framing,
+	    .training = DP_TP_CTL::Training::Normal,
+	    .clock_phy = clock_phy_a,
+	};
 
 	// Linux: intel_display.c, hsw_configure_cpu_transcoder(), bdw_set_pipe_misc() and
 	// icl_set_pipe_chicken(); intel_color.c, icl_gamma_mode() and icl_csc_mode()
@@ -658,6 +766,24 @@ bool verify(const ModeConfig &config, const HwState &state) {
 	check("pipe height", config.pipe_height, state.pipe_height);
 	check("hsync high", config.hsync_high, state.hsync_high);
 	check("vsync high", config.vsync_high, state.vsync_high);
+	const auto &cport = config.port;
+	const auto &sport = state.port;
+	check("port enable", cport.enabled, sport.enabled);
+	check("D2D link enable", cport.d2d, sport.d2d);
+	check("port width", cport.lanes, sport.lanes);
+	check("port reversal", cport.reversal, sport.reversal);
+	check("port data width", cport.data_width, sport.data_width);
+	check("PHY width", cport.phy_lanes, sport.phy_lanes);
+	check("PHY reversal", cport.phy_reversal, sport.phy_reversal);
+	check("PHY data width", cport.phy_data_width, sport.phy_data_width);
+	check("Thunderbolt IO", cport.tbt_io, sport.tbt_io);
+	check("transport enable", cport.transport_enabled, sport.transport_enabled);
+	check("transport MST", cport.transport_mst, sport.transport_mst);
+	check("enhanced framing", cport.enhanced_framing, sport.enhanced_framing);
+	check(
+	    "training pattern", std::to_underlying(cport.training), std::to_underlying(sport.training)
+	);
+	check("transcoder clock", cport.clock_phy, sport.clock_phy);
 	check("lanes", config.lanes, state.lanes);
 	check("link rate", config.link_rate, state.link_rate);
 	check("port bpc", config.bpc, state.bpc);

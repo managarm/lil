@@ -37,8 +37,6 @@ constexpr Hertz<Prefix::Kilo> link_rate_unit = 27_MHz;
 constexpr uint32_t dpcd_downspread_ctrl = 0x107;
 constexpr uint8_t channel_coding_8b10b = 0x01;
 constexpr uint8_t lane_count_enhanced_framing = 0x80;
-constexpr uint8_t set_power_d0 = 0x1;
-constexpr uint8_t set_power_d3 = 0x2;
 
 using regs::pch::DP_CTL;
 
@@ -253,16 +251,8 @@ choose_link(const SinkCaps &caps, Hertz<Prefix::Kilo> pixel_clock, uint32_t bpp)
 	return std::nullopt;
 }
 
-// SET_POWER only exists from DPCD 1.1 on; older sinks NACK it, which is ignored. A sink can need
-// up to 1 ms to wake up and answer.
 void set_sink_power(Gpu *gpu, const LilConnector *connector, bool on) {
-	auto aux = aux_channel(gpu, connector);
-	uint8_t state = on ? set_power_d0 : set_power_d3;
-	for (int attempt = 0; attempt < 3; attempt++) {
-		if (dp_aux::native_write(gpu, aux, SET_POWER, &state, 1) == LIL_SUCCESS || !on)
-			return;
-		lil_sleep(1);
-	}
+	dp_aux::set_sink_power(gpu, aux_channel(gpu, connector), on);
 }
 
 // The port is enabled with training pattern 1, then the link is trained.
