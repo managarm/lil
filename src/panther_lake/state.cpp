@@ -222,7 +222,7 @@ HwState read_hw_state(GpuImpl<G> *gpu) {
 	state.link_rate =
 	    get<DDI_CLK_VALFREQ::Frequency>(regs::read<DDI_CLK_VALFREQ>(mmio, regs::Port::A));
 
-	state.pll = read_pll(gpu);
+	state.pll = read_pll(gpu, regs::Port::A);
 	read_pm_demand(mmio, state);
 	for (auto transcoder : regs::all<Transcoder, G>) {
 		if (transcoder != state.transcoder
@@ -443,7 +443,7 @@ void log_hw_state(const HwState &state) {
 	    state.qgv_bandwidth,
 	    state.qgv_index
 	);
-	log_pll(state.pll);
+	log_pll(regs::Port::A, state.pll);
 
 	const auto &port = state.port;
 	lil_log(

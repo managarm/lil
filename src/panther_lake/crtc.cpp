@@ -57,7 +57,7 @@ void tear_down(GpuImpl<G> *gpu, unsigned pipe_id) {
 		gpu->panel_powered = false;
 	}
 	if (gpu->pll_enabled) {
-		ptl::disable_pll(gpu);
+		ptl::disable_pll(gpu, regs::Port::A);
 		gpu->pll_enabled = false;
 		ptl::request_pm_demand(gpu, ptl::idle_pm_demand(gpu->boot_state));
 	}
@@ -74,7 +74,8 @@ LilError enable_link(GpuImpl<G> *gpu, unsigned pipe_id, const ptl::ModeConfig &c
 	gpu->panel_powered = true;
 	ptl::power_up_panel(gpu, config.panel_power);
 	gpu->pll_enabled = true;
-	if (auto err = ptl::enable_pll(gpu, config.pll, config.link_rate); err != LIL_SUCCESS)
+	if (auto err = ptl::enable_pll(gpu, regs::Port::A, config.pll, config.link_rate);
+	    err != LIL_SUCCESS)
 		return err;
 	gpu->pipes[pipe_id].port_enabled = true;
 	return ptl::enable_port(gpu, config);

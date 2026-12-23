@@ -90,7 +90,7 @@ struct TrainingPort final : dp_training::Port {
 		auto mmio = gpu->mmio();
 		// Levels that failed to apply are tried again with the next pattern.
 		if (!levels_set || drive.vswing != levels.vswing || drive.preemph != levels.preemph) {
-			levels_set = ptl::set_signal_levels(gpu, lanes, drive) == LIL_SUCCESS;
+			levels_set = ptl::set_signal_levels(gpu, regs::Port::A, lanes, drive) == LIL_SUCCESS;
 			if (!levels_set)
 				lil_log(WARNING, "ptl: setting the PHY's drive levels failed\n");
 			levels = drive;

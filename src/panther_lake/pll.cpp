@@ -13,6 +13,7 @@
 using namespace regs::pica;
 using regs::get;
 using regs::PhyLane;
+using regs::Port;
 
 namespace {
 
@@ -49,66 +50,65 @@ uint8_t refclk_acks(auto clock) {
 // Resets the PHY's lanes, after which they are in state P2. Linux: intel_cx0_phy.c,
 // intel_cx0_phy_lane_reset() and intel_cx0_setup_powerdown()
 template <Generation G>
-void reset_lanes(GpuImpl<G> *gpu, const ptl::PllConfig &config) {
+void reset_lanes(GpuImpl<G> *gpu, Port port, const ptl::PllConfig &config) {
 	auto mmio = gpu->mmio();
 	auto status = [&] {
-		auto buf = regs::read<PORT_BUF_CTL2>(mmio, regs::Port::A);
+		auto buf = regs::read<PORT_BUF_CTL2>(mmio, port);
 		return lane_mask(
 		    get<PORT_BUF_CTL2::Lane0PhyStatus>(buf), get<PORT_BUF_CTL2::Lane1PhyStatus>(buf)
 		);
 	};
 
 	if (!ptl::wait_for(soc_ready_timeout_us, [&] {
-		    return get<PORT_BUF_CTL1::SocPhyReady>(regs::read<PORT_BUF_CTL1>(mmio, regs::Port::A));
+		    return get<PORT_BUF_CTL1::SocPhyReady>(regs::read<PORT_BUF_CTL1>(mmio, port));
 	    }))
-		lil_log(WARNING, "ptl: port A's PHY does not leave the SoC's reset\n");
+		lil_log(
+		    WARNING, "ptl: port %s's PHY does not leave the SoC's reset\n", ptl::port_name(port)
+		);
 	regs::modify<PORT_BUF_CTL2>(
-	    mmio,
-	    regs::Port::A,
-	    PORT_BUF_CTL2::Lane0PipeReset{true},
-	    PORT_BUF_CTL2::Lane1PipeReset{true}
+	    mmio, port, PORT_BUF_CTL2::Lane0PipeReset{true}, PORT_BUF_CTL2::Lane1PipeReset{true}
 	);
 	if (!ptl::wait_for(reset_start_timeout_us, [&] { return status() == 0b11; }))
-		lil_log(WARNING, "ptl: the lanes of port A's PHY do not enter reset\n");
+		lil_log(
+		    WARNING, "ptl: the lanes of port %s's PHY do not enter reset\n", ptl::port_name(port)
+		);
 
 	regs::modify<PORT_CLOCK_CTL>(
 	    mmio,
-	    regs::Port::A,
+	    port,
 	    PORT_CLOCK_CTL::Lane0RefclkRequest{(config.refclk_requests & 0b01) != 0},
 	    PORT_CLOCK_CTL::Lane1RefclkRequest{(config.refclk_requests & 0b10) != 0}
 	);
 	if (!ptl::wait_for(refclk_timeout_us, [&] {
-		    return refclk_acks(regs::read<PORT_CLOCK_CTL>(mmio, regs::Port::A))
-		           == config.refclk_acks;
+		    return refclk_acks(regs::read<PORT_CLOCK_CTL>(mmio, port)) == config.refclk_acks;
 	    }))
-		lil_log(WARNING, "ptl: port A's PHY gets no reference clock\n");
+		lil_log(WARNING, "ptl: port %s's PHY gets no reference clock\n", ptl::port_name(port));
 
-	ptl::change_phy_power(gpu, state_p2);
-	regs::modify<PORT_BUF_CTL2>(mmio, regs::Port::A, PORT_BUF_CTL2::ReadyState{config.ready_state});
+	ptl::change_phy_power(gpu, port, state_p2);
+	regs::modify<PORT_BUF_CTL2>(mmio, port, PORT_BUF_CTL2::ReadyState{config.ready_state});
 	regs::modify<PORT_BUF_CTL3>(
 	    mmio,
-	    regs::Port::A,
+	    port,
 	    PORT_BUF_CTL3::ActiveState{config.active_state},
 	    PORT_BUF_CTL3::PllLaneStaggeringDelay{config.staggering_delay}
 	);
 
 	regs::modify<PORT_BUF_CTL2>(
-	    mmio,
-	    regs::Port::A,
-	    PORT_BUF_CTL2::Lane0PipeReset{false},
-	    PORT_BUF_CTL2::Lane1PipeReset{false}
+	    mmio, port, PORT_BUF_CTL2::Lane0PipeReset{false}, PORT_BUF_CTL2::Lane1PipeReset{false}
 	);
 	if (!ptl::wait_for(reset_end_timeout_us, [&] { return status() == 0; }))
-		lil_log(WARNING, "ptl: the lanes of port A's PHY do not leave reset\n");
+		lil_log(
+		    WARNING, "ptl: the lanes of port %s's PHY do not leave reset\n", ptl::port_name(port)
+		);
 }
 
 // Writes the PHY's PLL registers and turns off the transmitters that the link does not use. Linux:
 // intel_cx0_phy.c, intel_c10_pll_program() and intel_cx0_program_phy_lane()
 template <Generation G>
-LilError write_phy_config(GpuImpl<G> *gpu, const ptl::PllConfig &config) {
+LilError write_phy_config(GpuImpl<G> *gpu, Port port, const ptl::PllConfig &config) {
 	namespace c10 = ptl::c10;
 
-	if (auto err = ptl::begin_phy_access(gpu); err != LIL_SUCCESS)
+	if (auto err = ptl::begin_phy_access(gpu, port); err != LIL_SUCCESS)
 		return err;
 
 	// Like Linux, a failed transaction does not stop the ones after it; the first error is
@@ -119,10 +119,10 @@ LilError write_phy_config(GpuImpl<G> *gpu, const ptl::PllConfig &config) {
 			err = result;
 	};
 	auto write = [&](uint16_t address, uint8_t data, bool committed) {
-		note(ptl::phy_write(gpu, PhyLane::Zero, address, data, committed));
+		note(ptl::phy_write(gpu, port, PhyLane::Zero, address, data, committed));
 	};
 	auto modify = [&](PhyLane lane, uint16_t address, uint8_t clear, uint8_t set) {
-		note(ptl::phy_modify(gpu, lane, address, clear, set, true));
+		note(ptl::phy_modify(gpu, port, lane, address, clear, set, true));
 	};
 
 	// Lane 0 holds the PLL's registers, also for reversed lanes.
@@ -134,7 +134,7 @@ LilError write_phy_config(GpuImpl<G> *gpu, const ptl::PllConfig &config) {
 		modify(lane, c10::vdr_custom_width, c10::custom_width_mask, 0);
 	modify(PhyLane::Zero, c10::vdr_control1, 0, c10::control_master_lane | c10::control_update_cfg);
 
-	note(ptl::begin_phy_access(gpu));
+	note(ptl::begin_phy_access(gpu, port));
 	for (unsigned ln = 0; ln < num_tx; ln++)
 		modify(
 		    static_cast<PhyLane>(ln / 2),
@@ -153,10 +153,10 @@ namespace ptl {
 
 template <Generation G>
     requires GenIn<G, regs::PTL>
-PllConfig read_pll(GpuImpl<G> *gpu) {
+PllConfig read_pll(GpuImpl<G> *gpu, Port port) {
 	auto mmio = gpu->mmio();
-	auto clock = regs::read<PORT_CLOCK_CTL>(mmio, regs::Port::A);
-	auto buf3 = regs::read<PORT_BUF_CTL3>(mmio, regs::Port::A);
+	auto clock = regs::read<PORT_CLOCK_CTL>(mmio, port);
+	auto buf3 = regs::read<PORT_BUF_CTL3>(mmio, port);
 	PllConfig pll{
 	    .pll_requests = lane_mask(
 	        get<PORT_CLOCK_CTL::Lane0PllRequest>(clock), get<PORT_CLOCK_CTL::Lane1PllRequest>(clock)
@@ -171,8 +171,7 @@ PllConfig read_pll(GpuImpl<G> *gpu) {
 	    .forward_clock = get<PORT_CLOCK_CTL::ForwardClockUngate>(clock),
 	    .lane1_clock = get<PORT_CLOCK_CTL::Lane1ClockSelect>(clock),
 	    .ssc = get<PORT_CLOCK_CTL::SscEnablePllB>(clock),
-	    .ready_state =
-	        get<PORT_BUF_CTL2::ReadyState>(regs::read<PORT_BUF_CTL2>(mmio, regs::Port::A)),
+	    .ready_state = get<PORT_BUF_CTL2::ReadyState>(regs::read<PORT_BUF_CTL2>(mmio, port)),
 	    .active_state = get<PORT_BUF_CTL3::ActiveState>(buf3),
 	    .staggering_delay = get<PORT_BUF_CTL3::PllLaneStaggeringDelay>(buf3),
 	    .c10 = {},
@@ -181,10 +180,10 @@ PllConfig read_pll(GpuImpl<G> *gpu) {
 	// The PHY only answers while its PLL runs. Linux: intel_cx0_phy.c,
 	// intel_cx0pll_readout_hw_state(), intel_c10pll_readout_hw_state() and
 	// intel_readout_lane_count()
-	if (!pll.pll_requests || begin_phy_access(gpu) != LIL_SUCCESS)
+	if (!pll.pll_requests || begin_phy_access(gpu, port) != LIL_SUCCESS)
 		return pll;
 	auto read = [&](PhyLane lane, uint16_t address) {
-		return phy_read(gpu, lane, address).value_or(0);
+		return phy_read(gpu, port, lane, address).value_or(0);
 	};
 	for (unsigned i = 0; i < pll.c10.pll.size(); i++)
 		pll.c10.pll[i] = read(PhyLane::Zero, c10::vdr_pll0 + i);
@@ -197,14 +196,15 @@ PllConfig read_pll(GpuImpl<G> *gpu) {
 	return pll;
 }
 
-template PllConfig read_pll(GpuImpl<Generation::PantherLake> *);
+template PllConfig read_pll(GpuImpl<Generation::PantherLake> *, Port);
 
-void log_pll(const PllConfig &pll) {
+void log_pll(Port port, const PllConfig &pll) {
 	lil_log(
 	    INFO,
-	    "ptl: port A's PLL: lanes requested %#x, acknowledged %#x, reference clock requested %#x, "
+	    "ptl: port %s's PLL: lanes requested %#x, acknowledged %#x, reference clock requested %#x, "
 	    "acknowledged %#x, DDI clock %#x%s%s%s; lane states ready %#x, active %#x, staggering %u; "
 	    "disabled transmitters %#x\n",
+	    port_name(port),
 	    pll.pll_requests,
 	    pll.pll_acks,
 	    pll.refclk_requests,
@@ -281,44 +281,42 @@ PllConfig compute_pll(uint32_t rate, uint8_t lanes, bool reversal, bool ssc) {
 
 template <Generation G>
     requires GenIn<G, regs::PTL>
-LilError enable_pll(GpuImpl<G> *gpu, const PllConfig &config, uint32_t rate) {
+LilError enable_pll(GpuImpl<G> *gpu, Port port, const PllConfig &config, uint32_t rate) {
 	auto mmio = gpu->mmio();
 
 	// Linux: intel_cx0_phy.c, intel_cx0pll_enable() and intel_program_port_clock_ctl(). The timer
 	// of the message buses has to be set before the first power state change.
-	program_msgbus_timer(gpu);
-	regs::modify<PORT_BUF_CTL1>(
-	    mmio, regs::Port::A, PORT_BUF_CTL1::PortReversal{config.lane1_clock}
-	);
+	program_msgbus_timer(gpu, port);
+	regs::modify<PORT_BUF_CTL1>(mmio, port, PORT_BUF_CTL1::PortReversal{config.lane1_clock});
 	regs::modify<PORT_CLOCK_CTL>(
 	    mmio,
-	    regs::Port::A,
+	    port,
 	    PORT_CLOCK_CTL::Lane1ClockSelect{config.lane1_clock},
 	    PORT_CLOCK_CTL::ForwardClockUngate{config.forward_clock},
 	    PORT_CLOCK_CTL::DdiClockSelect{config.ddi_clock},
 	    PORT_CLOCK_CTL::SscEnablePllA{false},
 	    PORT_CLOCK_CTL::SscEnablePllB{config.ssc}
 	);
-	reset_lanes(gpu, config);
-	change_phy_power(gpu, config.ready_state);
-	if (auto err = write_phy_config(gpu, config); err != LIL_SUCCESS) {
-		lil_log(ERROR, "ptl: configuring port A's PHY failed\n");
+	reset_lanes(gpu, port, config);
+	change_phy_power(gpu, port, config.ready_state);
+	if (auto err = write_phy_config(gpu, port, config); err != LIL_SUCCESS) {
+		lil_log(ERROR, "ptl: configuring port %s's PHY failed\n", port_name(port));
 		return err;
 	}
 
 	regs::write<regs::cpu::DDI_CLK_VALFREQ>(
-	    mmio, regs::Port::A, regs::cpu::DDI_CLK_VALFREQ::Frequency{rate}
+	    mmio, port, regs::cpu::DDI_CLK_VALFREQ::Frequency{rate}
 	);
 	regs::modify<PORT_CLOCK_CTL>(
 	    mmio,
-	    regs::Port::A,
+	    port,
 	    PORT_CLOCK_CTL::Lane0PllRequest{(config.pll_requests & 0b01) != 0},
 	    PORT_CLOCK_CTL::Lane1PllRequest{(config.pll_requests & 0b10) != 0}
 	);
 	if (!wait_for(pll_enable_timeout_us, [&] {
-		    return pll_acks(regs::read<PORT_CLOCK_CTL>(mmio, regs::Port::A)) == config.pll_acks;
+		    return pll_acks(regs::read<PORT_CLOCK_CTL>(mmio, port)) == config.pll_acks;
 	    })) {
-		lil_log(ERROR, "ptl: port A's PLL does not lock\n");
+		lil_log(ERROR, "ptl: port %s's PLL does not lock\n", port_name(port));
 		return LIL_TIMEOUT;
 	}
 	return LIL_SUCCESS;
@@ -326,36 +324,34 @@ LilError enable_pll(GpuImpl<G> *gpu, const PllConfig &config, uint32_t rate) {
 
 template <Generation G>
     requires GenIn<G, regs::PTL>
-void disable_pll(GpuImpl<G> *gpu) {
+void disable_pll(GpuImpl<G> *gpu, Port port) {
 	auto mmio = gpu->mmio();
 
 	// Linux: intel_cx0_phy.c, intel_cx0pll_disable()
-	program_msgbus_timer(gpu);
-	change_phy_power(gpu, state_p2pg);
+	program_msgbus_timer(gpu, port);
+	change_phy_power(gpu, port, state_p2pg);
 	regs::modify<PORT_CLOCK_CTL>(
 	    mmio,
-	    regs::Port::A,
+	    port,
 	    PORT_CLOCK_CTL::Lane0PllRequest{false},
 	    PORT_CLOCK_CTL::Lane1PllRequest{false},
 	    PORT_CLOCK_CTL::Lane0RefclkRequest{false},
 	    PORT_CLOCK_CTL::Lane1RefclkRequest{false}
 	);
-	regs::write<regs::cpu::DDI_CLK_VALFREQ>(
-	    mmio, regs::Port::A, regs::cpu::DDI_CLK_VALFREQ::Frequency{0}
-	);
+	regs::write<regs::cpu::DDI_CLK_VALFREQ>(mmio, port, regs::cpu::DDI_CLK_VALFREQ::Frequency{0});
 	if (!wait_for(pll_disable_timeout_us, [&] {
-		    auto clock = regs::read<PORT_CLOCK_CTL>(mmio, regs::Port::A);
+		    auto clock = regs::read<PORT_CLOCK_CTL>(mmio, port);
 		    return !pll_acks(clock) && !refclk_acks(clock);
 	    }))
-		lil_log(WARNING, "ptl: port A's PLL does not stop\n");
+		lil_log(WARNING, "ptl: port %s's PLL does not stop\n", port_name(port));
 	regs::modify<PORT_CLOCK_CTL>(
-	    mmio, regs::Port::A, PORT_CLOCK_CTL::DdiClockSelect{PORT_CLOCK_CTL::DdiClock::None}
+	    mmio, port, PORT_CLOCK_CTL::DdiClockSelect{PORT_CLOCK_CTL::DdiClock::None}
 	);
-	regs::modify<PORT_CLOCK_CTL>(mmio, regs::Port::A, PORT_CLOCK_CTL::ForwardClockUngate{false});
+	regs::modify<PORT_CLOCK_CTL>(mmio, port, PORT_CLOCK_CTL::ForwardClockUngate{false});
 }
 
-template LilError enable_pll(GpuImpl<Generation::PantherLake> *, const PllConfig &, uint32_t);
-template void disable_pll(GpuImpl<Generation::PantherLake> *);
+template LilError enable_pll(GpuImpl<Generation::PantherLake> *, Port, const PllConfig &, uint32_t);
+template void disable_pll(GpuImpl<Generation::PantherLake> *, Port);
 
 bool verify_pll(const PllConfig &config, const PllConfig &state) {
 	bool same = true;

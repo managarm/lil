@@ -7,6 +7,7 @@
 #include <optional>
 #include <span>
 #include <stdint.h>
+#include <utility>
 
 #include "regs/cpu_display.hpp"
 #include "regs/mmio.hpp"
@@ -555,6 +556,10 @@ struct ConnectorOps<G> : LilConnector {
 
 namespace ptl {
 
+inline const char *port_name(regs::Port port) {
+	return regs::IndexValues<regs::Port>::values[std::to_underlying(port)].name;
+}
+
 // Polls until done() holds, every 10 us; false on a timeout.
 template <typename F>
 bool wait_for(uint64_t timeout_us, F done) {
@@ -566,25 +571,33 @@ bool wait_for(uint64_t timeout_us, F done) {
 	return done();
 }
 
-// Sets up the message buses of port A's PHY for transactions.
+// Sets up the message buses of the port's PHY for transactions.
 template <Generation G>
     requires GenIn<G, regs::PTL>
-void program_msgbus_timer(GpuImpl<G> *gpu);
+void program_msgbus_timer(GpuImpl<G> *gpu, regs::Port port);
 
-// A read, write or read-modify-write of a register of a lane of port A's PHY, tried three times.
+// A read, write or read-modify-write of a register of a lane of the port's PHY, tried three times.
 template <Generation G>
     requires GenIn<G, regs::PTL>
-std::expected<uint8_t, LilError> phy_read(GpuImpl<G> *gpu, regs::PhyLane lane, uint16_t address);
+std::expected<uint8_t, LilError>
+phy_read(GpuImpl<G> *gpu, regs::Port port, regs::PhyLane lane, uint16_t address);
 
 template <Generation G>
     requires GenIn<G, regs::PTL>
-LilError
-phy_write(GpuImpl<G> *gpu, regs::PhyLane lane, uint16_t address, uint8_t data, bool committed);
+LilError phy_write(
+    GpuImpl<G> *gpu,
+    regs::Port port,
+    regs::PhyLane lane,
+    uint16_t address,
+    uint8_t data,
+    bool committed
+);
 
 template <Generation G>
     requires GenIn<G, regs::PTL>
 LilError phy_modify(
     GpuImpl<G> *gpu,
+    regs::Port port,
     regs::PhyLane lane,
     uint16_t address,
     uint8_t clear,
@@ -592,32 +605,34 @@ LilError phy_modify(
     bool committed
 );
 
-// Changes the power state of both lanes of port A's PHY.
+// Changes the power state of both lanes of the port's PHY.
 template <Generation G>
     requires GenIn<G, regs::PTL>
-void change_phy_power(GpuImpl<G> *gpu, uint8_t power_state);
+void change_phy_power(GpuImpl<G> *gpu, regs::Port port, uint8_t power_state);
 
-// Sets up the message buses of port A's PHY and opens the PHY's registers to them on both lanes.
+// Sets up the message buses of the port's C10 PHY and opens the PHY's registers to them on both
+// lanes.
 template <Generation G>
     requires GenIn<G, regs::PTL>
-LilError begin_phy_access(GpuImpl<G> *gpu);
+LilError begin_phy_access(GpuImpl<G> *gpu, regs::Port port);
 
 template <Generation G>
     requires GenIn<G, regs::PTL>
-std::expected<PhyTx, LilError> read_phy_tx(GpuImpl<G> *gpu);
+std::expected<PhyTx, LilError> read_phy_tx(GpuImpl<G> *gpu, regs::Port port);
 
 void log_phy_tx(const PhyTx &tx);
 
 // Programs the transmitters of the link's lanes for the levels of link training.
 template <Generation G>
     requires GenIn<G, regs::PTL>
-LilError set_signal_levels(GpuImpl<G> *gpu, uint8_t lanes, dp_training::Drive drive);
+LilError
+set_signal_levels(GpuImpl<G> *gpu, regs::Port port, uint8_t lanes, dp_training::Drive drive);
 
 template <Generation G>
     requires GenIn<G, regs::PTL>
-PllConfig read_pll(GpuImpl<G> *gpu);
+PllConfig read_pll(GpuImpl<G> *gpu, regs::Port port);
 
-void log_pll(const PllConfig &pll);
+void log_pll(regs::Port port, const PllConfig &pll);
 
 // The PLL's configuration for a link of rate kHz as select_link() returns it.
 PllConfig compute_pll(uint32_t rate, uint8_t lanes, bool reversal, bool ssc);
@@ -625,15 +640,15 @@ PllConfig compute_pll(uint32_t rate, uint8_t lanes, bool reversal, bool ssc);
 // Logs every field in which state differs from config; true if there is none.
 bool verify_pll(const PllConfig &config, const PllConfig &state);
 
-// Brings port A's PHY out of reset and starts its PLL for a link of rate kHz.
+// Brings the port's PHY out of reset and starts its PLL for a link of rate kHz.
 template <Generation G>
     requires GenIn<G, regs::PTL>
-LilError enable_pll(GpuImpl<G> *gpu, const PllConfig &config, uint32_t rate);
+LilError enable_pll(GpuImpl<G> *gpu, regs::Port port, const PllConfig &config, uint32_t rate);
 
-// Stops port A's PLL, whose port is disabled, and powers its PHY down.
+// Stops the PLL of the port, which is disabled, and powers its PHY down.
 template <Generation G>
     requires GenIn<G, regs::PTL>
-void disable_pll(GpuImpl<G> *gpu);
+void disable_pll(GpuImpl<G> *gpu, regs::Port port);
 
 // The slowest or fastest link that carries pixel_clock kHz at up to max_bpc bits per color, which
 // are lowered down to 6 before giving up; std::nullopt if there is none.

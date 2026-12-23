@@ -200,7 +200,7 @@ bool init_gpu(GpuImpl<G> *gpu) {
 	}
 	if (edp && gpu->boot_state.transcoder) {
 		log_sink_link(gpu);
-		if (auto tx = read_phy_tx(gpu))
+		if (auto tx = read_phy_tx(gpu, regs::Port::A))
 			log_phy_tx(*tx);
 	}
 	if (edp)
