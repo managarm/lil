@@ -208,11 +208,12 @@ template <Generation G>
 LilError enable_port(GpuImpl<G> *gpu, const ModeConfig &config) {
 	auto mmio = gpu->mmio();
 	auto transcoder = config.transcoder;
-	const auto &port = config.port;
+	const auto &edp = *config.edp;
+	const auto &transport = edp.transport;
 
 	// Linux: intel_ddi.c, mtl_ddi_pre_enable_dp(), after the PLL.
-	regs::modify<PORT_BUF_CTL1>(mmio, Port::A, PORT_BUF_CTL1::IoSelectTbt{port.tbt_io});
-	regs::write<TRANSCODER_CLK_SEL>(mmio, transcoder, TRANSCODER_CLK_SEL::Phy{port.clock_phy});
+	regs::modify<PORT_BUF_CTL1>(mmio, Port::A, PORT_BUF_CTL1::IoSelectTbt{config.buffer.tbt_io});
+	regs::write<TRANSCODER_CLK_SEL>(mmio, transcoder, TRANSCODER_CLK_SEL::Phy{config.clock_phy});
 	regs::write<TRANSCODER_DP2_CTL>(mmio, transcoder, regs::Value<TRANSCODER_DP2_CTL, G>{});
 	write_ddi_func(mmio, config, false);
 	dp_aux::set_sink_power(gpu, edp_aux<G>(), true);
@@ -221,15 +222,15 @@ LilError enable_port(GpuImpl<G> *gpu, const ModeConfig &config) {
 	regs::write<DP_TP_CTL>(
 	    mmio,
 	    transcoder,
-	    DP_TP_CTL::Enable{port.transport_enabled},
-	    DP_TP_CTL::ModeMst{port.transport_mst},
-	    DP_TP_CTL::EnhancedFraming{port.enhanced_framing},
+	    DP_TP_CTL::Enable{transport.enabled},
+	    DP_TP_CTL::ModeMst{transport.mst},
+	    DP_TP_CTL::EnhancedFraming{transport.enhanced_framing},
 	    DP_TP_CTL::LinkTraining{DP_TP_CTL::Training::Pattern1}
 	);
 	enable_d2d_link(gpu, Port::A);
 	TrainingPort<G> training_port{gpu, transcoder, config.lanes};
 	training_port.set_training(dp_training::Pattern::Pattern1, {});
-	enable_port_buffer(gpu, Port::A, port);
+	enable_port_buffer(gpu, Port::A, config.buffer);
 
 	// The sink's link configuration. Linux: intel_dp_link_training.c,
 	// intel_dp_prepare_link_train(), intel_dp_link_training_set_mode() and
@@ -238,11 +239,11 @@ LilError enable_port(GpuImpl<G> *gpu, const ModeConfig &config) {
 	uint8_t mode[2] = {0, MAIN_LINK_CHANNEL_CODING_8B10B};
 	dp_aux::native_write(gpu, aux, DOWNSPREAD_CTRL, mode, sizeof(mode));
 	auto lane_count = static_cast<uint8_t>(
-	    config.lanes | (port.enhanced_framing ? lane_count_enhanced_framing : 0)
+	    config.lanes | (transport.enhanced_framing ? lane_count_enhanced_framing : 0)
 	);
 	LilError err;
-	if (config.link_bw) {
-		uint8_t link[2] = {config.link_bw, lane_count};
+	if (edp.link_bw) {
+		uint8_t link[2] = {edp.link_bw, lane_count};
 		err = dp_aux::native_write(gpu, aux, LINK_BW_SET, link, sizeof(link));
 	} else {
 		// Some eDP muxes lose the sink's rates when powered down, unless they see them read again.
@@ -251,7 +252,7 @@ LilError enable_port(GpuImpl<G> *gpu, const ModeConfig &config) {
 		dp_aux::native_read(gpu, aux, SUPPORTED_LINK_RATES, rates, sizeof(rates));
 		err = dp_aux::native_write(gpu, aux, LANE_COUNT_SET, &lane_count, 1);
 		if (err == LIL_SUCCESS)
-			err = dp_aux::native_write(gpu, aux, LINK_RATE_SET, &config.rate_select, 1);
+			err = dp_aux::native_write(gpu, aux, LINK_RATE_SET, &edp.rate_select, 1);
 	}
 	if (err != LIL_SUCCESS) {
 		lil_log(ERROR, "ptl: configuring the eDP panel's link failed\n");

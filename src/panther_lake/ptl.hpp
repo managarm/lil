@@ -19,8 +19,20 @@
 
 namespace ptl {
 
-// Port A as TRANSCODER_DDI_FUNC_CTL selects it.
-inline constexpr uint8_t trans_ddi_port_a = 1;
+// The port as TRANSCODER_DDI_FUNC_CTL selects it, and its PHY as TRANSCODER_CLK_SEL does. Linux:
+// intel_ddi.c, intel_ddi_transcoder_func_reg_val_get() and intel_ddi_enable_transcoder_clock()
+constexpr uint8_t trans_ddi_port(regs::Port port) { return port == regs::Port::A ? 1 : 4; }
+constexpr uint8_t trans_clock_phy(regs::Port port) { return port == regs::Port::A ? 1 : 6; }
+
+// The transcoder and pipe that lil drives the port from, as each connector has a CRTC of its own.
+constexpr regs::Transcoder port_transcoder(regs::Port port) {
+	return port == regs::Port::A ? regs::Transcoder::A : regs::Transcoder::B;
+}
+
+// The port of a connector: the eDP panel is on port A, HDMI on the first Type-C port.
+constexpr regs::Port connector_port(const LilConnector &connector) {
+	return connector.type == HDMI ? regs::Port::Tc1 : regs::Port::A;
+}
 
 // MAX_LINK_RATE and LINK_BW_SET count the link rate in 0.27 Gbps, i.e. the symbol clock in 27 MHz.
 inline constexpr uint32_t link_bw_unit = 27'000;
@@ -143,7 +155,6 @@ struct VrrConfig {
 
 // The transcoder and pipe configuration beyond the timings: what layer 3 programs.
 struct PipeConfig {
-	LinkMN m_n;
 	// In lines.
 	uint16_t set_context_latency = 0;
 	uint8_t frame_start_delay = 0;
@@ -278,7 +289,7 @@ struct PhyTx {
 	std::array<std::array<uint8_t, 3>, 4> levels{};
 };
 
-// Port A's PLL and the power states of its C10 PHY: what layer 6 programs. The masks have a bit per
+// A port's PLL and the power states of its PHY: what layer 6 programs. The masks have a bit per
 // PHY lane, except for disabled_tx, which has one per transmitter of the port.
 struct PllConfig {
 	uint8_t pll_requests = 0;
@@ -320,8 +331,8 @@ struct Link {
 	uint8_t bpc = 0;
 };
 
-// Port A and its DisplayPort link on the source side: what layer 4 programs.
-struct PortConfig {
+// A port's buffer: what layer 4 programs, along with TransportConfig.
+struct BufferConfig {
 	// DDI_BUF_CTL
 	bool enabled = false;
 	bool d2d = false;
@@ -333,14 +344,18 @@ struct PortConfig {
 	bool phy_reversal = false;
 	uint8_t phy_data_width = 0;
 	bool tbt_io = false;
-	// DP_TP_CTL and TRANS_CLK_SEL of the transcoder.
-	bool transport_enabled = false;
-	bool transport_mst = false;
+
+	bool operator==(const BufferConfig &) const = default;
+};
+
+// The DisplayPort transport of a transcoder: DP_TP_CTL.
+struct TransportConfig {
+	bool enabled = false;
+	bool mst = false;
 	bool enhanced_framing = false;
 	regs::cpu::DP_TP_CTL::Training training{};
-	uint8_t clock_phy = 0;
 
-	bool operator==(const PortConfig &) const = default;
+	bool operator==(const TransportConfig &) const = default;
 };
 
 // The eDP panel's DisplayPort capabilities, which are read once, as the panel cannot change.
@@ -361,10 +376,25 @@ struct SinkCaps {
 	size_t num_rates = 0;
 };
 
+// The part of a ModeConfig that only the eDP panel has.
+struct EdpConfig {
+	// The sink's LINK_BW_SET, or 0 and its LINK_RATE_SET.
+	uint8_t link_bw = 0;
+	uint8_t rate_select = 0;
+	LinkMN m_n;
+	TransportConfig transport;
+	PanelPowerConfig panel_power;
+	// Without a value if the display engine's PWM does not drive the backlight.
+	std::optional<BacklightConfig> backlight;
+};
+
 // The display hardware's state that a CRTC's mode determines, as compute_config() computes it.
 struct ModeConfig {
+	regs::Port port{};
 	// Also the index of the pipe.
 	regs::Transcoder transcoder{};
+	// The PHY that clocks the transcoder, as TRANSCODER_CLK_SEL selects it.
+	uint8_t clock_phy = 0;
 	Timings timings;
 	uint16_t pipe_width = 0;
 	uint16_t pipe_height = 0;
@@ -374,22 +404,18 @@ struct ModeConfig {
 	// In kHz.
 	uint32_t pixel_clock = 0;
 	uint8_t lanes = 0;
-	// In kHz.
-	uint32_t link_rate = 0;
+	// The clock of the port's PHY in kHz: the symbol clock of a DisplayPort link.
+	uint32_t port_clock = 0;
 	PllConfig pll;
 	PmDemand pm_demand;
 	// The latency that package C-states may have, in us.
 	uint16_t pkgc_latency = 0;
-	PortConfig port;
-	// The sink's LINK_BW_SET, or 0 and its LINK_RATE_SET.
-	uint8_t link_bw = 0;
-	uint8_t rate_select = 0;
+	BufferConfig buffer;
 	PipeConfig pipe;
 	Watermarks wm;
 	PlaneConfig plane;
-	PanelPowerConfig panel_power;
-	// Without a value if the display engine's PWM does not drive the backlight.
-	std::optional<BacklightConfig> backlight;
+	// Has a value for port A.
+	std::optional<EdpConfig> edp;
 };
 
 // What lil has programmed into a pipe.
@@ -425,12 +451,26 @@ struct DisplayState {
 	bool other_transcoders = false;
 };
 
-// The state of port A and of what drives it, as read_hw_state() reads it back.
+// The part of a HwState that only the eDP panel has.
+struct EdpState {
+	LinkMN m_n;
+	TransportConfig transport;
+	// Of the panel controller that the VBT selects for the eDP panel.
+	PanelPowerConfig panel_power;
+	BacklightConfig backlight;
+	uint32_t backlight_duty = 0;
+};
+
+// The state of a port and of what drives it, as read_hw_state() reads it back.
 struct HwState {
-	// The transcoder that drives port A in DisplayPort SST mode; the other members describe it,
-	// its pipe and that pipe's primary plane, and are 0 without one.
+	regs::Port port{};
+	// The transcoder that drives the port, on port A in DisplayPort SST mode. Without one, the
+	// members that describe a transcoder, its pipe or that pipe's plane are 0, except for clock_phy
+	// and those of edp, which describe port_transcoder() then.
 	std::optional<regs::Transcoder> transcoder;
 	bool transcoder_enabled = false;
+	// The PHY that clocks the transcoder, as TRANSCODER_CLK_SEL selects it.
+	uint8_t clock_phy = 0;
 	Timings timings;
 	uint16_t pipe_width = 0;
 	uint16_t pipe_height = 0;
@@ -440,10 +480,10 @@ struct HwState {
 	uint8_t bpc = 0;
 	uint8_t pipe_bpc = 0;
 	uint8_t lanes = 0;
-	// The link rate that port A's PHY is clocked for, in kHz.
-	uint32_t link_rate = 0;
+	// The clock that the port's PHY is set up for, in kHz.
+	uint32_t port_clock = 0;
 	PllConfig pll;
-	PortConfig port;
+	BufferConfig buffer;
 	PipeConfig pipe;
 	Watermarks wm;
 	// The DBUF blocks of the transcoder's pipe: the union of its planes' allocations.
@@ -453,10 +493,8 @@ struct HwState {
 	// In bytes.
 	uint32_t plane_stride = 0;
 	GpuAddr plane_surface = 0;
-	// Of the panel controller that the VBT selects for the eDP panel.
-	PanelPowerConfig panel_power;
-	BacklightConfig backlight;
-	uint32_t backlight_duty = 0;
+	// Has a value for port A.
+	std::optional<EdpState> edp;
 };
 
 // The most modes that lil takes from the eDP panel's EDID.
@@ -523,7 +561,7 @@ struct GpuOps<G> : Gpu {
 	// Whether the backlight is on, which it is while a CRTC on the eDP panel is.
 	bool backlight_enabled = false;
 
-	// The state that the firmware left the hardware in.
+	// The state that the firmware left the hardware in, boot_state that of port A.
 	ptl::DisplayState boot_display{};
 	ptl::HwState boot_state{};
 
@@ -713,7 +751,7 @@ void log_display_state(const DisplayState &state);
 
 template <Generation G>
     requires GenIn<G, regs::PTL>
-HwState read_hw_state(GpuImpl<G> *gpu);
+HwState read_hw_state(GpuImpl<G> *gpu, regs::Port port);
 
 void log_hw_state(const HwState &state);
 
@@ -745,10 +783,11 @@ compute_watermarks(const ModeConfig &config, const DisplayState &display, DdbRan
 // 0.125 us, is active.
 uint16_t compute_pkgc_latency(const DisplayState &display, uint16_t linetime);
 
-// The configuration of the eDP CRTC for mode.
+// The configuration of the port's CRTC for mode.
 template <Generation G>
     requires GenIn<G, regs::PTL>
-std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilModeInfo &mode);
+std::expected<ModeConfig, LilError>
+compute_config(GpuImpl<G> *gpu, regs::Port port, const LilModeInfo &mode);
 
 // Logs every field in which the hardware's state differs from config; true if there is none.
 bool verify(const ModeConfig &config, const HwState &state, const DisplayState &display);
@@ -766,7 +805,7 @@ void enable_d2d_link(GpuImpl<G> *gpu, regs::Port port);
 // Enables the port's buffer, whose D2D link is up, and waits until its PHY is active.
 template <Generation G>
     requires GenIn<G, regs::PTL>
-void enable_port_buffer(GpuImpl<G> *gpu, regs::Port port, const PortConfig &config);
+void enable_port_buffer(GpuImpl<G> *gpu, regs::Port port, const BufferConfig &config);
 
 // Disables the port's buffer, waits until its PHY is idle and takes the D2D link down.
 template <Generation G>

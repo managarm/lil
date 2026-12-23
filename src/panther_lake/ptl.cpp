@@ -35,7 +35,7 @@ void verify_boot_state(GpuImpl<G> *gpu) {
 
 	const auto &modes = gpu->edp_modes;
 	for (size_t i = 0; i < gpu->num_edp_modes; i++) {
-		auto config = ptl::compute_config(gpu, modes[i]);
+		auto config = ptl::compute_config(gpu, state.port, modes[i]);
 		if (!config) {
 			lil_log(
 			    WARNING,
@@ -175,14 +175,14 @@ bool init_gpu(GpuImpl<G> *gpu) {
 	}
 
 	gpu->boot_display = read_display_state(gpu);
-	gpu->boot_state = read_hw_state(gpu);
+	gpu->boot_state = read_hw_state(gpu, regs::Port::A);
 	// Linux: intel_ddi.c, intel_ddi_init()
-	gpu->edp.lane_reversal |= gpu->boot_state.port.reversal;
+	gpu->edp.lane_reversal |= gpu->boot_state.buffer.reversal;
 	log_display_state(gpu->boot_display);
 	log_hw_state(gpu->boot_state);
 	if (edp) {
 		auto vbt = vbt_panel_delays(*gpu->bdb, gpu->panel);
-		gpu->panel_delays = compute_panel_delays(gpu->boot_state.panel_power.delays, vbt);
+		gpu->panel_delays = compute_panel_delays(gpu->boot_state.edp->panel_power.delays, vbt);
 		const auto &d = gpu->panel_delays;
 		lil_log(
 		    INFO,
@@ -217,13 +217,14 @@ bool init_gpu(GpuImpl<G> *gpu) {
 	// would not turn that transcoder off first; compute_config() rejects every mode then.
 	const auto &boot = gpu->boot_state;
 	if (edp && boot.transcoder.value_or(regs::Transcoder::A) == regs::Transcoder::A) {
-		const auto &panel_power = boot.panel_power;
+		const auto &panel_power = boot.edp->panel_power;
 		gpu->panel_powered = panel_power.on || panel_power.target_on || panel_power.force_vdd;
 		gpu->pll_enabled = boot.pll.pll_requests != 0;
 		gpu->backlight_enabled =
-		    panel_power.backlight || (gpu->backlight.display_pwm() && boot.backlight.pwm_enabled);
+		    panel_power.backlight
+		    || (gpu->backlight.display_pwm() && boot.edp->backlight.pwm_enabled);
 		auto &pipe = gpu->pipes[std::to_underlying(regs::Pipe::A)];
-		pipe.port_enabled = boot.port.enabled;
+		pipe.port_enabled = boot.buffer.enabled;
 		pipe.transcoder_enabled = boot.transcoder.has_value();
 		pipe.plane_enabled = boot.plane.enabled;
 	}

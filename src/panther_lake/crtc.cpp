@@ -12,7 +12,9 @@ GpuOps<G>::check_crtc_modes(size_t count, LilCrtc *const *crtcs, const LilModeIn
 		return LIL_NO_RESOURCES;
 
 	for (size_t i = 0; i < count; i++) {
-		auto config = ptl::compute_config(GpuImpl<G>::from(this), modes[i]);
+		auto config = ptl::compute_config(
+		    GpuImpl<G>::from(this), ptl::connector_port(*crtcs[i]->connector), modes[i]
+		);
 		if (!config)
 			return config.error();
 	}
@@ -72,9 +74,9 @@ LilError enable_link(GpuImpl<G> *gpu, unsigned pipe_id, const ptl::ModeConfig &c
 	// intel_ddi_pre_pll_enable()
 	ptl::request_pm_demand(gpu, config.pm_demand);
 	gpu->panel_powered = true;
-	ptl::power_up_panel(gpu, config.panel_power);
+	ptl::power_up_panel(gpu, config.edp->panel_power);
 	gpu->pll_enabled = true;
-	if (auto err = ptl::enable_pll(gpu, regs::Port::A, config.pll, config.link_rate);
+	if (auto err = ptl::enable_pll(gpu, config.port, config.pll, config.port_clock);
 	    err != LIL_SUCCESS)
 		return err;
 	gpu->pipes[pipe_id].port_enabled = true;
@@ -86,7 +88,8 @@ LilError enable_link(GpuImpl<G> *gpu, unsigned pipe_id, const ptl::ModeConfig &c
 template <Generation G>
     requires GenIn<G, regs::PTL>
 LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
-	auto config = ptl::compute_config(gpu, current_mode);
+	auto port = ptl::connector_port(*connector);
+	auto config = ptl::compute_config(gpu, port, current_mode);
 	if (!config)
 		return config.error();
 
@@ -100,7 +103,7 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 		// intel_dp_link_training.c, intel_dp_get_link_train_fallback_values()
 		lil_log(WARNING, "ptl: trying again with the eDP panel's fastest link\n");
 		gpu->use_fastest_link = true;
-		config = ptl::compute_config(gpu, current_mode);
+		config = ptl::compute_config(gpu, port, current_mode);
 		if (!config)
 			return config.error();
 		tear_down(gpu, pipe_id);
@@ -125,11 +128,12 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 		state.plane_enabled = true;
 	}
 
-	if (config->backlight) {
+	const auto &backlight = config->edp->backlight;
+	if (backlight) {
 		// Keep the firmware's duty cycle, as Linux does. Without one, take the VBT's initial level,
 		// which Linux only logs, or full brightness if the VBT has none.
-		uint32_t period = config->backlight->period;
-		const auto &boot = gpu->boot_state;
+		uint32_t period = backlight->period;
+		const auto &boot = *gpu->boot_state.edp;
 		const auto &vbt = gpu->backlight;
 		uint64_t duty;
 		if (boot.backlight.pwm_enabled && boot.backlight_duty && boot.backlight_duty <= period) {
@@ -141,7 +145,7 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 		// intel_backlight.c, get_backlight_min_vbt()
 		uint32_t min_level = std::min<uint32_t>(vbt.min_level, 64);
 		duty = std::max(duty, uint64_t{period} * min_level / 255);
-		ptl::enable_backlight_pwm(gpu, *config->backlight, static_cast<uint32_t>(duty));
+		ptl::enable_backlight_pwm(gpu, *backlight, static_cast<uint32_t>(duty));
 	}
 	// Backlights that something else controls need the panel power sequencer's enable, too. Linux:
 	// intel_dp.c, intel_edp_backlight_on()
@@ -151,7 +155,7 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	gpu->backlight_enabled = true;
 
 	if (state.plane_enabled)
-		ptl::verify(*config, ptl::read_hw_state(gpu), ptl::read_display_state(gpu));
+		ptl::verify(*config, ptl::read_hw_state(gpu, port), ptl::read_display_state(gpu));
 	return LIL_SUCCESS;
 }
 

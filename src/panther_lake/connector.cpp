@@ -71,7 +71,7 @@ LilConnectorInfo ConnectorOps<G>::info(GpuImpl<G> *gpu) {
 
 	size_t usable = 0;
 	for (size_t i = 0; i < gpu->num_edp_modes; i++) {
-		if (ptl::compute_config(gpu, gpu->edp_modes[i]))
+		if (ptl::compute_config(gpu, ptl::connector_port(*this), gpu->edp_modes[i]))
 			modes[usable++] = gpu->edp_modes[i];
 	}
 	return {.num_modes = static_cast<uint32_t>(usable), .modes = modes};

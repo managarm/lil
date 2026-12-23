@@ -117,7 +117,7 @@ void write_ddi_func(regs::Mmio<G> mmio, const ModeConfig &config, bool enable) {
 	    mmio,
 	    config.transcoder,
 	    TRANSCODER_DDI_FUNC_CTL::Enable{enable},
-	    TRANSCODER_DDI_FUNC_CTL::Port{trans_ddi_port_a},
+	    TRANSCODER_DDI_FUNC_CTL::Port{trans_ddi_port(config.port)},
 	    TRANSCODER_DDI_FUNC_CTL::ModeSelect{TRANSCODER_DDI_FUNC_CTL::Mode::DpSst},
 	    TRANSCODER_DDI_FUNC_CTL::Bpc{trans_ddi_bpc(config.bpc)},
 	    TRANSCODER_DDI_FUNC_CTL::VsyncHigh{config.vsync_high},
@@ -153,7 +153,8 @@ void enable_pipe(GpuImpl<G> *gpu, const ModeConfig &config) {
 	);
 
 	// Linux: intel_display.c, hsw_configure_cpu_transcoder()
-	write_m_n(mmio, transcoder, p.m_n);
+	if (config.edp)
+		write_m_n(mmio, transcoder, config.edp->m_n);
 	write_timings(mmio, transcoder, config);
 	regs::write<TRANSCODER_MULT>(
 	    mmio, transcoder, TRANSCODER_MULT::Multiplier{static_cast<uint8_t>(p.pixel_multiplier - 1)}

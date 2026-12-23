@@ -59,7 +59,7 @@ void enable_d2d_link(GpuImpl<G> *gpu, Port port) {
 
 template <Generation G>
     requires GenIn<G, regs::PTL>
-void enable_port_buffer(GpuImpl<G> *gpu, Port port, const PortConfig &config) {
+void enable_port_buffer(GpuImpl<G> *gpu, Port port, const BufferConfig &config) {
 	auto mmio = gpu->mmio();
 
 	// Linux: intel_ddi.c, mtl_port_buf_ctl_program(), intel_ddi_buf_enable() and
@@ -105,7 +105,7 @@ void disable_port_buffer(GpuImpl<G> *gpu, Port port) {
 }
 
 template void enable_d2d_link(GpuImpl<Generation::PantherLake> *, Port);
-template void enable_port_buffer(GpuImpl<Generation::PantherLake> *, Port, const PortConfig &);
+template void enable_port_buffer(GpuImpl<Generation::PantherLake> *, Port, const BufferConfig &);
 template void disable_port_buffer(GpuImpl<Generation::PantherLake> *, Port);
 
 } // namespace ptl
