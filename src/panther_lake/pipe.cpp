@@ -232,7 +232,7 @@ void enable_pipe(GpuImpl<G> *gpu, const ModeConfig &config) {
 	    }))
 		lil_log(WARNING, "ptl: transcoder %u does not start\n", std::to_underlying(transcoder));
 
-	regs::write<LNL_PKG_C_LATENCY>(mmio, LNL_PKG_C_LATENCY::Latency{config.wm.pkgc_latency});
+	regs::write<LNL_PKG_C_LATENCY>(mmio, LNL_PKG_C_LATENCY::Latency{config.pkgc_latency});
 }
 
 template <Generation G>

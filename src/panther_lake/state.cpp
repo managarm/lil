@@ -160,9 +160,49 @@ uint32_t read_cdclk(regs::Mmio<G> mmio) {
 	return (num + size * div / 2) / (size * div);
 }
 
+// Whether a transcoder drives port A in DisplayPort SST mode.
+template <Generation G>
+bool drives_port_a(regs::Value<TRANSCODER_DDI_FUNC_CTL, G> ctl) {
+	return get<TRANSCODER_DDI_FUNC_CTL::Enable>(ctl)
+	       && get<TRANSCODER_DDI_FUNC_CTL::ModeSelect>(ctl) == TRANSCODER_DDI_FUNC_CTL::Mode::DpSst
+	       && get<TRANSCODER_DDI_FUNC_CTL::Port>(ctl) == ptl::trans_ddi_port_a;
+}
+
 } // namespace
 
 namespace ptl {
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+DisplayState read_display_state(GpuImpl<G> *gpu) {
+	auto mmio = gpu->mmio();
+	DisplayState state;
+
+	state.cdclk = read_cdclk(mmio);
+	auto lp0_lp1 = regs::read<MTL_LATENCY_LP0_LP1>(mmio);
+	auto lp2_lp3 = regs::read<MTL_LATENCY_LP2_LP3>(mmio);
+	auto lp4_lp5 = regs::read<MTL_LATENCY_LP4_LP5>(mmio);
+	state.wm_latency = {
+	    get<MTL_LATENCY_LP0_LP1::Even>(lp0_lp1),
+	    get<MTL_LATENCY_LP0_LP1::Odd>(lp0_lp1),
+	    get<MTL_LATENCY_LP0_LP1::Even>(lp2_lp3),
+	    get<MTL_LATENCY_LP0_LP1::Odd>(lp2_lp3),
+	    get<MTL_LATENCY_LP0_LP1::Even>(lp4_lp5),
+	    get<MTL_LATENCY_LP0_LP1::Odd>(lp4_lp5),
+	};
+	state.sagv_block_time = get<MTL_LATENCY_SAGV::QclkSagv>(regs::read<MTL_LATENCY_SAGV>(mmio));
+	state.ipc_enabled = get<DISP_ARB_CTL2::IpcEnable>(regs::read<DISP_ARB_CTL2>(mmio));
+	state.pkgc_latency = get<LNL_PKG_C_LATENCY::Latency>(regs::read<LNL_PKG_C_LATENCY>(mmio));
+	read_pm_demand(mmio, state);
+	for (auto transcoder : regs::all<Transcoder, G>) {
+		if (!drives_port_a(regs::read<TRANSCODER_DDI_FUNC_CTL>(mmio, transcoder))
+		    && get<TRANSCODER_CONF::Enable>(regs::read<TRANSCODER_CONF>(mmio, transcoder)))
+			state.other_transcoders = true;
+	}
+	return state;
+}
+
+template DisplayState read_display_state(GpuImpl<Generation::PantherLake> *);
 
 template <Generation G>
     requires GenIn<G, regs::PTL>
@@ -172,9 +212,7 @@ HwState read_hw_state(GpuImpl<G> *gpu) {
 
 	for (auto transcoder : regs::all<Transcoder, G>) {
 		auto ctl = regs::read<TRANSCODER_DDI_FUNC_CTL>(mmio, transcoder);
-		if (!get<TRANSCODER_DDI_FUNC_CTL::Enable>(ctl)
-		    || get<TRANSCODER_DDI_FUNC_CTL::ModeSelect>(ctl) != TRANSCODER_DDI_FUNC_CTL::Mode::DpSst
-		    || get<TRANSCODER_DDI_FUNC_CTL::Port>(ctl) != trans_ddi_port_a)
+		if (!drives_port_a(ctl))
 			continue;
 		if (state.transcoder) {
 			lil_log(
@@ -204,31 +242,10 @@ HwState read_hw_state(GpuImpl<G> *gpu) {
 	state.backlight_duty =
 	    get<BXT_BLC_PWM_DUTY::DutyCycle>(regs::read<BXT_BLC_PWM_DUTY>(mmio, controller));
 
-	state.cdclk = read_cdclk(mmio);
-	auto lp0_lp1 = regs::read<MTL_LATENCY_LP0_LP1>(mmio);
-	auto lp2_lp3 = regs::read<MTL_LATENCY_LP2_LP3>(mmio);
-	auto lp4_lp5 = regs::read<MTL_LATENCY_LP4_LP5>(mmio);
-	state.wm_latency = {
-	    get<MTL_LATENCY_LP0_LP1::Even>(lp0_lp1),
-	    get<MTL_LATENCY_LP0_LP1::Odd>(lp0_lp1),
-	    get<MTL_LATENCY_LP0_LP1::Even>(lp2_lp3),
-	    get<MTL_LATENCY_LP0_LP1::Odd>(lp2_lp3),
-	    get<MTL_LATENCY_LP0_LP1::Even>(lp4_lp5),
-	    get<MTL_LATENCY_LP0_LP1::Odd>(lp4_lp5),
-	};
-	state.sagv_block_time = get<MTL_LATENCY_SAGV::QclkSagv>(regs::read<MTL_LATENCY_SAGV>(mmio));
-	state.ipc_enabled = get<DISP_ARB_CTL2::IpcEnable>(regs::read<DISP_ARB_CTL2>(mmio));
-	state.wm.pkgc_latency = get<LNL_PKG_C_LATENCY::Latency>(regs::read<LNL_PKG_C_LATENCY>(mmio));
 	state.link_rate =
 	    get<DDI_CLK_VALFREQ::Frequency>(regs::read<DDI_CLK_VALFREQ>(mmio, regs::Port::A));
 
 	state.pll = read_pll(gpu, regs::Port::A);
-	read_pm_demand(mmio, state);
-	for (auto transcoder : regs::all<Transcoder, G>) {
-		if (transcoder != state.transcoder
-		    && get<TRANSCODER_CONF::Enable>(regs::read<TRANSCODER_CONF>(mmio, transcoder)))
-			state.other_transcoders = true;
-	}
 
 	auto buf = regs::read<DDI_BUF_CTL>(mmio, regs::Port::A);
 	auto phy_buf = regs::read<PORT_BUF_CTL1>(mmio, regs::Port::A);
@@ -386,9 +403,7 @@ HwState read_hw_state(GpuImpl<G> *gpu) {
 
 template HwState read_hw_state(GpuImpl<Generation::PantherLake> *);
 
-void log_hw_state(const HwState &state) {
-	const auto &b = state.backlight;
-	const auto &pp = state.panel_power;
+void log_display_state(const DisplayState &state) {
 	lil_log(INFO, "ptl: CDCLK %u kHz\n", state.cdclk);
 	lil_log(
 	    INFO,
@@ -402,8 +417,28 @@ void log_hw_state(const HwState &state) {
 	    state.wm_latency[5],
 	    state.sagv_block_time,
 	    state.ipc_enabled ? "enabled" : "disabled",
-	    state.wm.pkgc_latency
+	    state.pkgc_latency
 	);
+
+	const auto &pm = state.pm_demand;
+	lil_log(
+	    INFO,
+	    "ptl: PM demand: voltage index %u, %u pipes, %u PHYs, %u PLLs, CDCLK %u MHz, DDI clock %u "
+	    "MHz, QGV bandwidth %u, index %u\n",
+	    pm.voltage_index,
+	    pm.pipes,
+	    pm.phys,
+	    pm.plls,
+	    pm.cdclk,
+	    pm.ddi_clock,
+	    state.qgv_bandwidth,
+	    state.qgv_index
+	);
+}
+
+void log_hw_state(const HwState &state) {
+	const auto &b = state.backlight;
+	const auto &pp = state.panel_power;
 	lil_log(
 	    INFO,
 	    "ptl: panel power %s (target %s%s%s), delays: up %u us, backlight on %u us, backlight off "
@@ -429,20 +464,6 @@ void log_hw_state(const HwState &state) {
 	    pp.backlight ? "enabled" : "disabled"
 	);
 
-	const auto &pm = state.pm_demand;
-	lil_log(
-	    INFO,
-	    "ptl: PM demand: voltage index %u, %u pipes, %u PHYs, %u PLLs, CDCLK %u MHz, DDI clock %u "
-	    "MHz, QGV bandwidth %u, index %u\n",
-	    pm.voltage_index,
-	    pm.pipes,
-	    pm.phys,
-	    pm.plls,
-	    pm.cdclk,
-	    pm.ddi_clock,
-	    state.qgv_bandwidth,
-	    state.qgv_index
-	);
 	log_pll(regs::Port::A, state.pll);
 
 	const auto &port = state.port;
@@ -596,6 +617,7 @@ std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilMod
 
 	// CDCLK and the pipe's DBUF blocks are the firmware's.
 	const auto &boot = gpu->boot_state;
+	const auto &display = gpu->boot_display;
 	const auto &sink = gpu->edp_sink;
 	if (!boot.transcoder || !mode.clock || !sink.dpcd_rev)
 		return std::unexpected(LIL_UNSUPPORTED);
@@ -604,7 +626,7 @@ std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilMod
 
 	// Like Linux, reject what the firmware's CDCLK cannot carry at 2 pixels per clock. Linux:
 	// intel_cdclk.c, _intel_pixel_rate_to_cdclk()
-	if ((pixel_clock + 1) / 2 > boot.cdclk)
+	if ((pixel_clock + 1) / 2 > display.cdclk)
 		return std::unexpected(LIL_UNSUPPORTED);
 
 	uint32_t max_bpc = mode.bpc > 0 ? static_cast<uint32_t>(std::clamp(mode.bpc, 6, 12)) & ~1u : 8;
@@ -660,7 +682,7 @@ std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilMod
 	config.link_rate = link->rate;
 	bool ssc = gpu->edp.ssc && sink.ssc;
 	config.pll = compute_pll(link->rate, link->lanes, gpu->edp.lane_reversal, ssc);
-	config.pm_demand = compute_pm_demand(boot, link->rate);
+	config.pm_demand = compute_pm_demand(display, link->rate);
 
 	// eDP 1.4 sinks that list their rates take the rate's index. Linux: intel_dp.c,
 	// intel_dp_compute_rate()
@@ -735,10 +757,11 @@ std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilMod
 	    .height = u16(mode.vactive),
 	};
 
-	auto wm = compute_watermarks(config, boot);
+	auto wm = compute_watermarks(config, display, boot.pipe_ddb);
 	if (!wm)
 		return std::unexpected(LIL_UNSUPPORTED);
 	config.wm = *wm;
+	config.pkgc_latency = compute_pkgc_latency(display, wm->linetime);
 	config.panel_power = compute_panel_power(gpu->backlight.controller, gpu->panel_delays);
 
 	// Keep the PWM's period and polarity as the firmware programmed them. Without a period, take
@@ -767,7 +790,7 @@ std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilMod
 template std::expected<ModeConfig, LilError>
 compute_config(GpuImpl<Generation::PantherLake> *, const LilModeInfo &);
 
-bool verify(const ModeConfig &config, const HwState &state) {
+bool verify(const ModeConfig &config, const HwState &state, const DisplayState &display) {
 	if (!state.transcoder) {
 		lil_log(WARNING, "ptl: verify: no transcoder drives port A\n");
 		return false;
@@ -826,7 +849,7 @@ bool verify(const ModeConfig &config, const HwState &state) {
 	if (!verify_pll(config.pll, state.pll))
 		same = false;
 	const auto &cpm = config.pm_demand;
-	const auto &spm = state.pm_demand;
+	const auto &spm = display.pm_demand;
 	check("PM demand voltage index", cpm.voltage_index, spm.voltage_index);
 	check("PM demand pipes", cpm.pipes, spm.pipes);
 	check("PM demand PHYs", cpm.phys, spm.phys);
@@ -872,6 +895,7 @@ bool verify(const ModeConfig &config, const HwState &state) {
 	check("output CSC", cfg.output_csc, hw.output_csc);
 	if (!verify_watermarks(config.wm, state.wm))
 		same = false;
+	check("package C-state latency", config.pkgc_latency, display.pkgc_latency);
 
 	const auto &cp = config.plane;
 	const auto &sp = state.plane;

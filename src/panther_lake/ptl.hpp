@@ -207,14 +207,12 @@ struct PlaneWm {
 // The value of LNL_PKG_C_LATENCY's latency that leaves package C-states unrestricted.
 inline constexpr uint16_t pkgc_latency_max = 0x1FFF;
 
-// The watermarks of the eDP pipe, and the package C-state latency that depends on them.
+// The watermarks of a pipe.
 struct Watermarks {
 	PlaneWm plane;
 	PlaneWm cursor;
 	// In units of 0.125 us.
 	uint16_t linetime = 0;
-	// In us.
-	uint16_t pkgc_latency = 0;
 
 	bool operator==(const Watermarks &) const = default;
 };
@@ -380,6 +378,8 @@ struct ModeConfig {
 	uint32_t link_rate = 0;
 	PllConfig pll;
 	PmDemand pm_demand;
+	// The latency that package C-states may have, in us.
+	uint16_t pkgc_latency = 0;
 	PortConfig port;
 	// The sink's LINK_BW_SET, or 0 and its LINK_RATE_SET.
 	uint8_t link_bw = 0;
@@ -406,7 +406,26 @@ struct PipeState {
 	GpuAddr stride = 0;
 };
 
-// The display hardware's state as read_hw_state() reads it back.
+// The state of the display as a whole, as read_display_state() reads it back.
+struct DisplayState {
+	// In kHz.
+	uint32_t cdclk = 0;
+	// The memory latency of each watermark level, in us, as the hardware reports it.
+	std::array<uint16_t, num_wm_levels> wm_latency{};
+	// In us.
+	uint16_t sagv_block_time = 0;
+	bool ipc_enabled = false;
+	// The latency that package C-states may have, in us.
+	uint16_t pkgc_latency = 0;
+	PmDemand pm_demand;
+	// The memory bandwidth or frequency that the firmware demands, which lil leaves as it is.
+	uint16_t qgv_bandwidth = 0;
+	uint8_t qgv_index = 0;
+	// Whether a transcoder runs that does not drive the eDP panel.
+	bool other_transcoders = false;
+};
+
+// The state of port A and of what drives it, as read_hw_state() reads it back.
 struct HwState {
 	// The transcoder that drives port A in DisplayPort SST mode; the other members describe it,
 	// its pipe and that pipe's primary plane, and are 0 without one.
@@ -438,20 +457,6 @@ struct HwState {
 	PanelPowerConfig panel_power;
 	BacklightConfig backlight;
 	uint32_t backlight_duty = 0;
-
-	// Of the display as a whole, which lil keeps as the firmware set it up. In kHz.
-	uint32_t cdclk = 0;
-	// The memory latency of each watermark level, in us, as the hardware reports it.
-	std::array<uint16_t, num_wm_levels> wm_latency{};
-	// In us.
-	uint16_t sagv_block_time = 0;
-	bool ipc_enabled = false;
-	PmDemand pm_demand;
-	// The memory bandwidth or frequency that the firmware demands, which lil leaves as it is.
-	uint16_t qgv_bandwidth = 0;
-	uint8_t qgv_index = 0;
-	// Whether a transcoder runs that does not drive the eDP panel.
-	bool other_transcoders = false;
 };
 
 // The most modes that lil takes from the eDP panel's EDID.
@@ -519,6 +524,7 @@ struct GpuOps<G> : Gpu {
 	bool backlight_enabled = false;
 
 	// The state that the firmware left the hardware in.
+	ptl::DisplayState boot_display{};
 	ptl::HwState boot_state{};
 
 	std::array<ptl::PipeState, regs::all<regs::Pipe, G>.size()> pipes{};
@@ -659,12 +665,12 @@ std::optional<Link> select_link(
 // Reads what the display demands of the SoC's power management into state.
 template <Generation G>
     requires GenIn<G, regs::PTL>
-void read_pm_demand(regs::Mmio<G> mmio, HwState &state);
+void read_pm_demand(regs::Mmio<G> mmio, DisplayState &state);
 
 // The demand of a pipe on port A with a link of rate kHz, or without that pipe. If the firmware
 // left other transcoders running, as boot has them, it does not fall below the firmware's demand.
-PmDemand compute_pm_demand(const HwState &boot, uint32_t rate);
-PmDemand idle_pm_demand(const HwState &boot);
+PmDemand compute_pm_demand(const DisplayState &boot, uint32_t rate);
+PmDemand idle_pm_demand(const DisplayState &boot);
 
 // Submits demand to the SoC's power management and waits until it is met.
 template <Generation G>
@@ -701,6 +707,12 @@ dp_aux::Channel edp_aux();
 
 template <Generation G>
     requires GenIn<G, regs::PTL>
+DisplayState read_display_state(GpuImpl<G> *gpu);
+
+void log_display_state(const DisplayState &state);
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
 HwState read_hw_state(GpuImpl<G> *gpu);
 
 void log_hw_state(const HwState &state);
@@ -722,11 +734,16 @@ void write_watermarks(regs::Mmio<G> mmio, regs::Pipe pipe, const Watermarks &wm)
 bool verify_watermarks(const Watermarks &config, const Watermarks &state);
 
 // The memory latency of each watermark level, adjusted as Linux does; 0 for unusable levels.
-std::array<uint16_t, num_wm_levels> wm_latencies(const HwState &state);
+std::array<uint16_t, num_wm_levels> wm_latencies(const DisplayState &state);
 
-// The watermarks of plane 1 and the cursor for config's timings and plane, within the pipe's DBUF
-// blocks of state; std::nullopt if plane 1 does not fit.
-std::optional<Watermarks> compute_watermarks(const ModeConfig &config, const HwState &state);
+// The watermarks of plane 1 and the cursor for config's timings and plane, within the DBUF blocks
+// pipe_ddb; std::nullopt if plane 1 does not fit.
+std::optional<Watermarks>
+compute_watermarks(const ModeConfig &config, const DisplayState &display, DdbRange pipe_ddb);
+
+// The latency that package C-states may have while a pipe with this line time, in units of
+// 0.125 us, is active.
+uint16_t compute_pkgc_latency(const DisplayState &display, uint16_t linetime);
 
 // The configuration of the eDP CRTC for mode.
 template <Generation G>
@@ -734,7 +751,7 @@ template <Generation G>
 std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilModeInfo &mode);
 
 // Logs every field in which the hardware's state differs from config; true if there is none.
-bool verify(const ModeConfig &config, const HwState &state);
+bool verify(const ModeConfig &config, const HwState &state, const DisplayState &display);
 
 // Writes TRANS_DDI_FUNC_CTL for config, which enables the transcoder's DDI function if enable.
 template <Generation G>

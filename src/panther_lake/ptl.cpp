@@ -55,7 +55,7 @@ void verify_boot_state(GpuImpl<G> *gpu) {
 		    modes[i].vactive,
 		    modes[i].clock
 		);
-		if (ptl::verify(*config, state))
+		if (ptl::verify(*config, state, gpu->boot_display))
 			lil_log(INFO, "ptl: the firmware's state matches the computed configuration\n");
 		return;
 	}
@@ -174,9 +174,11 @@ bool init_gpu(GpuImpl<G> *gpu) {
 		lil_log(WARNING, "ptl: the VBT has no eDP panel on port A; no outputs are supported\n");
 	}
 
+	gpu->boot_display = read_display_state(gpu);
 	gpu->boot_state = read_hw_state(gpu);
 	// Linux: intel_ddi.c, intel_ddi_init()
 	gpu->edp.lane_reversal |= gpu->boot_state.port.reversal;
+	log_display_state(gpu->boot_display);
 	log_hw_state(gpu->boot_state);
 	if (edp) {
 		auto vbt = vbt_panel_delays(*gpu->bdb, gpu->panel);

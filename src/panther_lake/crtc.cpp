@@ -59,7 +59,7 @@ void tear_down(GpuImpl<G> *gpu, unsigned pipe_id) {
 	if (gpu->pll_enabled) {
 		ptl::disable_pll(gpu, regs::Port::A);
 		gpu->pll_enabled = false;
-		ptl::request_pm_demand(gpu, ptl::idle_pm_demand(gpu->boot_state));
+		ptl::request_pm_demand(gpu, ptl::idle_pm_demand(gpu->boot_display));
 	}
 	state.config.reset();
 }
@@ -151,7 +151,7 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	gpu->backlight_enabled = true;
 
 	if (state.plane_enabled)
-		ptl::verify(*config, ptl::read_hw_state(gpu));
+		ptl::verify(*config, ptl::read_hw_state(gpu), ptl::read_display_state(gpu));
 	return LIL_SUCCESS;
 }
 
