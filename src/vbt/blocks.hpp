@@ -194,6 +194,9 @@ struct ChildDevice : Record<ChildDevice> {
 
 	struct DpUsbTypeC : Field<bool, at(33).bit(0).since(195)> {};
 	struct Tbt : Field<bool, at(33).bit(1).since(209)> {};
+	// The port's PHY lies outside of the Type-C subsystem; the two bits above are void then.
+	struct DedicatedExternal : Field<bool, at(33).bit(2).since(264)> {};
+	struct DynPortOverTc : Field<bool, at(33).bit(3).since(264)> {};
 	struct DpPortTraceLength : Field<uint8_t, at(33).bits(7, 4).since(209)> {};
 	struct DpGpioIndex : Field<uint8_t, at(34).since(195)> {};
 	struct DpGpioPinNum : Field<uint16_t, at(35).since(195)> {};
@@ -259,6 +262,8 @@ struct ChildDevice : Record<ChildDevice> {
 	    DvoFunction,
 	    DpUsbTypeC,
 	    Tbt,
+	    DedicatedExternal,
+	    DynPortOverTc,
 	    DpPortTraceLength,
 	    DpGpioIndex,
 	    DpGpioPinNum,
