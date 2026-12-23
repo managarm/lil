@@ -376,6 +376,18 @@ struct SinkCaps {
 	size_t num_rates = 0;
 };
 
+// A pipe's credits on the memory bus to its DBUF slices.
+struct MbusCredits {
+	uint8_t a = 0;
+	uint8_t b = 0;
+	uint8_t i = 0;
+	bool regulate_b2b = false;
+	uint8_t b2b_max = 0;
+	uint8_t b2b_delay = 0;
+
+	bool operator==(const MbusCredits &) const = default;
+};
+
 // The part of a ModeConfig that only the eDP panel has.
 struct EdpConfig {
 	// The sink's LINK_BW_SET, or 0 and its LINK_RATE_SET.
@@ -409,6 +421,8 @@ struct ModeConfig {
 	PllConfig pll;
 	BufferConfig buffer;
 	PipeConfig pipe;
+	// Which the firmware has programmed.
+	MbusCredits mbus;
 	Watermarks wm;
 	PlaneConfig plane;
 	// Has a value for port A.
@@ -447,8 +461,21 @@ struct PortState {
 	bool transcoder_enabled = false;
 };
 
+// The power that the pipes and ports have, which lil leaves as the firmware set it up.
+struct PowerState {
+	// Whether the power well of the Type-C ports is on, and that of their part of the PICA block.
+	bool pg2 = false;
+	bool tc_pica = false;
+	// With a bit per pipe and per DBUF slice.
+	uint8_t pipes = 0;
+	uint8_t dbuf_slices = 0;
+	// Whether a single pipe has all DBUF slices.
+	bool mbus_joined = false;
+};
+
 // The state of the display as a whole, as read_display_state() reads it back.
 struct DisplayState {
+	PowerState power;
 	// In kHz.
 	uint32_t cdclk = 0;
 	// The memory latency of each watermark level, in us, as the hardware reports it.
@@ -500,6 +527,7 @@ struct HwState {
 	PllConfig pll;
 	BufferConfig buffer;
 	PipeConfig pipe;
+	MbusCredits mbus;
 	Watermarks wm;
 	// The DBUF blocks of the transcoder's pipe: the union of its planes' allocations.
 	DdbRange pipe_ddb;
@@ -763,6 +791,15 @@ void power_up_edp_aux(GpuImpl<G> *gpu);
 template <Generation G>
     requires GenIn<G, regs::PTL>
 dp_aux::Channel edp_aux();
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+PowerState read_power(regs::Mmio<G> mmio);
+
+void log_power(const PowerState &power);
+
+// What the port or the pipe that lil drives it from lacks, or nullptr.
+const char *missing_power(const PowerState &power, regs::Port port);
 
 template <Generation G>
     requires GenIn<G, regs::PTL>

@@ -214,6 +214,10 @@ LilError compute_edp_config(GpuImpl<G> *gpu, const LilModeInfo &mode, ptl::ModeC
 	const auto &sink = gpu->edp_sink;
 	if (!boot.transcoder || !sink.dpcd_rev)
 		return LIL_UNSUPPORTED;
+	// The firmware powered the pipe that it lit the panel from, which may be another one.
+	if (*boot.transcoder != config.transcoder
+	    && ptl::missing_power(gpu->boot_display.power, Port::A))
+		return LIL_UNSUPPORTED;
 
 	uint32_t max_bpc = mode.bpc > 0 ? static_cast<uint32_t>(std::clamp(mode.bpc, 6, 12)) & ~1u : 8;
 	auto link = ptl::select_link(
@@ -311,6 +315,7 @@ DisplayState read_display_state(GpuImpl<G> *gpu) {
 	auto mmio = gpu->mmio();
 	DisplayState state;
 
+	state.power = read_power(mmio);
 	state.cdclk = read_cdclk(mmio);
 	auto lp0_lp1 = regs::read<MTL_LATENCY_LP0_LP1>(mmio);
 	auto lp2_lp3 = regs::read<MTL_LATENCY_LP2_LP3>(mmio);
@@ -489,6 +494,16 @@ HwState read_hw_state(GpuImpl<G> *gpu, Port port) {
 	p.csc = get<PIPE_CSC_MODE::CscEnable>(csc);
 	p.output_csc = get<PIPE_CSC_MODE::OutputCscEnable>(csc);
 
+	auto mbus = regs::read<PIPE_MBUS_DBOX_CTL>(mmio, pipe);
+	state.mbus = {
+	    .a = get<PIPE_MBUS_DBOX_CTL::ACredit>(mbus),
+	    .b = get<PIPE_MBUS_DBOX_CTL::BCredit>(mbus),
+	    .i = get<PIPE_MBUS_DBOX_CTL::ICredit>(mbus),
+	    .regulate_b2b = get<PIPE_MBUS_DBOX_CTL::RegulateB2bTransactions>(mbus),
+	    .b2b_max = get<PIPE_MBUS_DBOX_CTL::B2bTransactionsMax>(mbus),
+	    .b2b_delay = get<PIPE_MBUS_DBOX_CTL::B2bTransactionsDelay>(mbus),
+	};
+
 	state.wm.linetime = get<WM_LINETIME::Linetime>(regs::read<WM_LINETIME>(mmio, pipe));
 	read_watermarks(mmio, pipe, state);
 
@@ -523,6 +538,7 @@ HwState read_hw_state(GpuImpl<G> *gpu, Port port) {
 template HwState read_hw_state(GpuImpl<Generation::PantherLake> *, Port);
 
 void log_display_state(const DisplayState &state) {
+	log_power(state.power);
 	lil_log(INFO, "ptl: CDCLK %u kHz\n", state.cdclk);
 	lil_log(
 	    INFO,
@@ -811,6 +827,16 @@ compute_config(GpuImpl<G> *gpu, Port port, const LilModeInfo &mode) {
 	p.fb_passthrough = true;
 	p.alpha_bypass = true;
 
+	// Linux: skl_watermark.c, pipe_mbus_dbox_ctl()
+	config.mbus = {
+	    .a = static_cast<uint8_t>(display.power.mbus_joined ? 12 : 8),
+	    .b = 10,
+	    .i = 2,
+	    .regulate_b2b = true,
+	    .b2b_max = 16,
+	    .b2b_delay = 1,
+	};
+
 	// A fixed refresh rate: every frame is vtotal lines. The guardband reaches back to the start
 	// of vertical blank, as Linux's guardband for HDMI does; for DisplayPort Linux uses a shorter
 	// one that it derives from the prefill. Linux: intel_vrr.c, intel_vrr_compute_config(),
@@ -965,6 +991,12 @@ bool verify(const ModeConfig &config, const HwState &state) {
 	check("gamma mode", cfg.gamma_mode, hw.gamma_mode);
 	check("CSC", cfg.csc, hw.csc);
 	check("output CSC", cfg.output_csc, hw.output_csc);
+	check("MBUS A credits", config.mbus.a, state.mbus.a);
+	check("MBUS B credits", config.mbus.b, state.mbus.b);
+	check("MBUS I credits", config.mbus.i, state.mbus.i);
+	check("MBUS transaction regulation", config.mbus.regulate_b2b, state.mbus.regulate_b2b);
+	check("MBUS transaction maximum", config.mbus.b2b_max, state.mbus.b2b_max);
+	check("MBUS transaction delay", config.mbus.b2b_delay, state.mbus.b2b_delay);
 	if (!verify_watermarks(config.wm, state.wm))
 		same = false;
 
