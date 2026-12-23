@@ -6,6 +6,7 @@
 // PTL: Linux v7.3, drivers/gpu/drm/i915/display/ (cited per register)
 
 #include <stdint.h>
+#include <utility>
 
 #include "regs/base.hpp"
 #include "regs/cpu_display.hpp"
@@ -22,8 +23,8 @@ struct IndexValues<AuxChannel> {
 	static constexpr IndexValue values[] = {{"A", PTL}};
 };
 
-// The two lanes of a C10 PHY, each of which drives two of the port's transmitters and has its own
-// message bus.
+// The two lanes of a port's C10 or C20 PHY, each of which drives two of the port's transmitters and
+// has its own message bus.
 //
 // PTL: intel_cx0_phy.c, INTEL_CX0_LANE0 and INTEL_CX0_LANE1
 enum class PhyLane : uint8_t { Zero, One };
@@ -32,6 +33,25 @@ template <>
 struct IndexValues<PhyLane> {
 	static constexpr IndexValue values[] = {{"0", PTL}, {"1", PTL}};
 };
+
+// The PHY lanes of all ports, which index the registers of their message buses.
+enum class PortLane : uint8_t { A0, A1, Tc1Lane0, Tc1Lane1 };
+
+template <>
+struct IndexValues<PortLane> {
+	static constexpr IndexValue values[] = {
+	    {"A/0", PTL}, {"A/1", PTL}, {"TC1/0", PTL}, {"TC1/1", PTL}
+	};
+};
+
+constexpr PortLane port_lane(Port port, PhyLane lane) {
+	return static_cast<PortLane>(
+	    std::to_underlying(port) * index_count<PhyLane> + std::to_underlying(lane)
+	);
+}
+
+static_assert(port_lane(Port::A, PhyLane::One) == PortLane::A1);
+static_assert(port_lane(Port::Tc1, PhyLane::One) == PortLane::Tc1Lane1);
 
 } // namespace regs
 
@@ -213,12 +233,12 @@ static_assert(check<PORT_CLOCK_CTL>());
 
 #pragma mark - PHY message bus
 
-// Message bus control of a lane of port A's PHY: a transaction from the display to the PHY.
+// Message bus control of a PHY lane: a transaction from the display to the PHY.
 //
 // PTL: intel_cx0_phy_regs.h, XELPDP_PORT_M2P_MSGBUS_CTL
 struct M2P_MSGBUS_CTL : Register<M2P_MSGBUS_CTL> {
 	static constexpr Gens gens = PTL;
-	static constexpr auto addresses = per<PhyLane>(0x16FA40).stride(4);
+	static constexpr auto addresses = per<PortLane>({0x16FA40, 0x16FA44, 0x16F240, 0x16F244});
 
 	enum class Command : uint8_t {
 		WriteUncommitted = 0x1,
@@ -237,12 +257,12 @@ struct M2P_MSGBUS_CTL : Register<M2P_MSGBUS_CTL> {
 	using fields = FieldList<TransactionPending, CommandType, Data, TransactionReset, Address>;
 };
 
-// Message bus status of a lane of port A's PHY: the PHY's response.
+// Message bus status of a PHY lane: the PHY's response.
 //
 // PTL: intel_cx0_phy_regs.h, XELPDP_PORT_P2M_MSGBUS_STATUS
 struct P2M_MSGBUS_STATUS : Register<P2M_MSGBUS_STATUS> {
 	static constexpr Gens gens = PTL;
-	static constexpr auto addresses = per<PhyLane>(0x16FA48).stride(4);
+	static constexpr auto addresses = per<PortLane>({0x16FA48, 0x16FA4C, 0x16F248, 0x16F24C});
 
 	enum class Command : uint8_t {
 		ReadAck = 0x4,
@@ -258,12 +278,12 @@ struct P2M_MSGBUS_STATUS : Register<P2M_MSGBUS_STATUS> {
 	using fields = FieldList<ResponseReady, CommandType, Data, ErrorSet>;
 };
 
-// Message bus timer of a lane of port A's PHY: how long the hardware waits for a response.
+// Message bus timer of a PHY lane: how long the hardware waits for a response.
 //
 // PTL: intel_cx0_phy_regs.h, XELPDP_PORT_MSGBUS_TIMER
 struct MSGBUS_TIMER : Register<MSGBUS_TIMER> {
 	static constexpr Gens gens = PTL;
-	static constexpr auto addresses = per<PhyLane>(0x16FA58).stride(4);
+	static constexpr auto addresses = per<PortLane>({0x16FA58, 0x16FA5C, 0x16F258, 0x16F25C});
 
 	struct TimedOut : Field<bool, bit(31)> {};
 	struct Timeout : Field<uint32_t, bits(23, 0)> {};
