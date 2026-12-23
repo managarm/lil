@@ -17,6 +17,7 @@
 
 #define GMBUS_HW_RDY (1 << 11)
 #define GMBUS_NAK (1 << 10)
+#define GMBUS_ACTIVE (1 << 9)
 #define GMBUS_HW_WAIT_PHASE (1 << 14)
 
 #define GMBUS_CYCLE_WAIT (1 << 25)
@@ -43,6 +44,9 @@
 namespace gmbus {
 
 namespace {
+
+// Linux: intel_gmbus.c, gmbus_pins_mtp
+constexpr uint8_t max_pin_pair = 12;
 
 enum class GmbusStatus {
 	Success,
@@ -80,16 +84,23 @@ uint8_t ddc_pin(LilConnector *con) {
 	}
 }
 
-void setup(Gpu *gpu, LilConnector *con) {
+// Clears the NAK of a transfer; false if the bus stays active. The bus has to be idle first, or it
+// would stay active and the next transfer could fail. Linux: intel_gmbus.c, do_gmbus_xfer()
+bool clear_nak(Gpu *gpu, LilConnector *con) {
+	bool idle = wait_for_gmbus2_mask(gpu, con, GMBUS_ACTIVE, true);
+	REG(GMBUS1) = GMBUS_CLEAR_INTERRUPT;
+	REG(GMBUS1) = 0;
+	return idle;
+}
+
+bool setup(Gpu *gpu, LilConnector *con) {
 	REG(GMBUS0) = ddc_pin(con);
 
 	uint32_t status = REG(GMBUS2);
 
-	if (status & (GMBUS_NAK)) {
-		REG(GMBUS1) = (1 << 31);
-		REG(GMBUS1) = 0;
-		lil_assert(wait_for_gmbus2_mask(gpu, con, 0x200, true));
-	}
+	if (status & (GMBUS_NAK))
+		return clear_nak(gpu, con);
+	return true;
 }
 
 GmbusStatus wait_progress(Gpu *gpu, LilConnector *con) {
@@ -98,12 +109,8 @@ GmbusStatus wait_progress(Gpu *gpu, LilConnector *con) {
 	while (1) {
 		uint32_t status = REG(GMBUS2);
 
-		if (status & (GMBUS_NAK)) {
-			REG(GMBUS1) = (1 << 31);
-			REG(GMBUS1) = 0;
-			lil_assert(wait_for_gmbus2_mask(gpu, con, 0x200, true));
-			return GmbusStatus::Nak;
-		}
+		if (status & (GMBUS_NAK))
+			return clear_nak(gpu, con) ? GmbusStatus::Nak : GmbusStatus::Timeout;
 
 		if (status & GMBUS_HW_RDY)
 			return GmbusStatus::Success;
@@ -120,9 +127,7 @@ GmbusStatus wait_completion(Gpu *gpu, LilConnector *con) {
 		uint32_t status = REG(GMBUS2);
 
 		if (status & (GMBUS_NAK)) {
-			REG(GMBUS1) = (1 << 31);
-			REG(GMBUS1) = 0;
-			lil_assert(wait_for_gmbus2_mask(gpu, con, 0x200, true));
+			clear_nak(gpu, con);
 			return GmbusStatus::Nak;
 		}
 
@@ -172,7 +177,8 @@ bool transfer(
 		gmbus_command_val |= GMBUS_WRITE;
 
 retry:
-	setup(gpu, con);
+	if (!setup(gpu, con))
+		return false;
 
 	if (write)
 		write_stream();
@@ -219,12 +225,6 @@ handle_error:
 	if (retries++ > 3)
 		return false;
 
-	if (!wait_for_gmbus2_mask(gpu, con, (1 << 9), true)) {
-		return false;
-	}
-
-	REG(GMBUS1) = GMBUS_CLEAR_INTERRUPT;
-	REG(GMBUS1) = 0;
 	REG(GMBUS0) = 0;
 
 	goto retry;
@@ -236,7 +236,7 @@ bool read(Gpu *gpu, LilConnector *con, uint8_t offset, uint8_t index, size_t len
 	LilEncoder *enc = con->encoder;
 	uint8_t pin_pair = ddc_pin(con);
 
-	lil_assert((pin_pair & ~7) == 0);
+	lil_assert(pin_pair <= max_pin_pair);
 
 	return transfer(gpu, con, offset, index, len, buf, false);
 }
@@ -247,7 +247,7 @@ bool write(Gpu *gpu, LilConnector *con, uint8_t offset, uint8_t index, size_t le
 	size_t retries = 0;
 	GmbusStatus status;
 
-	lil_assert((pin_pair & ~7) == 0);
+	lil_assert(pin_pair <= max_pin_pair);
 	return transfer(gpu, con, offset, index, len, buf, true);
 }
 
