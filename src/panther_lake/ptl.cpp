@@ -79,17 +79,18 @@ void add_hdmi_connector(GpuImpl<G> *gpu, const ptl::HdmiPort &port) {
 
 	auto boot = ptl::read_hw_state(gpu, regs::Port::Tc1);
 	ptl::log_hw_state(boot);
-	// lil cannot turn off the pipe and port of a sink that the firmware lit, so it stays on.
-	if (boot.transcoder || boot.buffer.enabled) {
-		lil_log(WARNING, "ptl: the firmware lit HDMI, which is not supported\n");
-		return;
-	}
-	// The first disable() gives back the PHY that the firmware took from the Type-C subsystem,
-	// which it also does without lighting HDMI.
+	// The first disable() turns off what the firmware lit, and gives back the PHY that it took from
+	// the Type-C subsystem, which it also does without lighting HDMI.
+	auto boot_transcoder = boot.transcoder.value_or(ptl::port_transcoder(boot.port));
 	gpu->port_state(regs::Port::Tc1) = {
 	    .typec_connected = boot.typec->owned || boot.typec->power_requested,
 	    .pll_enabled = boot.pll.pll_requests != 0,
+	    .buffer_enabled = boot.buffer.enabled,
+	    .transcoder = boot_transcoder,
+	    .transcoder_enabled = boot.transcoder.has_value(),
 	};
+	if (boot.transcoder)
+		gpu->pipes[std::to_underlying(boot_transcoder)].plane_enabled = boot.plane.enabled;
 	gpu->hdmi = port;
 	// Linux: intel_ddi.c, intel_ddi_init()
 	gpu->hdmi.lane_reversal |= boot.buffer.reversal;

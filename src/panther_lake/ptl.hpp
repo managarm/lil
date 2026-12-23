@@ -576,7 +576,8 @@ struct DisplayState {
 	// The memory bandwidth or frequency that the firmware demands, which lil leaves as it is.
 	uint16_t qgv_bandwidth = 0;
 	uint8_t qgv_index = 0;
-	// The transcoders that run without driving the eDP panel, with a bit per transcoder.
+	// The transcoders that run without driving the eDP panel, with a bit per transcoder. In
+	// boot_display, those that the firmware lit and that lil has not turned off.
 	uint8_t other_transcoders = 0;
 };
 

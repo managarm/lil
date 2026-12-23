@@ -771,8 +771,15 @@ compute_config(GpuImpl<G> *gpu, Port port, const LilModeInfo &mode) {
 	ModeConfig config;
 	config.port = port;
 	config.transcoder = port_transcoder(port);
-	// lil does not turn off what the firmware lit on a port that lil does not know.
-	if (display.other_transcoders & (1 << std::to_underlying(config.transcoder)))
+	// lil does not turn off what the firmware lit on another port. Pipe C shares the DBUF slices of
+	// pipe B, all of whose blocks lil uses. Linux: skl_watermark.c, adlp_allowed_dbufs
+	unsigned needed = 1 << std::to_underlying(config.transcoder);
+	if (config.transcoder == Transcoder::B)
+		needed |= 1 << std::to_underlying(Transcoder::C);
+	const auto &port_state = gpu->port_state(port);
+	if (port_state.transcoder_enabled)
+		needed &= ~(1 << std::to_underlying(port_state.transcoder));
+	if (display.other_transcoders & needed)
 		return std::unexpected(LIL_UNSUPPORTED);
 	config.clock_phy = trans_clock_phy(port);
 	// No borders: blanking spans everything past the active area.

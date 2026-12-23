@@ -111,6 +111,8 @@ void tear_down(GpuImpl<G> *gpu, regs::Port port, unsigned pipe_id) {
 			gpu->pipes[pipe].plane_enabled = false;
 		}
 		ptl::disable_pipe(gpu, state.transcoder);
+		// If the firmware lit HDMI from it.
+		gpu->boot_display.other_transcoders &= ~(1 << std::to_underlying(state.transcoder));
 		ptl::write_pkgc_latency(gpu);
 		state.transcoder_enabled = false;
 	}
