@@ -51,6 +51,16 @@ struct IndexValues<Port> {
 	static constexpr IndexValue values[] = {{"A", PTL}, {"TC1", PTL}};
 };
 
+// The power slices of the DBUF.
+//
+// PTL: intel_display_power.h, enum dbuf_slice
+enum class DbufSlice : uint8_t { S1, S2, S3, S4 };
+
+template <>
+struct IndexValues<DbufSlice> {
+	static constexpr IndexValue values[] = {{"S1", PTL}, {"S2", PTL}, {"S3", PTL}, {"S4", PTL}};
+};
+
 } // namespace regs
 
 namespace regs::cpu {
@@ -911,6 +921,31 @@ struct DPFC_CONTROL : Register<DPFC_CONTROL> {
 };
 
 static_assert(check<DPFC_CONTROL>());
+
+#pragma mark - Power wells
+
+// The firmware's and the driver's requests for power wells, each next to the well's state; a well
+// is on while anyone requests it. The Type-C ports need PG2, and each pipe its own well (PG_A to
+// PG_D).
+//
+// PTL: intel_display_regs.h, HSW_PWR_WELL_CTL1 and HSW_PWR_WELL_CTL2
+struct PWR_WELL_CTL_BIOS : Register<PWR_WELL_CTL_BIOS> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x45400);
+
+	struct Pg2Request : Field<bool, bit(3)> {};
+	struct Pg2State : RoField<bool, bit(2)> {};
+	struct PipeRequest : FieldArray<Pipe, bool, bit(11).stride(2)> {};
+	struct PipeState : FieldArray<Pipe, bool, bit(10).stride(2)> {};
+
+	using fields = FieldList<Pg2Request, Pg2State, PipeRequest, PipeState>;
+};
+
+struct PWR_WELL_CTL_DRIVER : Like<PWR_WELL_CTL_DRIVER, PWR_WELL_CTL_BIOS> {
+	static constexpr auto addresses = at(0x45404);
+};
+
+static_assert(check<PWR_WELL_CTL_BIOS, PWR_WELL_CTL_DRIVER>());
 
 #pragma mark - Display C-states
 
@@ -1804,6 +1839,65 @@ static_assert(check<
               CUR_WM_SAGV,
               CUR_WM_SAGV_TRANS,
               CUR_BUF_CFG>());
+
+#pragma mark - DBUF slices and MBUS
+
+// Power of a DBUF slice. DBUF_CTL in src/regs.hpp describes the register of KBL.
+//
+// PTL: skl_watermark_regs.h, DBUF_CTL_S
+struct DBUF_SLICE_CTL : Register<DBUF_SLICE_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<DbufSlice>({0x45008, 0x44FE8, 0x44300, 0x44304});
+
+	struct PowerRequest : Field<bool, bit(31)> {};
+	struct PowerState : RoField<bool, bit(30)> {};
+	struct TrackerStateService : Field<uint8_t, bits(23, 19)> {};
+	struct MinTrackerStateService : Field<uint8_t, bits(18, 16)> {};
+
+	using fields = FieldList<PowerRequest, PowerState, TrackerStateService, MinTrackerStateService>;
+};
+
+// The memory bus between the DBUF and the pipes: whether its two halves are joined for one pipe.
+//
+// PTL: skl_watermark_regs.h, MBUS_CTL
+struct MBUS_CTL : Register<MBUS_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x4438C);
+
+	struct Join : Field<bool, bit(31)> {};
+	// 0 for 2x2, 1 for 1x4, which goes with Join.
+	struct HashingMode : Field<uint8_t, bit(30)> {};
+	// 7 selects none.
+	struct JoinPipeSelect : Field<uint8_t, bits(28, 26)> {};
+	struct TranslationThrottleMin : Field<uint8_t, bits(15, 13)> {};
+
+	using fields = FieldList<Join, HashingMode, JoinPipeSelect, TranslationThrottleMin>;
+};
+
+// A pipe's credits on the memory bus
+//
+// PTL: skl_watermark_regs.h, PIPE_MBUS_DBOX_CTL
+struct PIPE_MBUS_DBOX_CTL : Register<PIPE_MBUS_DBOX_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x7003C).stride(0x1000);
+
+	struct B2bTransactionsMax : Field<uint8_t, bits(24, 20)> {};
+	struct B2bTransactionsDelay : Field<uint8_t, bits(19, 17)> {};
+	struct RegulateB2bTransactions : Field<bool, bit(16)> {};
+	struct BCredit : Field<uint8_t, bits(12, 8)> {};
+	struct ICredit : Field<uint8_t, bits(7, 5)> {};
+	struct ACredit : Field<uint8_t, bits(3, 0)> {};
+
+	using fields = FieldList<
+	    B2bTransactionsMax,
+	    B2bTransactionsDelay,
+	    RegulateB2bTransactions,
+	    BCredit,
+	    ICredit,
+	    ACredit>;
+};
+
+static_assert(check<DBUF_SLICE_CTL, MBUS_CTL, PIPE_MBUS_DBOX_CTL>());
 
 #pragma mark - Memory latencies
 

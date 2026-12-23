@@ -53,6 +53,16 @@ constexpr PortLane port_lane(Port port, PhyLane lane) {
 static_assert(port_lane(Port::A, PhyLane::One) == PortLane::A1);
 static_assert(port_lane(Port::Tc1, PhyLane::One) == PortLane::Tc1Lane1);
 
+// The ports of the Type-C subsystem, whether they have a USB-C connector or another one.
+//
+// PTL: intel_display.h, enum tc_port
+enum class TcPort : uint8_t { Tc1, Tc2, Tc3, Tc4 };
+
+template <>
+struct IndexValues<TcPort> {
+	static constexpr IndexValue values[] = {{"TC1", PTL}, {"TC2", PTL}, {"TC3", PTL}, {"TC4", PTL}};
+};
+
 } // namespace regs
 
 namespace regs::pica {
@@ -106,6 +116,46 @@ struct DP_AUX_CH_CTL : Register<DP_AUX_CH_CTL> {
 
 static_assert(check<DP_AUX_CH_CTL>());
 
+#pragma mark - Power
+
+// The power well of the Type-C ports' part of the PICA block
+//
+// PTL: intel_dp_aux_regs.h, XE2LPD_PICA_PW_CTL
+struct PICA_PW_CTL : Register<PICA_PW_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x16FE04);
+
+	struct PowerRequest : Field<bool, bit(31)> {};
+	struct PowerState : RoField<bool, bit(30)> {};
+
+	using fields = FieldList<PowerRequest, PowerState>;
+};
+
+static_assert(check<PICA_PW_CTL>());
+
+#pragma mark - Type-C subsystem
+
+// The Type-C subsystem's status of a port; all ones while it is in its TC-cold power state.
+//
+// PTL: intel_display_regs.h, TCSS_DDI_STATUS
+struct TCSS_DDI_STATUS : Register<TCSS_DDI_STATUS> {
+	static constexpr Gens gens = PTL;
+	static constexpr Access access = Access::RO;
+	static constexpr auto addresses = per<TcPort>(0x161500).stride(4);
+
+	// 0 for none, 3 to 5 for C to E. PTL: intel_tc.h, enum intel_tc_pin_assignment
+	struct PinAssignment : Field<uint8_t, bits(28, 25)> {};
+	// Whether the display may take the port's PHY.
+	struct Ready : Field<bool, bit(2)> {};
+	// Whether a sink is connected through Thunderbolt or DP alternate mode.
+	struct LiveTbt : Field<bool, bit(1)> {};
+	struct LiveAlt : Field<bool, bit(0)> {};
+
+	using fields = FieldList<PinAssignment, Ready, LiveTbt, LiveAlt>;
+};
+
+static_assert(check<TCSS_DDI_STATUS>());
+
 #pragma mark - Port buffers
 
 // Port buffer control 1, the PHY-side counterpart of DDI_BUF_CTL.
@@ -129,9 +179,22 @@ struct PORT_BUF_CTL1 : Register<PORT_BUF_CTL1> {
 	struct IoSelectTbt : Field<bool, bit(11)> {};
 	// Set while the port's PHY is idle: it clears once DDI_BUF_CTL's enable has taken effect.
 	struct PhyIdle : RoField<bool, bit(7)> {};
+	// Type-C ports only: whether the display owns the PHY, and the power of the Type-C subsystem.
+	struct TcPhyOwnership : Field<bool, bit(6)> {};
+	struct TcssPowerRequest : Field<bool, bit(5)> {};
+	struct TcssPowerState : RoField<bool, bit(4)> {};
 	struct PortWidth : Field<Width, bits(3, 1)> {};
 
-	using fields = FieldList<SocPhyReady, DataWidth, PortReversal, IoSelectTbt, PhyIdle, PortWidth>;
+	using fields = FieldList<
+	    SocPhyReady,
+	    DataWidth,
+	    PortReversal,
+	    IoSelectTbt,
+	    PhyIdle,
+	    TcPhyOwnership,
+	    TcssPowerRequest,
+	    TcssPowerState,
+	    PortWidth>;
 };
 
 // Port buffer control 2: the resets and power states of the lanes of the port's PHY.

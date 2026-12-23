@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 #include "regs/base.hpp"
+#include "regs/pica.hpp"
 
 namespace regs {
 
@@ -937,5 +938,35 @@ struct DP_AUX_CTL : Register<DP_AUX_CTL> {
 };
 
 static_assert(check<DP_AUX_CTL>());
+
+#pragma mark - Hotplug detection
+
+// South display interrupt status: the live state of the ports' hotplug pins.
+//
+// PTL: intel_display_regs.h, SDEISR, SDE_TC_HOTPLUG_ICP and SDE_DDI_HOTPLUG_ICP
+struct PCH_HPD_ISR : Register<PCH_HPD_ISR> {
+	static constexpr Gens gens = PTL;
+	static constexpr Access access = Access::RO;
+	static constexpr auto addresses = at(0xC4000);
+
+	struct TcHotplug : FieldArray<TcPort, bool, bit(24).stride(1)> {};
+	struct DdiAHotplug : Field<bool, bit(16)> {};
+
+	using fields = FieldList<TcHotplug, DdiAHotplug>;
+};
+
+// Hotplug detection of the Type-C ports' pins
+//
+// PTL: intel_display_regs.h, SHOTPLUG_CTL_TC
+struct SHOTPLUG_CTL_TC : Register<SHOTPLUG_CTL_TC> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0xC4034);
+
+	struct Enable : FieldArray<TcPort, bool, bit(3).stride(4)> {};
+
+	using fields = FieldList<Enable>;
+};
+
+static_assert(check<PCH_HPD_ISR, SHOTPLUG_CTL_TC>());
 
 } // namespace regs::pch
