@@ -363,6 +363,9 @@ namespace detail {
 
 struct RegisterDefaults {
 	static constexpr Access access = Access::RW;
+	// Whether a write only changes those of bits 15:0 whose counterparts in bits 31:16 it sets.
+	// Such registers are written with write_masked().
+	static constexpr bool masked = false;
 	using fields = FieldList<>;
 };
 
@@ -408,6 +411,7 @@ void field_generation_is_not_one_of_the_register_s();
 void field_does_not_exist_on_any_generation_of_the_register();
 void field_array_instance_lies_beyond_bit_31();
 void fields_overlap();
+void field_of_masked_register_lies_above_bit_15();
 void register_has_no_generations();
 void register_address_is_not_a_dword_aligned_mmio_offset();
 void register_has_no_address_for_an_index_value_of_its_generations();
@@ -521,6 +525,8 @@ consteval bool check_register() {
 			uint32_t mask = field_mask<F>(g);
 			if (used & mask)
 				error::fields_overlap();
+			if (Reg::masked && (mask >> 16))
+				error::field_of_masked_register_lies_above_bit_15();
 			used |= mask;
 		});
 	}
@@ -647,6 +653,12 @@ constexpr FieldLayout layout_of(const F &field) {
 		return layout_of<F, Reg, G>(field.index);
 	else
 		return layout_of<F, Reg, G>();
+}
+
+// The bits of Reg that the fields take on generation G.
+template <typename Reg, Generation G, typename... Fs>
+constexpr uint32_t mask_of(const Fs &...fields) {
+	return (layout_of<Fs, Reg, G>(fields).mask() | ...);
 }
 
 // The value of field F of Reg at layout in the raw register value.
