@@ -4,6 +4,7 @@
 //
 // PTL: Linux v7.3, drivers/gpu/drm/xe/ (cited per register)
 
+#include <array>
 #include <stdint.h>
 
 #include "regs/base.hpp"
@@ -40,6 +41,23 @@ enum class DssFuse : uint8_t { Dss0, Dss32, Dss64 };
 template <>
 struct IndexValues<DssFuse> {
 	static constexpr IndexValue values[] = {{"DSS 0", PTL}, {"DSS 32", PTL}, {"DSS 64", PTL}};
+};
+
+// The entries of the page attribute table (PAT), which page table entries select.
+enum class PatIndex : uint8_t {};
+
+template <>
+struct IndexValues<PatIndex> {
+	static constexpr std::array<IndexValue, 32> values{};
+};
+
+// The entries of the table of memory object control states (MOCS), which commands and surfaces
+// select.
+enum class MocsIndex : uint8_t {};
+
+template <>
+struct IndexValues<MocsIndex> {
+	static constexpr std::array<IndexValue, 16> values{};
 };
 
 } // namespace regs
@@ -266,5 +284,95 @@ static_assert(check<
               GEOMETRY_DSS_ENABLE,
               COMPUTE_DSS_ENABLE,
               FLAT_CCS_BASE_RANGE_LOWER>());
+
+#pragma mark - Caching
+
+// An entry of the PAT: how accesses to a page are cached
+//
+// PTL: xe_pat.c, _PAT_INDEX() and XE2_PAT()
+struct PAT_INDEX : Register<PAT_INDEX> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = [] {
+		Addresses<PatIndex, index_count<PatIndex>> out{};
+		for (uint32_t i = 0; i < out.size(); i++)
+			out.offsets[i] = i < 8 ? 0x4800 + 4 * i : 0x4848 + 4 * (i - 8);
+		return out;
+	}();
+
+	enum class L3 : uint8_t {
+		WriteBack = 0,
+		// Written back at the latest when a frame is shown.
+		TransientDisplay = 1,
+		Uncached = 3,
+	};
+	enum class L4 : uint8_t {
+		WriteBack = 0,
+		WriteThrough = 1,
+		Uncached = 3,
+	};
+	enum class Coherency : uint8_t {
+		None = 0,
+		// The GPU snoops the CPU's caches.
+		OneWay = 2,
+		// The CPU snoops the GPU's caches as well.
+		TwoWay = 3,
+	};
+
+	struct NoPromote : Field<bool, bit(10)> {};
+	struct Compressed : Field<bool, bit(9)> {};
+	struct L3Class : Field<uint8_t, bits(7, 6)> {};
+	struct L3Policy : Field<L3, bits(5, 4)> {};
+	struct L4Policy : Field<L4, bits(3, 2)> {};
+	struct CoherencyMode : Field<Coherency, bits(1, 0)> {};
+
+	using fields = FieldList<NoPromote, Compressed, L3Class, L3Policy, L4Policy, CoherencyMode>;
+};
+
+// The PAT entry of accesses that the IOMMU translates by itself
+//
+// PTL: xe_pat.c, _PAT_ATS
+struct PAT_ATS : Like<PAT_ATS, PAT_INDEX> {
+	static constexpr auto addresses = at(0x47FC);
+};
+
+// An entry of the MOCS table
+//
+// PTL: regs/xe_gt_regs.h, XEHP_GLOBAL_MOCS(), and xe_mocs.c
+struct GLOB_MOCS : Register<GLOB_MOCS> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<MocsIndex>(0x4000).stride(4);
+
+	// Whether the entry applies instead of the page's PAT entry.
+	struct IgnorePat : Field<bool, bit(8)> {};
+	struct L3Class : Field<uint8_t, bits(7, 6)> {};
+	struct L3Policy : Field<PAT_INDEX::L3, bits(5, 4)> {};
+	struct L4Policy : Field<PAT_INDEX::L4, bits(3, 2)> {};
+
+	using fields = FieldList<IgnorePat, L3Class, L3Policy, L4Policy>;
+};
+
+// PTL: regs/xe_gt_regs.h, XE2_GAMREQSTRM_CTRL
+struct GAMREQSTRM_CTRL : Register<GAMREQSTRM_CTRL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x4194);
+
+	// Lets compressed memory be one-way coherent.
+	struct CompressedOneWay : Field<bool, bit(15)> {};
+
+	using fields = FieldList<CompressedOneWay>;
+};
+
+// PTL: regs/xe_gt_regs.h, XE2_GAMWALK_CTRL_3D
+struct GAMWALK_CTRL : Register<GAMWALK_CTRL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x47E4);
+
+	// As GAMREQSTRM_CTRL::CompressedOneWay, which it has to match.
+	struct CompressedOneWay : Field<bool, bit(14)> {};
+
+	using fields = FieldList<CompressedOneWay>;
+};
+
+static_assert(check<PAT_INDEX, PAT_ATS, GLOB_MOCS, GAMREQSTRM_CTRL, GAMWALK_CTRL>());
 
 } // namespace regs::gt
