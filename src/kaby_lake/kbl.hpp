@@ -13,7 +13,7 @@ struct GpuOps<G> : Gpu {
 	using Gpu::Gpu;
 
 	void gtt_clear();
-	void gtt_map(uint64_t host, GpuAddr gpu_addr);
+	void gtt_map(uint64_t host, GpuAddr gpu_addr, uint8_t pat_index);
 };
 
 template <Generation G>

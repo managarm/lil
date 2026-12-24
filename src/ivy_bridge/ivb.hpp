@@ -60,7 +60,7 @@ struct GpuOps<G> : Gpu {
 	ivb::LvdsPanel lvds_panel{};
 
 	void gtt_clear();
-	void gtt_map(uint64_t host, GpuAddr gpu_addr);
+	void gtt_map(uint64_t host, GpuAddr gpu_addr, uint8_t pat_index);
 
 	void enable_interrupts(uint32_t mask);
 	void handle_interrupts();

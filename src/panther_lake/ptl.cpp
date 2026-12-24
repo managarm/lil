@@ -25,6 +25,11 @@ size_t gtt_size(Gpu *gpu) {
 // GEN12_GGTT_PTE_ADDR_MASK
 constexpr unsigned gtt_address_bits = 46;
 
+// The entries hold the PAT index in bits 53:52. Linux: xe/regs/xe_gtt_defs.h, XELPG_GGTT_PTE_PAT0
+// and XELPG_GGTT_PTE_PAT1
+constexpr unsigned gtt_pat_shift = 52;
+constexpr uint8_t gtt_max_pat_index = 3;
+
 // Compares the firmware's state with the configuration of the EDID mode that it runs, if any.
 template <Generation G>
     requires GenIn<G, regs::PTL>
@@ -126,8 +131,11 @@ void GpuOps<G>::gtt_clear() {
 
 template <Generation G>
     requires GenIn<G, regs::PTL>
-void GpuOps<G>::gtt_map(uint64_t host, GpuAddr gpu_addr) {
-	gtt::map64(this, host, gpu_addr, gtt_address_bits);
+void GpuOps<G>::gtt_map(uint64_t host, GpuAddr gpu_addr, uint8_t pat_index) {
+	lil_assert(pat_index <= gtt_max_pat_index);
+	// What the other entries do is only known once lil has programmed them.
+	uint64_t pat = gt.pat_programmed ? pat_index : 0;
+	gtt::map64(this, host, gpu_addr, gtt_address_bits, pat << gtt_pat_shift);
 }
 
 template struct GpuOps<Generation::PantherLake>;

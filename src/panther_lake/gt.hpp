@@ -54,6 +54,8 @@ struct State {
 	bool flush_writes = false;
 	// Whether lil has given up on STEER_SEMAPHORE and reported it.
 	bool semaphore_stuck = false;
+	// Whether the PAT has the entries that lil's users expect.
+	bool pat_programmed = false;
 };
 
 // Accesses a register of the main GT, which has to be awake: a read returns the value of an

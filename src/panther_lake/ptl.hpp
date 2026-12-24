@@ -751,7 +751,7 @@ struct GpuOps<G> : Gpu {
 	ptl::PortState &port_state(regs::Port port) { return ports[std::to_underlying(port)]; }
 
 	void gtt_clear();
-	void gtt_map(uint64_t host, GpuAddr gpu_addr);
+	void gtt_map(uint64_t host, GpuAddr gpu_addr, uint8_t pat_index);
 
 	// Implements LilGpu::check_modeset().
 	LilError check_crtc_modes(size_t count, LilCrtc *const *crtcs, const LilModeInfo *modes);

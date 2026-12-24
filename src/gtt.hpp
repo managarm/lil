@@ -17,7 +17,8 @@ namespace gtt {
 
 void clear64(Gpu *gpu);
 
-// Maps the page at host to gpu_addr; host must fit into the entry's address_bits.
-void map64(Gpu *gpu, uint64_t host, GpuAddr gpu_addr, unsigned address_bits);
+// Maps the page at host to gpu_addr; host must fit into the entry's address_bits. flags are further
+// bits of the entry.
+void map64(Gpu *gpu, uint64_t host, GpuAddr gpu_addr, unsigned address_bits, uint64_t flags);
 
 } // namespace gtt

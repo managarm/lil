@@ -13,15 +13,15 @@ template <Generation G>
 struct GpuImpl final : GpuOps<G> {
 	GpuImpl(void *dev, uint16_t pch_dev) : GpuOps<G>(dev, pch_dev) {
 		static_assert(
-		    requires(GpuOps<G> &ops, uint64_t host, GpuAddr gpu_addr) {
+		    requires(GpuOps<G> &ops, uint64_t host, GpuAddr gpu_addr, uint8_t pat_index) {
 			    ops.gtt_clear();
-			    ops.gtt_map(host, gpu_addr);
+			    ops.gtt_map(host, gpu_addr, pat_index);
 		    }, "GpuOps<G> must provide gtt_clear() and gtt_map()"
 		);
 
 		this->vmem_clear = [](LilGpu *gpu) { from(gpu)->gtt_clear(); };
-		this->vmem_map = [](LilGpu *gpu, uint64_t host, GpuAddr address) {
-			from(gpu)->gtt_map(host, address);
+		this->vmem_map = [](LilGpu *gpu, uint64_t host, GpuAddr address, uint8_t pat_index) {
+			from(gpu)->gtt_map(host, address, pat_index);
 		};
 
 		if constexpr (requires(GpuImpl &gpu, LilCrtc *const *crtcs, const LilModeInfo *modes) {

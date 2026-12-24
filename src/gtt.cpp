@@ -11,7 +11,7 @@ void clear64(Gpu *gpu) {
 	}
 }
 
-void map64(Gpu *gpu, uint64_t host, GpuAddr gpu_addr, unsigned address_bits) {
+void map64(Gpu *gpu, uint64_t host, GpuAddr gpu_addr, unsigned address_bits, uint64_t flags) {
 	if ((gpu_addr >> 12) >= (gpu->gtt_size / 8))
 		lil_panic("GPU address beyond range of global GTT");
 
@@ -22,7 +22,7 @@ void map64(Gpu *gpu, uint64_t host, GpuAddr gpu_addr, unsigned address_bits) {
 		lil_panic("host address beyond range of the GTT");
 	}
 
-	GTT64_ENTRY(gpu, gpu_addr) = (host & mask) | GTT_PAGE_PRESENT;
+	GTT64_ENTRY(gpu, gpu_addr) = (host & mask) | flags | GTT_PAGE_PRESENT;
 }
 
 } // namespace gtt
