@@ -6,6 +6,7 @@
 #include "src/crtc.hpp"
 #include "src/gpu.hpp"
 #include "src/gtt.hpp"
+#include "src/panther_lake/gt.hpp"
 #include "src/panther_lake/ptl.hpp"
 #include "src/vbt/blocks.hpp"
 
@@ -288,6 +289,9 @@ bool init_gpu(GpuImpl<G> *gpu) {
 		add_hdmi_connector(gpu, *hdmi);
 
 	gpu->scanout_needs_flush = true;
+
+	if (!gt::init(gpu))
+		lil_log(WARNING, "gt: the GPU can only be used for the display\n");
 
 	return true;
 }

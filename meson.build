@@ -76,6 +76,7 @@ sources = files(
 	'src/panther_lake/backlight.cpp',
 	'src/panther_lake/connector.cpp',
 	'src/panther_lake/crtc.cpp',
+	'src/panther_lake/gt.cpp',
 	'src/panther_lake/hdmi.cpp',
 	'src/panther_lake/link.cpp',
 	'src/panther_lake/panel.cpp',

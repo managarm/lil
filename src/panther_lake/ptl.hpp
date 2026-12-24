@@ -17,6 +17,7 @@
 #include "src/dp-aux.hpp"
 #include "src/dp-link-training.hpp"
 #include "src/edid.hpp"
+#include "src/panther_lake/gt.hpp"
 
 namespace ptl {
 
@@ -744,6 +745,8 @@ struct GpuOps<G> : Gpu {
 
 	std::array<ptl::PipeState, regs::all<regs::Pipe, G>.size()> pipes{};
 	std::array<ptl::PortState, regs::all<regs::Port, G>.size()> ports{};
+
+	ptl::gt::State gt;
 
 	ptl::PortState &port_state(regs::Port port) { return ports[std::to_underlying(port)]; }
 
