@@ -10,6 +10,7 @@ using regs::DssFuse;
 using regs::ForceWakeDomain;
 using regs::get;
 using regs::GtType;
+using regs::PatIndex;
 
 namespace {
 
@@ -276,6 +277,15 @@ bool init(GpuImpl<G> *gpu) {
 	    gt.timestamp_khz,
 	    gt.compression ? "available" : "disabled by the firmware"
 	);
+
+	auto pat = [&](uint8_t i) { return read<PAT_INDEX>(gpu, static_cast<PatIndex>(i)).raw(); };
+	lil_log(
+	    INFO, "gt: PAT entries before setup: %#x, %#x, %#x, %#x\n", pat(0), pat(1), pat(2), pat(3)
+	);
+
+	// Differences are only reported, as most settings do not keep the GT from working.
+	apply_settings(gpu);
+	verify_settings(gpu);
 	return true;
 }
 

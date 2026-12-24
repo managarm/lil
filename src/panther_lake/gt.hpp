@@ -97,6 +97,16 @@ private:
 	bool awake_ = true;
 };
 
+// Programs the registers of the GT, which is awake, that do not depend on what runs on it.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void apply_settings(GpuImpl<G> *gpu);
+
+// Reads back what apply_settings() programmed and logs every difference; true if there is none.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+bool verify_settings(GpuImpl<G> *gpu);
+
 // Sets the GT up; false if it cannot be used, which does not affect the display.
 template <Generation G>
     requires GenIn<G, regs::PTL>
