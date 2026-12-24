@@ -43,6 +43,14 @@ struct IndexValues<DssFuse> {
 	static constexpr IndexValue values[] = {{"DSS 0", PTL}, {"DSS 32", PTL}, {"DSS 64", PTL}};
 };
 
+// The registers of the render engine that let userspace access registers.
+enum class NonPrivSlot : uint8_t {};
+
+template <>
+struct IndexValues<NonPrivSlot> {
+	static constexpr std::array<IndexValue, 12> values{};
+};
+
 // The entries of the page attribute table (PAT), which page table entries select.
 enum class PatIndex : uint8_t {};
 
@@ -374,5 +382,206 @@ struct GAMWALK_CTRL : Register<GAMWALK_CTRL> {
 };
 
 static_assert(check<PAT_INDEX, PAT_ATS, GLOB_MOCS, GAMREQSTRM_CTRL, GAMWALK_CTRL>());
+
+#pragma mark - Tuning and workarounds
+
+// Most of these fields only have a name, as Linux does not say what they do.
+
+// PTL: regs/xe_gt_regs.h, STATELESS_COMPRESSION_CTRL
+struct STATELESS_COMPRESSION_CTRL : Register<STATELESS_COMPRESSION_CTRL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x4148);
+
+	struct UnifiedFormat : Field<uint8_t, bits(3, 0)> {};
+
+	using fields = FieldList<UnifiedFormat>;
+};
+
+// PTL: regs/xe_gt_regs.h, FF_MODE
+struct FF_MODE : Register<FF_MODE> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x6210);
+};
+
+// PTL: regs/xe_gt_regs.h, VFLSKPD
+struct VFLSKPD : Register<VFLSKPD> {
+	static constexpr Gens gens = PTL;
+	static constexpr bool masked = true;
+	static constexpr auto addresses = at(0x62A8);
+};
+
+// PTL: regs/xe_gt_regs.h, CCCHKNREG1
+struct CCCHKNREG1 : Register<CCCHKNREG1> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x8828);
+
+	struct L3CompressionControl : Field<bool, bit(23)> {};
+	struct CompressionPerfFix : Field<bool, bit(18)> {};
+
+	using fields = FieldList<L3CompressionControl, CompressionPerfFix>;
+};
+
+// PTL: regs/xe_gt_regs.h, L3SQCREG2
+struct L3SQCREG2 : Register<L3SQCREG2> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0xB104);
+
+	// Reads 256 bytes of compressed memory at a time.
+	struct CompressedReadOverfetch : Field<bool, bit(20)> {};
+
+	using fields = FieldList<CompressedReadOverfetch>;
+};
+
+// PTL: regs/xe_gt_regs.h, L3SQCREG3
+struct L3SQCREG3 : Register<L3SQCREG3> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0xB108);
+
+	struct CompressedPartialWriteOverfetch : Field<bool, bit(28)> {};
+
+	using fields = FieldList<CompressedPartialWriteOverfetch>;
+};
+
+// PTL: regs/xe_gt_regs.h, XEHP_L3SQCREG5
+struct L3SQCREG5 : Register<L3SQCREG5> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0xB158);
+
+	struct PwmTimerInitialValue : Field<uint16_t, bits(9, 0)> {};
+
+	using fields = FieldList<PwmTimerInitialValue>;
+};
+
+// PTL: regs/xe_guc_regs.h, GUC_INTR_CHICKEN
+struct GUC_INTR_CHICKEN : Register<GUC_INTR_CHICKEN> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0xC50C);
+
+	struct DisableSignalingEngines : Field<bool, bit(1)> {};
+
+	using fields = FieldList<DisableSignalingEngines>;
+};
+
+// PTL: regs/xe_gt_regs.h, HALF_SLICE_CHICKEN7
+struct HALF_SLICE_CHICKEN7 : Register<HALF_SLICE_CHICKEN7> {
+	static constexpr Gens gens = PTL;
+	static constexpr bool masked = true;
+	static constexpr auto addresses = at(0xE194);
+
+	struct DisableClearOptimization : Field<bool, bit(6)> {};
+
+	using fields = FieldList<DisableClearOptimization>;
+};
+
+// PTL: regs/xe_gt_regs.h, TDL_TSL_CHICKEN
+struct TDL_TSL_CHICKEN : Register<TDL_TSL_CHICKEN> {
+	static constexpr Gens gens = PTL;
+	static constexpr bool masked = true;
+	static constexpr auto addresses = at(0xE4C4);
+
+	struct DisableResourceCheckSpr : Field<bool, bit(6)> {};
+
+	using fields = FieldList<DisableResourceCheckSpr>;
+};
+
+// PTL: regs/xe_gt_regs.h, RT_CTRL
+struct RT_CTRL : Register<RT_CTRL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0xE530);
+
+	struct DisableNullQuery : Field<bool, bit(10)> {};
+
+	using fields = FieldList<DisableNullQuery>;
+};
+
+// PTL: regs/xe_gt_regs.h, TDL_CHICKEN
+struct TDL_CHICKEN : Register<TDL_CHICKEN> {
+	static constexpr Gens gens = PTL;
+	static constexpr bool masked = true;
+	static constexpr auto addresses = at(0xE5F4);
+
+	struct DisableQidWaitForThreadNotRun : Field<bool, bit(12)> {};
+	struct DisableEuStallSampling : Field<bool, bit(5)> {};
+
+	using fields = FieldList<DisableQidWaitForThreadNotRun, DisableEuStallSampling>;
+};
+
+static_assert(check<
+              STATELESS_COMPRESSION_CTRL,
+              FF_MODE,
+              VFLSKPD,
+              CCCHKNREG1,
+              L3SQCREG2,
+              L3SQCREG3,
+              L3SQCREG5,
+              GUC_INTR_CHICKEN,
+              HALF_SLICE_CHICKEN7,
+              TDL_TSL_CHICKEN,
+              RT_CTRL,
+              TDL_CHICKEN>());
+
+#pragma mark - Render engine
+
+// The registers of the render engine (RCS) are at 0x2000.
+//
+// PTL: regs/xe_engine_regs.h, RENDER_RING_BASE
+
+// PTL: regs/xe_engine_regs.h, RING_PSMI_CTL
+struct RCS_PSMI_CTL : Register<RCS_PSMI_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr bool masked = true;
+	static constexpr auto addresses = at(0x2050);
+
+	struct DisableSemaphoreIdleMessage : Field<bool, bit(12)> {};
+
+	using fields = FieldList<DisableSemaphoreIdleMessage>;
+};
+
+// PTL: regs/xe_engine_regs.h, RING_PWRCTX_MAXCNT
+struct RCS_PWRCTX_MAXCNT : Register<RCS_PWRCTX_MAXCNT> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x2054);
+
+	// How long the engine is idle before it may power down, in 640 ns.
+	struct IdleWaitTime : Field<uint32_t, bits(19, 0)> {};
+
+	using fields = FieldList<IdleWaitTime>;
+};
+
+// PTL: regs/xe_engine_regs.h, RING_IDLEDLY
+struct RCS_IDLEDLY : Register<RCS_IDLEDLY> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x223C);
+
+	struct InhibitSwitchUntilPreempted : Field<bool, bit(31)> {};
+	// How long the engine waits before it reports that it is idle, in 8 periods of its timestamps.
+	struct IdleDelay : Field<uint32_t, bits(20, 0)> {};
+
+	using fields = FieldList<InhibitSwitchUntilPreempted, IdleDelay>;
+};
+
+// Lets batches of the render engine access a register that is reserved for the driver otherwise
+//
+// PTL: regs/xe_engine_regs.h, RING_FORCE_TO_NONPRIV
+struct RCS_FORCE_TO_NONPRIV : Register<RCS_FORCE_TO_NONPRIV> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<NonPrivSlot>(0x24D0).stride(4);
+
+	enum class Mode : uint8_t {
+		ReadWrite = 0,
+		Read = 1,
+		Write = 2,
+	};
+
+	struct Deny : Field<bool, bit(30)> {};
+	struct AccessMode : Field<Mode, bits(29, 28)> {};
+	struct Address : Field<uint32_t, bits(25, 2).in_place()> {};
+	// The slot covers 4^Range registers.
+	struct Range : Field<uint8_t, bits(1, 0)> {};
+
+	using fields = FieldList<Deny, AccessMode, Address, Range>;
+};
+
+static_assert(check<RCS_PSMI_CTL, RCS_PWRCTX_MAXCNT, RCS_IDLEDLY, RCS_FORCE_TO_NONPRIV>());
 
 } // namespace regs::gt

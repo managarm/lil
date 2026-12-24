@@ -23,9 +23,7 @@ constexpr uint64_t semaphore_timeout_us = 100;
 // The first stepping without Wa_15015404425. Linux: xe_wa_oob.rules, 15015404425_disable
 constexpr uint8_t revision_b0 = 4;
 
-// How the DSS and L3 banks are numbered. Linux: xe_gt_mcr.c, dss_per_group(), which prefers what
-// the GuC's hwconfig table says, and init_steering_l3bank()
-constexpr unsigned dss_per_group = 4;
+// Linux: xe_gt_mcr.c, init_steering_l3bank()
 constexpr unsigned banks_per_node = 4;
 // What MCR_SELECTOR::Group can hold; without any L3 node, the computed one is larger.
 constexpr unsigned max_group = 31;
@@ -101,18 +99,15 @@ void log_topology(const ptl::gt::Topology &topology) {
 bool init_steering(ptl::gt::State &gt) {
 	const auto &topology = gt.topology;
 
+	unsigned num_dss = 32 * topology.geometry_dss.size();
 	unsigned dss = 0;
-	for (size_t i = 0; i < topology.geometry_dss.size(); i++) {
-		auto fuse = topology.geometry_dss[i] | topology.compute_dss[i];
-		dss += std::countr_zero(fuse);
-		if (fuse)
-			break;
-	}
+	while (dss < num_dss && !topology.has_dss(dss))
+		dss++;
 
 	unsigned first_node = std::countr_zero(topology.l3_nodes);
 	unsigned bank = 32 * first_node + std::countr_zero(topology.l3_banks);
 	unsigned node = bank / banks_per_node;
-	if (dss == 32 * topology.geometry_dss.size() || !topology.l3_banks || node > max_group)
+	if (dss == num_dss || !topology.l3_banks || node > max_group)
 		return false;
 
 	auto set = [&](ptl::gt::Steering steering, unsigned group, unsigned instance) {
@@ -120,7 +115,7 @@ bool init_steering(ptl::gt::State &gt) {
 		    static_cast<uint8_t>(group), static_cast<uint8_t>(instance)
 		};
 	};
-	set(ptl::gt::Steering::Dss, dss / dss_per_group, dss % dss_per_group);
+	set(ptl::gt::Steering::Dss, dss / ptl::gt::dss_per_group, dss % ptl::gt::dss_per_group);
 	set(ptl::gt::Steering::L3Bank, node, bank % banks_per_node);
 	set(ptl::gt::Steering::Node, node / 2, node % 2);
 	set(ptl::gt::Steering::SqidiPsmi, first_node / 2, first_node % 2);
@@ -146,6 +141,8 @@ uint32_t read_timestamp_khz(GpuImpl<G> *gpu) {
 			crystal_khz = 25'000;
 			break;
 	}
+	if (!crystal_khz)
+		lil_log(WARNING, "gt: unknown crystal clock (%#x)\n", config.raw());
 	return crystal_khz >> (3 - get<RPM_CONFIG0::CtcShift>(config));
 }
 

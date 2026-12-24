@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <lil/imports.h>
 
 #include "src/gpu.hpp"
@@ -6,7 +7,9 @@
 #include "src/panther_lake/ptl.hpp"
 
 using namespace regs::gt;
+using regs::get;
 using regs::MocsIndex;
+using regs::NonPrivSlot;
 using regs::PatIndex;
 
 // The registers of the GT that lil sets once, as opposed to those that work with contexts. A reset
@@ -67,6 +70,128 @@ constexpr regs::Value<Reg, G> pat_value(const ptl::gt::PatEntry &entry) {
 static_assert(pat_value<PAT_INDEX, Generation::PantherLake>(ptl::gt::pat_table[2]).raw() == 0x0F);
 static_assert(pat_value<PAT_INDEX, Generation::PantherLake>(ptl::gt::pat_table[3]).raw() == 0x3C);
 
+// Whether there are groups without a DSS before one with a DSS. Linux: xe_gt_topology.c,
+// xe_gt_has_discontiguous_dss_groups()
+bool has_discontiguous_dss_groups(const ptl::gt::Topology &topology) {
+	bool gap = false;
+	for (unsigned dss = 0; dss < 32 * topology.geometry_dss.size(); dss += ptl::gt::dss_per_group) {
+		bool present = false;
+		for (unsigned i = 0; i < ptl::gt::dss_per_group; i++)
+			present |= topology.has_dss(dss + i);
+		if (present && gap)
+			return true;
+		gap |= !present;
+	}
+	return false;
+}
+
+// Linux: xe_tuning.c, gt_tunings, and xe_wa.c, gt_was
+template <Generation G, typename F>
+void for_each_gt_tuning(const ptl::gt::State &gt, F visit) {
+	visit(setting<L3SQCREG5, G>("L3 cache", L3SQCREG5::PwmTimerInitialValue{0x7F}));
+	if (gt.compression) {
+		visit(
+		    setting<CCCHKNREG1, G>(
+		        "compression overfetch",
+		        CCCHKNREG1::CompressionPerfFix{false},
+		        CCCHKNREG1::L3CompressionControl{true}
+		    )
+		);
+		visit(
+		    setting<L3SQCREG2, G>(
+		        "compressed read overfetch", L3SQCREG2::CompressedReadOverfetch{true}
+		    )
+		);
+	}
+	visit(
+	    setting<L3SQCREG3, G>(
+	        "compressed partial write overfetch", L3SQCREG3::CompressedPartialWriteOverfetch{true}
+	    )
+	);
+	visit(
+	    setting<STATELESS_COMPRESSION_CTRL, G>(
+	        "stateless compression", STATELESS_COMPRESSION_CTRL::UnifiedFormat{0}
+	    )
+	);
+	visit(
+	    setting<GUC_INTR_CHICKEN, G>(
+	        "Wa_16028005424", GUC_INTR_CHICKEN::DisableSignalingEngines{true}
+	    )
+	);
+}
+
+// Lets batches read and write the register Reg.
+template <typename Reg, Generation G>
+constexpr Setting nonpriv_setting(const char *name, uint8_t slot) {
+	return full_setting(
+	    name,
+	    slot,
+	    regs::Value<RCS_FORCE_TO_NONPRIV, G>{}.set(
+	        RCS_FORCE_TO_NONPRIV::AccessMode{RCS_FORCE_TO_NONPRIV::Mode::ReadWrite},
+	        RCS_FORCE_TO_NONPRIV::Address{Reg::addresses[0]}
+	    )
+	);
+}
+
+// The settings of the render engine, which a reset of the engine loses as well. The workarounds of
+// registers that belong to a context are not among them. Linux: xe_tuning.c, engine_tunings,
+// xe_wa.c, engine_was, and xe_reg_whitelist.c, register_whitelist
+template <Generation G, typename F>
+void for_each_render_tuning(const ptl::gt::State &gt, F visit) {
+	auto version = gt.graphics.number();
+
+	visit(setting<RT_CTRL, G>("any-hit shaders", RT_CTRL::DisableNullQuery{true}));
+	visit(
+	    setting<HALF_SLICE_CHICKEN7, G>(
+	        "Wa_14021402888", HALF_SLICE_CHICKEN7::DisableClearOptimization{true}
+	    )
+	);
+	visit(
+	    setting<TDL_TSL_CHICKEN, G>(
+	        "Wa_13012615864", TDL_TSL_CHICKEN::DisableResourceCheckSpr{true}
+	    )
+	);
+	if (version <= 3000 && has_discontiguous_dss_groups(gt.topology))
+		visit(setting<TDL_CHICKEN, G>("Wa_18041344222", TDL_CHICKEN::DisableEuStallSampling{true}));
+	visit(
+	    setting<TDL_CHICKEN, G>("Wa_14023061436", TDL_CHICKEN::DisableQidWaitForThreadNotRun{true})
+	);
+	if (version <= 3001)
+		visit(
+		    setting<RCS_PSMI_CTL, G>(
+		        "Wa_16023105232", RCS_PSMI_CTL::DisableSemaphoreIdleMessage{true}
+		    )
+		);
+
+	visit(nonpriv_setting<FF_MODE, G>("Wa_14024997852", 0));
+	visit(nonpriv_setting<VFLSKPD, G>("Wa_14024997852", 1));
+}
+
+// Keeps the render engine's idle delay below the time after which it may power down. Linux:
+// xe_hw_engine.c, adjust_idledly(), Wa_16023105232
+template <Generation G>
+void limit_idle_delay(GpuImpl<G> *gpu) {
+	constexpr uint64_t wait_time_unit_ns = 640;
+	const uint64_t khz = gpu->gt.timestamp_khz;
+	if (!khz)
+		return;
+
+	auto delay = ptl::gt::read<RCS_IDLEDLY>(gpu);
+	uint64_t wait_ns =
+	    wait_time_unit_ns
+	    * get<RCS_PWRCTX_MAXCNT::IdleWaitTime>(ptl::gt::read<RCS_PWRCTX_MAXCNT>(gpu));
+	uint64_t delay_ns = get<RCS_IDLEDLY::IdleDelay>(delay) * uint64_t{8'000'000} / khz;
+	if (delay_ns < wait_ns && !get<RCS_IDLEDLY::InhibitSwitchUntilPreempted>(delay))
+		return;
+
+	constexpr uint64_t max_delay = regs::detail::mask_of<RCS_IDLEDLY, G>(RCS_IDLEDLY::IdleDelay{});
+	uint64_t limit = wait_ns ? std::min((wait_ns - 1) * khz / 8'000'000, max_delay) : 0;
+	auto limited =
+	    regs::Value<RCS_IDLEDLY, G>{}.set(RCS_IDLEDLY::IdleDelay{static_cast<uint32_t>(limit)});
+	lil_log(INFO, "gt: limiting the idle delay from %#x to %#x\n", delay.raw(), limited.raw());
+	ptl::gt::write(gpu, limited);
+}
+
 // Calls visit() for each setting, in the order in which they are applied.
 template <Generation G, typename F>
 void for_each_setting(const ptl::gt::State &gt, F visit) {
@@ -88,6 +213,8 @@ void for_each_setting(const ptl::gt::State &gt, F visit) {
 		visit(setting<GAMWALK_CTRL, G>(name, GAMWALK_CTRL::CompressedOneWay{true}));
 	}
 
+	for_each_gt_tuning<G>(gt, visit);
+
 	// Linux: xe_mocs.c, __init_mocs_table()
 	for (auto i : regs::all<MocsIndex, G>) {
 		auto slot = std::to_underlying(i);
@@ -103,6 +230,8 @@ void for_each_setting(const ptl::gt::State &gt, F visit) {
 		    )
 		));
 	}
+
+	for_each_render_tuning<G>(gt, visit);
 }
 
 } // namespace
@@ -129,6 +258,7 @@ void apply_settings(GpuImpl<G> *gpu) {
 		    != pat_value<PAT_INDEX, G>(pat_table[i]).raw())
 			gpu->gt.pat_programmed = false;
 	}
+	limit_idle_delay(gpu);
 }
 
 template <Generation G>

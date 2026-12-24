@@ -28,12 +28,21 @@ struct Topology {
 	// A bit per DSS.
 	std::array<uint32_t, 3> geometry_dss{};
 	std::array<uint32_t, 3> compute_dss{};
+
+	bool has_dss(unsigned dss) const {
+		return (geometry_dss[dss / 32] | compute_dss[dss / 32]) >> (dss % 32) & 1;
+	}
+
 	// A bit per EU of each DSS.
 	uint32_t eus = 0;
 	// A bit per L3 node, and per L3 bank of each node.
 	uint16_t l3_nodes = 0;
 	uint32_t l3_banks = 0;
 };
+
+// The DSS of a group, which Steering::Dss selects together. Linux: xe_gt_mcr.c, dss_per_group(),
+// which prefers what the GuC's hwconfig table says
+inline constexpr unsigned dss_per_group = 4;
 
 // The instance of the registers of a Steering that lil reads.
 struct SteeringTarget {
@@ -76,6 +85,12 @@ regs::Value<Reg, G> read(GpuImpl<G> *gpu) {
 template <regs::IndexedRegister Reg, Generation G>
 regs::Value<Reg, G> read(GpuImpl<G> *gpu, regs::detail::index_t<Reg> index) {
 	return regs::Value<Reg, G>{read_raw(gpu, Reg::addresses[regs::detail::slot<Reg, G>(index)])};
+}
+
+template <regs::SingleRegister Reg, Generation G>
+void write(GpuImpl<G> *gpu, regs::Value<Reg, G> value) {
+	static_assert(!Reg::masked);
+	write_raw(gpu, Reg::addresses[0], value.raw());
 }
 
 // Keeps the main GT awake for as long as it exists.
