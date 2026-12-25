@@ -24,6 +24,10 @@ inline constexpr uint8_t trans_ddi_port_a = 1;
 // MAX_LINK_RATE and LINK_BW_SET count the link rate in 0.27 Gbps, i.e. the symbol clock in 27 MHz.
 inline constexpr uint32_t link_bw_unit = 27'000;
 
+// EDP_DPCD_REV of eDP 1.4, from which sinks list SUPPORTED_LINK_RATES. Linux: intel_dp.c,
+// intel_edp_set_sink_rates()
+inline constexpr uint8_t edp_rev_14 = 0x03;
+
 // The timings of a transcoder, in pixels and lines (not minus 1).
 struct Timings {
 	uint16_t htotal = 0;
@@ -241,6 +245,28 @@ constexpr uint16_t vdr_override(unsigned ln, unsigned control) {
 	return 0xD80 + ((ln / 2) ^ (ln % 2)) * 0x10 + control;
 }
 
+// PHY_C10_VDR_PLL(0), PHY_C10_VDR_CMN(0) and PHY_C10_VDR_TX(0)
+inline constexpr uint16_t vdr_pll0 = 0xC00;
+inline constexpr uint16_t vdr_cmn0 = 0xC20;
+inline constexpr uint16_t vdr_tx0 = 0xC30;
+
+// PHY_CX0_TX_CONTROL(tx, 2) of the port's transmitter ln, on the PHY lane ln / 2.
+constexpr uint16_t tx_control2(unsigned ln) { return 0x400 + (ln % 2) * 0x200 + 2; }
+inline constexpr uint8_t control2_disable_tx = 1 << 6;
+
+// PHY_C10_VDR_CUSTOM_WIDTH, which is 0 for the 10-bit symbols of 8b/10b links.
+inline constexpr uint16_t vdr_custom_width = 0xD02;
+inline constexpr uint8_t custom_width_mask = 0b11;
+
+// The registers that set up the PHY's PLL.
+struct Pll {
+	uint8_t tx = 0;
+	uint8_t cmn = 0;
+	std::array<uint8_t, 20> pll{};
+
+	bool operator==(const Pll &) const = default;
+};
+
 } // namespace c10
 
 // The transmitter settings of port A's C10 PHY.
@@ -251,6 +277,48 @@ struct PhyTx {
 	uint8_t overrides = 0;
 	// The pre-cursor, swing and post-cursor levels of each of the port's transmitters.
 	std::array<std::array<uint8_t, 3>, 4> levels{};
+};
+
+// Port A's PLL and the power states of its C10 PHY: what layer 6 programs. The masks have a bit per
+// PHY lane, except for disabled_tx, which has one per transmitter of the port.
+struct PllConfig {
+	uint8_t pll_requests = 0;
+	uint8_t pll_acks = 0;
+	uint8_t refclk_requests = 0;
+	uint8_t refclk_acks = 0;
+	regs::pica::PORT_CLOCK_CTL::DdiClock ddi_clock{};
+	bool forward_clock = false;
+	bool lane1_clock = false;
+	bool ssc = false;
+	uint8_t ready_state = 0;
+	uint8_t active_state = 0;
+	uint8_t staggering_delay = 0;
+	uint8_t disabled_tx = 0;
+	// Only read back while the PLL is requested.
+	c10::Pll c10;
+
+	bool operator==(const PllConfig &) const = default;
+};
+
+// What the display demands of the SoC's power management.
+struct PmDemand {
+	uint8_t voltage_index = 0;
+	uint8_t pipes = 0;
+	uint8_t phys = 0;
+	uint8_t plls = 0;
+	// In MHz.
+	uint16_t cdclk = 0;
+	uint16_t ddi_clock = 0;
+
+	bool operator==(const PmDemand &) const = default;
+};
+
+// A link of port A.
+struct Link {
+	// The symbol clock in kHz.
+	uint32_t rate = 0;
+	uint8_t lanes = 0;
+	uint8_t bpc = 0;
 };
 
 // Port A and its DisplayPort link on the source side: what layer 4 programs.
@@ -285,6 +353,8 @@ struct SinkCaps {
 	uint8_t max_lanes = 0;
 	bool enhanced_framing = false;
 	bool tps3 = false;
+	// Whether the sink takes a link with spread-spectrum clocking.
+	bool ssc = false;
 	uint8_t training_aux_rd_interval = 0;
 	// The link rates that eDP 1.4 sinks list, as symbol clocks in kHz; LINK_RATE_SET selects one
 	// of them by its index.
@@ -304,10 +374,11 @@ struct ModeConfig {
 	uint8_t bpc = 0;
 	// In kHz.
 	uint32_t pixel_clock = 0;
-	// The link of port A, which is the firmware's until lil programs the port and its PLL.
 	uint8_t lanes = 0;
 	// In kHz.
 	uint32_t link_rate = 0;
+	PllConfig pll;
+	PmDemand pm_demand;
 	PortConfig port;
 	// The sink's LINK_BW_SET, or 0 and its LINK_RATE_SET.
 	uint8_t link_bw = 0;
@@ -351,6 +422,7 @@ struct HwState {
 	uint8_t lanes = 0;
 	// The link rate that port A's PHY is clocked for, in kHz.
 	uint32_t link_rate = 0;
+	PllConfig pll;
 	PortConfig port;
 	PipeConfig pipe;
 	Watermarks wm;
@@ -373,6 +445,12 @@ struct HwState {
 	// In us.
 	uint16_t sagv_block_time = 0;
 	bool ipc_enabled = false;
+	PmDemand pm_demand;
+	// The memory bandwidth or frequency that the firmware demands, which lil leaves as it is.
+	uint16_t qgv_bandwidth = 0;
+	uint8_t qgv_index = 0;
+	// Whether a transcoder runs that does not drive the eDP panel.
+	bool other_transcoders = false;
 };
 
 // The most modes that lil takes from the eDP panel's EDID.
@@ -403,6 +481,12 @@ struct EdpPort {
 	bool lane_reversal = false;
 	// The lanes that are wired up, if the VBT says.
 	std::optional<uint8_t> max_lanes;
+	// The highest link rate as the symbol clock in kHz, or 0 if the VBT does not limit it.
+	uint32_t max_rate = 0;
+	// ChildDevice::EdpRejectedRates
+	uint16_t rejected_rates = 0;
+	// Whether the link may use spread-spectrum clocking.
+	bool ssc = true;
 };
 
 } // namespace ptl
@@ -426,6 +510,10 @@ struct GpuOps<G> : Gpu {
 	ptl::PanelDelays panel_delays{};
 	// Whether the panel has power, which it has while a CRTC on it is enabled.
 	bool panel_powered = false;
+	// Whether port A's PLL runs, which it does while a CRTC on the panel is enabled.
+	bool pll_enabled = false;
+	// Whether the panel gets the fastest link instead of the slowest one that carries the mode.
+	bool use_fastest_link = false;
 	// Whether the backlight is on, which it is while a CRTC on the eDP panel is.
 	bool backlight_enabled = false;
 
@@ -504,6 +592,16 @@ LilError phy_modify(
     bool committed
 );
 
+// Changes the power state of both lanes of port A's PHY.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void change_phy_power(GpuImpl<G> *gpu, uint8_t power_state);
+
+// Sets up the message buses of port A's PHY and opens the PHY's registers to them on both lanes.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError begin_phy_access(GpuImpl<G> *gpu);
+
 template <Generation G>
     requires GenIn<G, regs::PTL>
 std::expected<PhyTx, LilError> read_phy_tx(GpuImpl<G> *gpu);
@@ -514,6 +612,49 @@ void log_phy_tx(const PhyTx &tx);
 template <Generation G>
     requires GenIn<G, regs::PTL>
 LilError set_signal_levels(GpuImpl<G> *gpu, uint8_t lanes, dp_training::Drive drive);
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+PllConfig read_pll(GpuImpl<G> *gpu);
+
+void log_pll(const PllConfig &pll);
+
+// The PLL's configuration for a link of rate kHz as select_link() returns it.
+PllConfig compute_pll(uint32_t rate, uint8_t lanes, bool reversal, bool ssc);
+
+// Logs every field in which state differs from config; true if there is none.
+bool verify_pll(const PllConfig &config, const PllConfig &state);
+
+// Brings port A's PHY out of reset and starts its PLL for a link of rate kHz.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError enable_pll(GpuImpl<G> *gpu, const PllConfig &config, uint32_t rate);
+
+// Stops port A's PLL, whose port is disabled, and powers its PHY down.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void disable_pll(GpuImpl<G> *gpu);
+
+// The slowest or fastest link that carries pixel_clock kHz at up to max_bpc bits per color, which
+// are lowered down to 6 before giving up; std::nullopt if there is none.
+std::optional<Link> select_link(
+    const EdpPort &port, const SinkCaps &sink, uint32_t pixel_clock, uint8_t max_bpc, bool fastest
+);
+
+// Reads what the display demands of the SoC's power management into state.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void read_pm_demand(regs::Mmio<G> mmio, HwState &state);
+
+// The demand of a pipe on port A with a link of rate kHz, or without that pipe. If the firmware
+// left other transcoders running, as boot has them, it does not fall below the firmware's demand.
+PmDemand compute_pm_demand(const HwState &boot, uint32_t rate);
+PmDemand idle_pm_demand(const HwState &boot);
+
+// Submits demand to the SoC's power management and waits until it is met.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void request_pm_demand(GpuImpl<G> *gpu, const PmDemand &demand);
 
 // Reads the eDP panel's capabilities; std::nullopt if it does not answer.
 template <Generation G>
@@ -529,6 +670,9 @@ void log_sink_link(GpuImpl<G> *gpu);
 
 // The eDP port that the VBT describes; std::nullopt if it has none on port A.
 std::optional<EdpPort> vbt_edp_port(const vbt::Bdb &bdb);
+
+// The highest link rate of the panel as the symbol clock in kHz, or 0 if the VBT does not limit it.
+uint32_t vbt_panel_max_rate(const vbt::Bdb &bdb, vbt::Panel panel);
 
 // Powers up the eDP panel's AUX channel, which stays on from then on.
 template <Generation G>
@@ -576,10 +720,6 @@ std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilMod
 
 // Logs every field in which the hardware's state differs from config; true if there is none.
 bool verify(const ModeConfig &config, const HwState &state);
-
-// Whether the hardware already has config in every layer that lil does not program yet, which a
-// modeset has to keep as the firmware left it.
-bool matches_unprogrammed_layers(const ModeConfig &config, const HwState &state);
 
 // Writes TRANS_DDI_FUNC_CTL for config, which enables the transcoder's DDI function if enable.
 template <Generation G>
