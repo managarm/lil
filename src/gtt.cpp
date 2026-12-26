@@ -1,7 +1,34 @@
 #include <lil/imports.h>
 
+#include "regs/gt.hpp"
+#include "regs/mmio.hpp"
 #include "src/base.hpp"
 #include "src/gtt.hpp"
+
+namespace {
+
+template <typename Fn>
+auto with_mmio(Gpu *gpu, Fn &&fn) {
+	switch (gpu->generation()) {
+		case regs::Generation::KabyLake:
+			return fn(regs::Mmio<regs::Generation::KabyLake>{gpu->mmio_start});
+		case regs::Generation::PantherLake:
+			return fn(regs::Mmio<regs::Generation::PantherLake>{gpu->mmio_start});
+		default:
+			lil_panic("the global GTT is not used on this generation");
+	}
+}
+
+// Flushes the GGTT TLBs
+void flush_gtt(Gpu *gpu) {
+	using regs::gt::GFX_FLSH_CNTL;
+	with_mmio(gpu, [](auto mmio) {
+		regs::write<GFX_FLSH_CNTL>(mmio, GFX_FLSH_CNTL::Flush{true});
+		regs::posting_read<GFX_FLSH_CNTL>(mmio);
+	});
+}
+
+} // namespace
 
 namespace gtt {
 
@@ -23,6 +50,8 @@ void map64(Gpu *gpu, uint64_t host, GpuAddr gpu_addr, unsigned address_bits) {
 	}
 
 	GTT64_ENTRY(gpu, gpu_addr) = (host & mask) | GTT_PAGE_PRESENT;
+
+	flush_gtt(gpu);
 }
 
 } // namespace gtt

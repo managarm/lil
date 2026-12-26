@@ -84,6 +84,14 @@ void configure_clock(Gpu *gpu, LilCrtc *crtc) {
 	    (REG(TRANS_CLK_SEL(crtc->transcoder)) & TRANS_CLK_SEL_CLOCK_MASK) | val;
 }
 
+namespace {
+
+constexpr uint32_t dbuf_cfg(unsigned start, unsigned end) { return ((end - 1) << 16) | start; }
+
+constexpr uint32_t pipe_dbuf_single = dbuf_cfg(0, 892);
+
+} // namespace
+
 void timings_configure(Gpu *gpu, LilCrtc *crtc) {
 	LilModeInfo *mode = &crtc->current_mode;
 
@@ -101,7 +109,7 @@ void timings_configure(Gpu *gpu, LilCrtc *crtc) {
 	switch (crtc->pipe_id) {
 		case 0:
 			lil_assert(restrictMultipleOutputs);
-			REG(PLANE_BUF_CFG_1_A) = 0x037b0000;
+			REG(PLANE_BUF_CFG_1_A) = pipe_dbuf_single;
 			break;
 		default:
 			lil_panic("timings_configure for pipe_id != A is unimplemented");

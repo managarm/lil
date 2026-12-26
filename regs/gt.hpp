@@ -16,7 +16,7 @@ namespace regs::gt {
 // SNB: IHD-OS-V1 Pt3-05 11, 1.2.21 MI_UPDATE_GTT, p. 126
 // IVB: IHD-OS-V1 Pt3-05 12, 1.2.21 MI_UPDATE_GTT, p. 191
 struct GFX_FLSH_CNTL : Register<GFX_FLSH_CNTL> {
-	static constexpr Gens gens = SNB | IVB;
+	static constexpr Gens gens = SNB | IVB | KBL | PTL;
 	static constexpr auto addresses = at(0x101008);
 
 	// Any value flushes; lil writes 1 here.

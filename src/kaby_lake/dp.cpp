@@ -5,6 +5,7 @@
 #include "src/crtc.hpp"
 #include "src/dpcd.hpp"
 #include "src/helpers.hpp"
+#include "src/kaby_lake/backlight.hpp"
 #include "src/kaby_lake/cdclk.hpp"
 #include "src/kaby_lake/crtc.hpp"
 #include "src/kaby_lake/ddi.hpp"
@@ -483,29 +484,7 @@ void commit_modeset(GpuImpl<G> *gpu, Crtc<G> *crtc) {
 	if (crtc->planes[0].enabled)
 		crtc->primary().enable(gpu, crtc->current_mode, true);
 
-	if (con->type == EDP) {
-		if (enc->edp.t8 > enc->edp.pwm_on_to_backlight_enable) {
-			lil_usleep(100 * (enc->edp.t8 - enc->edp.pwm_on_to_backlight_enable));
-		}
-
-		if (enc->edp.backlight_control_method_type == 2) {
-			uint32_t blc_pwm_pipe = 0;
-
-			if (crtc->pipe_id == 1) {
-				blc_pwm_pipe = 0x20000000;
-			} else if (crtc->pipe_id == 2) {
-				blc_pwm_pipe = 0x40000000;
-			}
-
-			REG(BLC_PWM_CTL) = (REG(BLC_PWM_CTL) & 0x9FFFFFFF) | blc_pwm_pipe;
-			REG(BLC_PWM_CTL) |= BLC_PWM_CTL_PWM_ENABLE;
-			REG(SBLC_PWM_CTL1) |= SBLC_PWM_CTL1_PWM_PCH_ENABLE;
-
-			lil_usleep(1000000 / enc->edp.pwm_inv_freq + 100 * enc->edp.pwm_on_to_backlight_enable);
-
-			REG(PP_CONTROL) |= 4;
-		}
-	}
+	kbl::backlight::enable(gpu, con);
 }
 
 template <Generation G>

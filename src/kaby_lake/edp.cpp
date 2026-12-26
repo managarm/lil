@@ -3,9 +3,11 @@
 
 #include "src/base.hpp"
 #include "src/dpcd.hpp"
+#include "src/kaby_lake/backlight.hpp"
 #include "src/kaby_lake/ddi.hpp"
 #include "src/kaby_lake/dp-aux.hpp"
 #include "src/kaby_lake/edp.hpp"
+#include "src/kaby_lake/pps.hpp"
 #include "src/regs.hpp"
 
 namespace kbl::edp {
@@ -76,33 +78,9 @@ bool pre_enable(Gpu *gpu, LilConnector *con) {
 		}
 
 		REG(SHOTPLUG_CTL) = REG(SHOTPLUG_CTL);
-		uint32_t ref_div = gpu->ref_clock_freq / 10_kHz;
-		REG(PP_OFF_DELAYS) = (enc->edp.t10 << 16) | (REG(PP_OFF_DELAYS) & 0xE000E000);
-		REG(PP_DIVISOR) = (enc->edp.t11_12 & 0xFF) | (((ref_div >> 1) - 1) << 8);
-		REG(PP_CONTROL) |= PP_CONTROL_RESET;
 
-		if (enc->edp.backlight_control_method_type == 2 && enc->edp.backlight_inverter_type == 2) {
-			Hertz<Prefix::None, uint16_t> pwm_freq{enc->edp.pwm_inv_freq};
-			uint32_t backlight_level = (gpu->ref_clock_freq / pwm_freq) >> 4;
-
-			if (backlight_level < 100) {
-				backlight_level = 100;
-			}
-
-			uint32_t backlight_val =
-			    (backlight_level << 16) | (backlight_level * enc->edp.initial_brightness / 0xFF);
-			REG(BLC_PWM_DATA) = backlight_val;
-			REG(SBLC_PWM_CTL2) = backlight_val;
-			uint32_t sblc_pwm_ctl1 = REG(SBLC_PWM_CTL1);
-
-			if (enc->edp.backlight_inverter_polarity) {
-				sblc_pwm_ctl1 |= 0x20000000;
-			} else {
-				sblc_pwm_ctl1 &= ~0x20000000;
-			}
-
-			REG(SBLC_PWM_CTL1) = sblc_pwm_ctl1;
-		}
+		kbl::pps::init(gpu, con);
+		kbl::backlight::setup(gpu, con);
 
 		uint32_t ddi_buf_trans = 0;
 
