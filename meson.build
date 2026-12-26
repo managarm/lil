@@ -81,6 +81,8 @@ sources = files(
 	'src/panther_lake/phy.cpp',
 	'src/panther_lake/pipe.cpp',
 	'src/panther_lake/plane.cpp',
+	'src/panther_lake/pll.cpp',
+	'src/panther_lake/pmdemand.cpp',
 	'src/panther_lake/ptl.cpp',
 	'src/panther_lake/quiesce.cpp',
 	'src/panther_lake/state.cpp',

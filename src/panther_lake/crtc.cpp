@@ -11,17 +11,10 @@ GpuOps<G>::check_crtc_modes(size_t count, LilCrtc *const *crtcs, const LilModeIn
 	if (count > 1)
 		return LIL_NO_RESOURCES;
 
-	auto state = ptl::read_hw_state(GpuImpl<G>::from(this));
 	for (size_t i = 0; i < count; i++) {
 		auto config = ptl::compute_config(GpuImpl<G>::from(this), modes[i]);
 		if (!config)
 			return config.error();
-		if (!ptl::matches_unprogrammed_layers(*config, state)) {
-			lil_log(
-			    WARNING, "ptl: the mode needs a change beyond the pipe, which lil cannot make yet\n"
-			);
-			return LIL_UNSUPPORTED;
-		}
 	}
 	return LIL_SUCCESS;
 }
@@ -31,8 +24,8 @@ GpuOps<Generation::PantherLake>::check_crtc_modes(size_t, LilCrtc *const *, cons
 
 namespace {
 
-// Turns off what is enabled of the CRTC's backlight, plane, pipe, port and panel power, in that
-// order. The CRTC has no configuration until a modeset succeeds.
+// Turns off what is enabled of the CRTC's backlight, plane, pipe, port, panel power and PLL, in
+// that order. The CRTC has no configuration until a modeset succeeds.
 template <Generation G>
     requires GenIn<G, regs::PTL>
 void tear_down(GpuImpl<G> *gpu, unsigned pipe_id) {
@@ -63,7 +56,28 @@ void tear_down(GpuImpl<G> *gpu, unsigned pipe_id) {
 		ptl::power_down_panel(gpu, gpu->backlight.controller);
 		gpu->panel_powered = false;
 	}
+	if (gpu->pll_enabled) {
+		ptl::disable_pll(gpu);
+		gpu->pll_enabled = false;
+		ptl::request_pm_demand(gpu, ptl::idle_pm_demand(gpu->boot_state));
+	}
 	state.config.reset();
+}
+
+// Powers the panel up and trains its link. After a failure, tear_down() turns off what is on.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError enable_link(GpuImpl<G> *gpu, unsigned pipe_id, const ptl::ModeConfig &config) {
+	// Linux powers the panel up before starting the PLL, as Bspec does. Linux: intel_ddi.c,
+	// intel_ddi_pre_pll_enable()
+	ptl::request_pm_demand(gpu, config.pm_demand);
+	gpu->panel_powered = true;
+	ptl::power_up_panel(gpu, config.panel_power);
+	gpu->pll_enabled = true;
+	if (auto err = ptl::enable_pll(gpu, config.pll, config.link_rate); err != LIL_SUCCESS)
+		return err;
+	gpu->pipes[pipe_id].port_enabled = true;
+	return ptl::enable_port(gpu, config);
 }
 
 } // namespace
@@ -74,21 +88,29 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	auto config = ptl::compute_config(gpu, current_mode);
 	if (!config)
 		return config.error();
-	if (!ptl::matches_unprogrammed_layers(*config, ptl::read_hw_state(gpu)))
-		return LIL_UNSUPPORTED;
 
 	// What is still enabled, such as the firmware's configuration when disable() was skipped, is
 	// turned off first, so that the modeset programs everything in full.
 	tear_down(gpu, pipe_id);
 
-	// The panel and the port stay on after a failed training, so that disable() turns them off.
-	gpu->panel_powered = true;
-	ptl::power_up_panel(gpu, config->panel_power);
-	auto &state = gpu->pipes[pipe_id];
-	state.port_enabled = true;
-	if (auto err = ptl::enable_port(gpu, *config); err != LIL_SUCCESS)
+	auto err = enable_link(gpu, pipe_id, *config);
+	if (err != LIL_SUCCESS) {
+		// If the link is already the fastest one, it gets a second try. Linux:
+		// intel_dp_link_training.c, intel_dp_get_link_train_fallback_values()
+		lil_log(WARNING, "ptl: trying again with the eDP panel's fastest link\n");
+		gpu->use_fastest_link = true;
+		config = ptl::compute_config(gpu, current_mode);
+		if (!config)
+			return config.error();
+		tear_down(gpu, pipe_id);
+		err = enable_link(gpu, pipe_id, *config);
+	}
+	// What is on after a failure stays on until disable() turns it off.
+	if (err != LIL_SUCCESS)
 		return err;
 	ptl::log_sink_link(gpu);
+
+	auto &state = gpu->pipes[pipe_id];
 
 	state.config = *config;
 	ptl::enable_pipe(gpu, *config);

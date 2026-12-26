@@ -17,10 +17,6 @@ constexpr uint32_t supported_rate_unit = 20;
 // TPS3 support only counts from DPCD 1.2 on. Linux: drm_dp_helper.h, drm_dp_tps3_supported()
 constexpr uint8_t dpcd_rev_12 = 0x12;
 
-// eDP 1.4, from which sinks list SUPPORTED_LINK_RATES. Linux: intel_dp.c,
-// intel_edp_set_sink_rates()
-constexpr uint8_t edp_rev_14 = 0x03;
-
 using regs::get;
 using regs::Port;
 using regs::Transcoder;
@@ -156,6 +152,7 @@ std::optional<SinkCaps> read_sink_caps(GpuImpl<G> *gpu) {
 	    .enhanced_framing = (dpcd[MAX_LANE_COUNT] & MAX_LANE_COUNT_ENHANCED_FRAME_CAP) != 0,
 	    .tps3 = dpcd[DPCD_REV] >= dpcd_rev_12
 	            && (dpcd[MAX_LANE_COUNT] & MAX_LANE_COUNT_TPS3_SUPPORTED) != 0,
+	    .ssc = (dpcd[MAX_DOWNSPREAD] & MAX_DOWNSPREAD_0_5) != 0,
 	    .training_aux_rd_interval = dpcd[TRAINING_AUX_RD_INTERVAL],
 	};
 
@@ -180,15 +177,15 @@ template std::optional<SinkCaps> read_sink_caps(GpuImpl<Generation::PantherLake>
 void log_sink_caps(const SinkCaps &caps) {
 	lil_log(
 	    INFO,
-	    "ptl: the eDP panel has DPCD %#x, eDP %#x, up to %u kHz over %u lanes%s%s, AUX read "
-	    "interval "
-	    "%u, %zu listed link rates\n",
+	    "ptl: the eDP panel has DPCD %#x, eDP %#x, up to %u kHz over %u lanes%s%s%s, AUX read "
+	    "interval %u, %zu listed link rates\n",
 	    caps.dpcd_rev,
 	    caps.edp_rev,
 	    caps.max_rate,
 	    caps.max_lanes,
 	    caps.enhanced_framing ? ", enhanced framing" : "",
 	    caps.tps3 ? ", TPS3" : "",
+	    caps.ssc ? ", SSC" : "",
 	    caps.training_aux_rd_interval,
 	    caps.num_rates
 	);
@@ -239,7 +236,7 @@ LilError enable_port(GpuImpl<G> *gpu, const ModeConfig &config) {
 	auto transcoder = config.transcoder;
 	const auto &port = config.port;
 
-	// Linux: intel_ddi.c, mtl_ddi_pre_enable_dp(), without the PLL, which runs.
+	// Linux: intel_ddi.c, mtl_ddi_pre_enable_dp(), after the PLL.
 	regs::modify<PORT_BUF_CTL1>(mmio, PORT_BUF_CTL1::IoSelectTbt{port.tbt_io});
 	regs::write<TRANSCODER_CLK_SEL>(mmio, transcoder, TRANSCODER_CLK_SEL::Phy{port.clock_phy});
 	regs::write<TRANSCODER_DP2_CTL>(mmio, transcoder, regs::Value<TRANSCODER_DP2_CTL, G>{});

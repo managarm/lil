@@ -113,7 +113,102 @@ struct PORT_BUF_CTL1 : Register<PORT_BUF_CTL1> {
 	using fields = FieldList<SocPhyReady, DataWidth, PortReversal, IoSelectTbt, PhyIdle, PortWidth>;
 };
 
-static_assert(check<PORT_BUF_CTL1>());
+// Port buffer control 2 of port A: the resets and power states of its PHY's lanes.
+//
+// PTL: intel_cx0_phy_regs.h, XELPDP_PORT_BUF_CTL2
+struct PORT_BUF_CTL2 : Register<PORT_BUF_CTL2> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x16FA04);
+
+	struct Lane0PipeReset : Field<bool, bit(31)> {};
+	struct Lane1PipeReset : Field<bool, bit(30)> {};
+	// Set while the lane is in reset.
+	struct Lane0PhyStatus : RoField<bool, bit(29)> {};
+	struct Lane1PhyStatus : RoField<bool, bit(28)> {};
+	// Changes the lane's power state to the one below, and reads 1 until it has.
+	struct Lane0PowerdownUpdate : Field<bool, bit(25)> {};
+	struct Lane1PowerdownUpdate : Field<bool, bit(24)> {};
+	struct Lane0PowerdownState : Field<uint8_t, bits(23, 20)> {};
+	struct Lane1PowerdownState : Field<uint8_t, bits(19, 16)> {};
+	// The power state of lanes that are ready but not active.
+	struct ReadyState : Field<uint8_t, bits(7, 4)> {};
+
+	using fields = FieldList<
+	    Lane0PipeReset,
+	    Lane1PipeReset,
+	    Lane0PhyStatus,
+	    Lane1PhyStatus,
+	    Lane0PowerdownUpdate,
+	    Lane1PowerdownUpdate,
+	    Lane0PowerdownState,
+	    Lane1PowerdownState,
+	    ReadyState>;
+};
+
+// Port buffer control 3 of port A
+//
+// PTL: intel_cx0_phy_regs.h, XELPDP_PORT_BUF_CTL3
+struct PORT_BUF_CTL3 : Register<PORT_BUF_CTL3> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x16FA08);
+
+	struct PllLaneStaggeringDelay : Field<uint8_t, bits(15, 8)> {};
+	// The power state of active lanes.
+	struct ActiveState : Field<uint8_t, bits(3, 0)> {};
+
+	using fields = FieldList<PllLaneStaggeringDelay, ActiveState>;
+};
+
+static_assert(check<PORT_BUF_CTL1, PORT_BUF_CTL2, PORT_BUF_CTL3>());
+
+#pragma mark - Port clocks
+
+// Port clock control of port A: the PLL and reference clock of its PHY's lanes, and the clock that
+// the port takes from them.
+//
+// PTL: intel_cx0_phy_regs.h, XELPDP_PORT_CLOCK_CTL
+struct PORT_CLOCK_CTL : Register<PORT_CLOCK_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x16FA60);
+
+	enum class DdiClock : uint8_t {
+		None = 0x0,
+		MaxPclk = 0x8,
+	};
+
+	struct Lane0PllRequest : Field<bool, bit(31)> {};
+	struct Lane0PllAck : RoField<bool, bit(30)> {};
+	struct Lane0RefclkRequest : Field<bool, bit(29)> {};
+	struct Lane0RefclkAck : RoField<bool, bit(28)> {};
+	struct Lane1PllRequest : Field<bool, bit(27)> {};
+	struct Lane1PllAck : RoField<bool, bit(26)> {};
+	struct Lane1RefclkRequest : Field<bool, bit(25)> {};
+	struct Lane1RefclkAck : RoField<bool, bit(24)> {};
+	struct DdiClockSelect : Field<DdiClock, bits(16, 12)> {};
+	struct ForwardClockUngate : Field<bool, bit(10)> {};
+	// Takes the clock from lane 1 instead of lane 0, for ports with reversed lanes.
+	struct Lane1ClockSelect : Field<bool, bit(8)> {};
+	struct SscEnablePllA : Field<bool, bit(1)> {};
+	// The C10 PHY's PLL is PLL B.
+	struct SscEnablePllB : Field<bool, bit(0)> {};
+
+	using fields = FieldList<
+	    Lane0PllRequest,
+	    Lane0PllAck,
+	    Lane0RefclkRequest,
+	    Lane0RefclkAck,
+	    Lane1PllRequest,
+	    Lane1PllAck,
+	    Lane1RefclkRequest,
+	    Lane1RefclkAck,
+	    DdiClockSelect,
+	    ForwardClockUngate,
+	    Lane1ClockSelect,
+	    SscEnablePllA,
+	    SscEnablePllB>;
+};
+
+static_assert(check<PORT_CLOCK_CTL>());
 
 #pragma mark - PHY message bus
 

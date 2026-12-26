@@ -1597,6 +1597,56 @@ struct SKL_DSSM : Register<SKL_DSSM> {
 
 static_assert(check<CDCLK_CONTROL, CDCLK_SQUASH_CTL, BXT_DE_PLL_ENABLE, SKL_DSSM>());
 
+#pragma mark - Power management demand
+
+// What the display demands of the SoC's power management, which PMDEMAND_REQUEST1 submits.
+//
+// PTL: intel_display_regs.h, XELPDP_INITIATE_PMDEMAND_REQUEST(0)
+struct PMDEMAND_REQUEST0 : Register<PMDEMAND_REQUEST0> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x45230);
+
+	// The memory bandwidth that the display needs, or a memory frequency (QGV point) by its index.
+	struct QgvBandwidth : Field<uint16_t, bits(31, 16)> {};
+	struct VoltageIndex : Field<uint8_t, bits(14, 12)> {};
+	struct QgvIndex : Field<uint8_t, bits(11, 8)> {};
+	// The number of active pipes, and of active PHYs outside of the Type-C subsystem.
+	struct Pipes : Field<uint8_t, bits(7, 4)> {};
+	struct Phys : Field<uint8_t, bits(2, 0)> {};
+
+	using fields = FieldList<QgvBandwidth, VoltageIndex, QgvIndex, Pipes, Phys>;
+};
+
+// PTL: intel_display_regs.h, XELPDP_INITIATE_PMDEMAND_REQUEST(1)
+struct PMDEMAND_REQUEST1 : Register<PMDEMAND_REQUEST1> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x45234);
+
+	// Submits both registers, and reads 1 until the power management has answered.
+	struct Request : Field<bool, bit(31)> {};
+	// In MHz.
+	struct Cdclk : Field<uint16_t, bits(30, 20)> {};
+	// The highest link rate (symbol clock) of the ports, in MHz.
+	struct DdiClock : Field<uint16_t, bits(18, 8)> {};
+	// The number of active PLLs, including CDCLK's.
+	struct Plls : Field<uint8_t, bits(2, 0)> {};
+
+	using fields = FieldList<Request, Cdclk, DdiClock, Plls>;
+};
+
+// PTL: intel_display_regs.h, GEN12_DCPR_STATUS_1
+struct DCPR_STATUS_1 : Register<DCPR_STATUS_1> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x46440);
+	static constexpr Access access = Access::RO;
+
+	struct PmDemandInFlight : Field<bool, bit(26)> {};
+
+	using fields = FieldList<PmDemandInFlight>;
+};
+
+static_assert(check<PMDEMAND_REQUEST0, PMDEMAND_REQUEST1, DCPR_STATUS_1>());
+
 #pragma mark - Plane watermarks and DBUF allocations
 
 // Watermark level L (0 to 5) of plane 1: how much of the plane's DBUF allocation must be filled

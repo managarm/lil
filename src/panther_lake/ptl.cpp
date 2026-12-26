@@ -127,6 +127,9 @@ bool init_gpu(GpuImpl<G> *gpu) {
 		power_up_edp_aux(gpu);
 		if (auto caps = read_sink_caps(gpu)) {
 			gpu->edp_sink = *caps;
+			// Panels before eDP 1.4 may only work with the fastest link. Linux: intel_dp.c,
+			// intel_edp_init_dpcd()
+			gpu->use_fastest_link = caps->edp_rev < edp_rev_14;
 			log_sink_caps(*caps);
 		} else {
 			lil_log(WARNING, "ptl: the eDP panel's DPCD cannot be read\n");
@@ -135,6 +138,21 @@ bool init_gpu(GpuImpl<G> *gpu) {
 		gpu->num_edp_modes =
 		    read_edid_modes(gpu, gpu->edp_modes.data(), gpu->edp_modes.size(), pnp_id);
 		gpu->panel = vbt::resolve_panel_type(*gpu->bdb, gpu->num_edp_modes ? pnp_id : nullptr);
+
+		// The lower one of the port's and the panel's limit. Linux: intel_dp.c, vbt_max_link_rate()
+		if (auto rate = vbt_panel_max_rate(*gpu->bdb, gpu->panel);
+		    rate && (!gpu->edp.max_rate || rate < gpu->edp.max_rate))
+			gpu->edp.max_rate = rate;
+		lil_log(
+		    INFO,
+		    "ptl: VBT link limits: up to %u kHz over %u lanes, rejected rates %#x, SSC %s, lanes "
+		    "%sreversed\n",
+		    gpu->edp.max_rate,
+		    gpu->edp.max_lanes.value_or(0),
+		    gpu->edp.rejected_rates,
+		    gpu->edp.ssc ? "allowed" : "not allowed",
+		    gpu->edp.lane_reversal ? "" : "not "
+		);
 
 		gpu->backlight = vbt_backlight(*gpu->bdb, gpu->panel, active_panel_controller(gpu->mmio()));
 		const auto &b = gpu->backlight;
@@ -192,13 +210,14 @@ bool init_gpu(GpuImpl<G> *gpu) {
 	if (edp)
 		write_panel_delays(gpu, compute_panel_power(gpu->backlight.controller, gpu->panel_delays));
 
-	// The first disable() turns off the firmware's backlight, plane, pipe, port and panel power.
-	// A panel that the firmware lit from a transcoder other than A stays as it is, as the CRTC
+	// The first disable() turns off the firmware's backlight, plane, pipe, port, panel power and
+	// PLL. A panel that the firmware lit from a transcoder other than A stays as it is, as the CRTC
 	// would not turn that transcoder off first; compute_config() rejects every mode then.
 	const auto &boot = gpu->boot_state;
 	if (edp && boot.transcoder.value_or(regs::Transcoder::A) == regs::Transcoder::A) {
 		const auto &panel_power = boot.panel_power;
 		gpu->panel_powered = panel_power.on || panel_power.target_on || panel_power.force_vdd;
+		gpu->pll_enabled = boot.pll.pll_requests != 0;
 		gpu->backlight_enabled =
 		    panel_power.backlight || (gpu->backlight.display_pwm() && boot.backlight.pwm_enabled);
 		auto &pipe = gpu->pipes[std::to_underlying(regs::Pipe::A)];
