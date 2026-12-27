@@ -115,11 +115,7 @@ void CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 			kbl::dp::commit_modeset(gpu, crtc);
 			break;
 		case HDMI:
-			if constexpr (G == regs::Generation::KabyLake) {
-				kbl::hdmi::commit_modeset(gpu, crtc);
-			} else {
-				lil_panic("modeset: HDMI is unsupported on this generation");
-			}
+			kbl::hdmi::commit_modeset(gpu, crtc);
 			break;
 		default:
 			lil_panic("modeset: connector type unhandled");
@@ -137,11 +133,7 @@ void CrtcOps<G>::disable(GpuImpl<G> *gpu) {
 			kbl::dp::crtc_shutdown(gpu, crtc);
 			break;
 		case HDMI:
-			if constexpr (G == regs::Generation::KabyLake) {
-				kbl::hdmi::shutdown(gpu, crtc);
-			} else {
-				lil_panic("disable: HDMI is unsupported on this generation");
-			}
+			kbl::hdmi::shutdown(gpu, crtc);
 			break;
 		default:
 			lil_panic("disable: connector type unhandled");

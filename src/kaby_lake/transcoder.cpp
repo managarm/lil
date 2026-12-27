@@ -36,11 +36,6 @@ void disable(Gpu *gpu, LilTranscoder transcoder) {
 void ddi_disable(Gpu *gpu, LilTranscoder transcoder) {
 	REG(base(transcoder) + TRANS_DDI_FUNC_CTL) &=
 	    ~(TRANS_DDI_FUNC_CTL_ENABLE | TRANS_DDI_FUNC_CTL_SELECT_DDI_MASK);
-
-	if (gpu->is(regs::GLK)) {
-		// Quirk: delay for 100ms
-		lil_sleep(100);
-	}
 }
 
 void clock_disable(Gpu *gpu, LilCrtc *crtc) {
@@ -93,6 +88,8 @@ namespace {
 constexpr uint32_t dbuf_cfg(unsigned start, unsigned end) { return ((end - 1) << 16) | start; }
 
 constexpr uint32_t pipe_dbuf_single = dbuf_cfg(0, 892);
+constexpr uint32_t pipe_dbuf_first = dbuf_cfg(0, 508);
+constexpr uint32_t pipe_dbuf_second = dbuf_cfg(508, 1020);
 
 } // namespace
 
@@ -112,11 +109,13 @@ void timings_configure(Gpu *gpu, LilCrtc *crtc) {
 
 	switch (crtc->pipe_id) {
 		case 0:
-			lil_assert(restrictMultipleOutputs);
-			REG(PLANE_BUF_CFG_1_A) = pipe_dbuf_single;
+			REG(PLANE_BUF_CFG_1_A) = restrictMultipleOutputs ? pipe_dbuf_single : pipe_dbuf_first;
+			break;
+		case 1:
+			REG(PLANE_BUF_CFG_1_B) = restrictMultipleOutputs ? pipe_dbuf_single : pipe_dbuf_second;
 			break;
 		default:
-			lil_panic("timings_configure for pipe_id != A is unimplemented");
+			lil_panic("timings_configure for pipe_id > B is unimplemented");
 	}
 
 	/* TODO: handle interlaced modes here? */

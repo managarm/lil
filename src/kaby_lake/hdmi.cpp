@@ -11,6 +11,7 @@
 #include "src/kaby_lake/crtc.hpp"
 #include "src/kaby_lake/ddi.hpp"
 #include "src/kaby_lake/dp-aux.hpp"
+#include "src/kaby_lake/dpio.hpp"
 #include "src/kaby_lake/hdmi.hpp"
 #include "src/kaby_lake/kbl.hpp"
 #include "src/kaby_lake/pipe.hpp"
@@ -76,10 +77,6 @@ uint8_t HDMI_DDI_TRANS_TABLE[] = {0x18, 0x00, 0x00, 0x00, 0xAC, 0x00, 0x00, 0x00
 } // namespace
 
 bool pre_enable(Gpu *gpu, LilConnector *con) {
-	// HDMI on Gemini Lake is added in a later change
-	if (gpu->is(regs::GLK))
-		return false;
-
 	if (con->ddi_id == DDI_E || ddi_in_use_by_hdport(gpu, con->ddi_id))
 		return false;
 
@@ -129,10 +126,6 @@ bool pre_enable(Gpu *gpu, LilConnector *con) {
 }
 
 bool is_connected(Gpu *gpu, LilConnector *con) {
-	// HDMI on Gemini Lake is added in a later change
-	if (gpu->is(regs::GLK))
-		return false;
-
 	DisplayData edid = {};
 	bool read = gmbus::read(gpu, con, 0x50, 0, 128, reinterpret_cast<uint8_t *>(&edid));
 
@@ -169,7 +162,7 @@ LilConnectorInfo get_connector_info(Gpu *gpu, LilConnector *con) {
 }
 
 template <Generation G>
-    requires GenIn<G, regs::KBL>
+    requires GenIn<G, regs::KBL | regs::GLK>
 void shutdown(GpuImpl<G> *gpu, Crtc<G> *crtc) {
 	LilConnector *con = crtc->connector;
 
@@ -179,6 +172,12 @@ void shutdown(GpuImpl<G> *gpu, Crtc<G> *crtc) {
 	crtc->primary().disable(gpu);
 	kbl::transcoder::disable(gpu, crtc->transcoder);
 	kbl::transcoder::ddi_disable(gpu, crtc->transcoder);
+
+	if (gpu->is(regs::GLK)) {
+		// Quirk: delay for 100ms
+		lil_sleep(100);
+	}
+
 	kbl::pipe::scaler_disable(gpu, crtc);
 	kbl::transcoder::clock_disable(gpu, crtc);
 	if (DDI_BUF_CTL(con->ddi_id) & DDI_BUF_CTL_PORT_REVERSAL)
@@ -216,12 +215,14 @@ uint32_t kbl_chicken_trans_reg_for_port(LilCrtc *crtc) {
 // TODO(CLEAN;BIT): this function needs to be cleaned up
 // 					specifically, we should be using enums or defines for this bit setting/clearing
 template <Generation G>
-    requires GenIn<G, regs::KBL>
+    requires GenIn<G, regs::KBL | regs::GLK>
 void commit_modeset(GpuImpl<G> *gpu, Crtc<G> *crtc) {
 	LilConnector *con = crtc->connector;
 
 	// TODO: we can't rely on this
-	if (gpu->cdclk_freq != gpu->boot_cdclk_freq) {
+	if (gpu->is(regs::GLK)) {
+		// GLK CDCLK is programmed in kbl::setup::initialize_display()
+	} else if (gpu->cdclk_freq != gpu->boot_cdclk_freq) {
 		kbl::cdclk::set_freq(gpu, gpu->boot_cdclk_freq);
 	}
 
@@ -241,9 +242,10 @@ void commit_modeset(GpuImpl<G> *gpu, Crtc<G> *crtc) {
 
 	REG(PLANE_CTL(crtc->pipe_id)) = (REG(PLANE_CTL(crtc->pipe_id)) & 0xF0FFFFFF) | 0x4000000;
 
+	// Power the DDI/PHY before bringing up the port PLL
+	kbl::ddi::power_enable(gpu, crtc);
 	kbl::pll::dpll_ctrl_enable(gpu, crtc, crtc->current_mode.clock);
 	kbl::pll::dpll_clock_set(gpu, crtc);
-	kbl::ddi::power_enable(gpu, crtc);
 
 	kbl::transcoder::configure_clock(gpu, crtc);
 	kbl::pipe::src_size_set(gpu, crtc);
@@ -275,6 +277,10 @@ void commit_modeset(GpuImpl<G> *gpu, Crtc<G> *crtc) {
 	kbl::transcoder::ddi_setup(gpu, crtc, 0);
 	kbl::transcoder::ddi_polarity_setup(gpu, crtc);
 	kbl::transcoder::enable(gpu, crtc);
+
+	// GLK programs the TMDS swing/emphasis through the DPIO PHY TX registers
+	if (gpu->is(regs::GLK))
+		kbl::dpio::set_hdmi_signal_levels(gpu, con);
 
 	uint8_t balance_leg = 0;
 
@@ -526,6 +532,8 @@ void pll_enable_sequence(Gpu *gpu, LilCrtc *crtc) {
 }
 
 template void commit_modeset(GpuImpl<Generation::KabyLake> *, Crtc<Generation::KabyLake> *);
+template void commit_modeset(GpuImpl<Generation::GeminiLake> *, Crtc<Generation::GeminiLake> *);
 template void shutdown(GpuImpl<Generation::KabyLake> *, Crtc<Generation::KabyLake> *);
+template void shutdown(GpuImpl<Generation::GeminiLake> *, Crtc<Generation::GeminiLake> *);
 
 } // namespace kbl::hdmi

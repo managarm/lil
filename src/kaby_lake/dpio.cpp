@@ -301,6 +301,69 @@ void program_port_pll(
 	);
 }
 
+uint64_t div_round_closest(uint64_t n, uint64_t d) { return (n + d / 2) / d; }
+
+constexpr uint32_t pll_n = 1;
+constexpr uint32_t pll_m1 = 2;
+constexpr unsigned m2_frac_bits = 22;
+constexpr uint32_t pll_ref_khz = 100000;
+constexpr uint32_t pll_p1_min = 2, pll_p1_max = 4;
+constexpr uint32_t pll_p2_min = 1, pll_p2_max = 20;
+constexpr uint32_t pll_m2_min = 2, pll_m2_max = 255;
+constexpr uint32_t pll_vco_min_khz = 4800000, pll_vco_max_khz = 6700000;
+constexpr uint32_t pll_dot_min_khz = 25000, pll_dot_max_khz = 594000;
+
+bool find_hdmi_dpll(uint32_t target_khz, uint32_t *out_p1, uint32_t *out_p2, uint32_t *out_m2) {
+	uint32_t best_ppm = 1000000;
+	uint32_t best_p = 0;
+	bool found = false;
+
+	for (uint32_t p1 = pll_p1_max; p1 >= pll_p1_min; p1--) {
+		for (uint32_t p2 = pll_p2_max; p2 >= pll_p2_min; p2 -= (p2 > 10 ? 2 : 1)) {
+			uint32_t p = p1 * p2 * 5;
+			uint64_t m2 = div_round_closest(
+			    (uint64_t)target_khz * p * pll_n << m2_frac_bits, (uint64_t)pll_ref_khz * pll_m1
+			);
+			if (m2 > 0x7fffffffu / pll_m1)
+				continue;
+
+			uint64_t vco_khz = div_round_closest(
+			    (uint64_t)pll_ref_khz * pll_m1 * m2, (uint64_t)pll_n << m2_frac_bits
+			);
+			uint32_t dot_khz = vco_khz / p;
+
+			if (m2 < ((uint64_t)pll_m2_min << m2_frac_bits)
+			    || m2 > ((uint64_t)pll_m2_max << m2_frac_bits))
+				continue;
+			if (vco_khz < pll_vco_min_khz || vco_khz > pll_vco_max_khz)
+				continue;
+			if (dot_khz < pll_dot_min_khz || dot_khz > pll_dot_max_khz)
+				continue;
+
+			uint32_t diff = target_khz > dot_khz ? target_khz - dot_khz : dot_khz - target_khz;
+			uint32_t error_ppm = (uint32_t)((uint64_t)1000000 * diff / target_khz);
+			bool better;
+			if (error_ppm < 100 && p > best_p) {
+				error_ppm = 0;
+				better = true;
+			} else {
+				better = error_ppm + 10 < best_ppm;
+			}
+			if (!better)
+				continue;
+
+			*out_p1 = p1;
+			*out_p2 = p2;
+			*out_m2 = (uint32_t)m2;
+			best_ppm = error_ppm;
+			best_p = p;
+			found = true;
+		}
+	}
+
+	return found;
+}
+
 struct Trans {
 	uint8_t margin, scale, enable, deemphasis;
 };
@@ -331,6 +394,20 @@ const Trans edp_trans[10] = {
     {43, 0, 0, 128},
     {54, 0, 0, 101},
     {48, 0, 0, 128},
+};
+
+// Linux: intel_ddi_buf_trans.c, bxt_trans_hdmi
+const Trans hdmi_trans[10] = {
+    {52, 0x9A, 0, 128},
+    {52, 0x9A, 0, 85},
+    {52, 0x9A, 0, 64},
+    {42, 0x9A, 0, 43},
+    {77, 0x9A, 0, 128},
+    {77, 0x9A, 0, 85},
+    {77, 0x9A, 0, 64},
+    {102, 0x9A, 0, 128},
+    {102, 0x9A, 0, 85},
+    {154, 0x9A, 1, 128},
 };
 
 const uint8_t index_to_dp_signal_levels[10] = {
@@ -404,16 +481,25 @@ namespace kbl::dpio {
 void port_pll_enable(Gpu *gpu, LilCrtc *crtc, uint32_t port_clock_khz) {
 	DpioPhy phy = ddi_port(crtc->connector->ddi_id).phy;
 
-	const DpLinkRate *rate = nullptr;
-	for (const auto &entry : dp_link_rates)
-		if (entry.clock_khz == port_clock_khz)
-			rate = &entry;
-	if (!rate)
-		lil_panic("unsupported GLK port clock");
+	uint32_t p1, p2, n = 1, m1 = 2, m2 = 0;
+	if (crtc->connector->type == HDMI) {
+		if (!find_hdmi_dpll(port_clock_khz, &p1, &p2, &m2))
+			lil_panic("no GLK HDMI DPLL for the requested pixel clock");
+	} else {
+		const DpLinkRate *rate = nullptr;
+		for (const auto &entry : dp_link_rates)
+			if (entry.clock_khz == port_clock_khz)
+				rate = &entry;
+		if (!rate)
+			lil_panic("unsupported GLK port clock");
+		p1 = rate->p1;
+		p2 = rate->p2;
+		n = rate->n;
+		m1 = rate->m1;
+		m2 = rate->m2;
+	}
 
-	program_port_pll(
-	    gpu, phy, rate->p1, rate->p2, rate->n, rate->m1, rate->m2, port_clock_khz
-	);
+	program_port_pll(gpu, phy, p1, p2, n, m1, m2, port_clock_khz);
 }
 
 void port_pll_disable(Gpu *gpu, LilCrtc *crtc) {
@@ -488,6 +574,17 @@ void set_dp_signal_levels(Gpu *gpu, LilConnector *con, uint8_t vswing, uint8_t p
 		table = edp_trans;
 
 	set_signal_levels(gpu, phy, table, level);
+}
+
+void set_hdmi_signal_levels(Gpu *gpu, LilConnector *con) {
+	DpioPhy phy = ddi_port(con->ddi_id).phy;
+
+	// The VBT level shift selects a table row, defaulting to the last one
+	unsigned level = con->encoder->hdmi.hdmi_level_shift;
+	if (level >= 10)
+		level = 9;
+
+	set_signal_levels(gpu, phy, hdmi_trans, level);
 }
 
 } // namespace kbl::dpio
