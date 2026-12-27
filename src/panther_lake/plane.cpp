@@ -133,7 +133,7 @@ bool PlaneOps<G>::set_surface(GpuImpl<G> *gpu, GpuAddr address, GpuAddr line_str
 
 	ptl::enable_plane(gpu, pipe, state.config->plane, address, line_stride);
 	state.plane_enabled = true;
-	ptl::verify(*state.config, ptl::read_hw_state(gpu));
+	ptl::verify_modeset(gpu, *state.config);
 	return true;
 }
 

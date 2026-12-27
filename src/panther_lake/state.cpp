@@ -13,6 +13,7 @@
 using namespace regs::cpu;
 using namespace regs::pch;
 using regs::get;
+using regs::Port;
 using regs::Transcoder;
 using regs::pica::PORT_BUF_CTL1;
 
@@ -111,9 +112,6 @@ uint8_t port_buf_lanes(PORT_BUF_CTL1::Width width) {
 	return 0;
 }
 
-// Port A's PHY, as TRANS_CLK_SEL selects it.
-constexpr uint8_t clock_phy_a = 1;
-
 // Linux: intel_cdclk.c, bxt_get_cdclk(), bxt_de_pll_readout() and icl_readout_refclk()
 template <Generation G>
 uint32_t read_cdclk(regs::Mmio<G> mmio) {
@@ -160,40 +158,24 @@ uint32_t read_cdclk(regs::Mmio<G> mmio) {
 	return (num + size * div / 2) / (size * div);
 }
 
-} // namespace
-
-namespace ptl {
-
+// Whether a transcoder drives the port, on port A in DisplayPort SST mode.
 template <Generation G>
-    requires GenIn<G, regs::PTL>
-HwState read_hw_state(GpuImpl<G> *gpu) {
+bool drives_port(regs::Value<TRANSCODER_DDI_FUNC_CTL, G> ctl, Port port) {
+	return get<TRANSCODER_DDI_FUNC_CTL::Enable>(ctl)
+	       && get<TRANSCODER_DDI_FUNC_CTL::Port>(ctl) == ptl::trans_ddi_port(port)
+	       && (port != Port::A
+	           || get<TRANSCODER_DDI_FUNC_CTL::ModeSelect>(ctl)
+	                  == TRANSCODER_DDI_FUNC_CTL::Mode::DpSst);
+}
+
+// The part of port A's state that only the eDP panel has, with transcoder driving the port.
+template <Generation G>
+ptl::EdpState read_edp_state(GpuImpl<G> *gpu, Transcoder transcoder) {
 	auto mmio = gpu->mmio();
-	HwState state;
+	ptl::EdpState state;
 
-	for (auto transcoder : regs::all<Transcoder, G>) {
-		auto ctl = regs::read<TRANSCODER_DDI_FUNC_CTL>(mmio, transcoder);
-		if (!get<TRANSCODER_DDI_FUNC_CTL::Enable>(ctl)
-		    || get<TRANSCODER_DDI_FUNC_CTL::ModeSelect>(ctl) != TRANSCODER_DDI_FUNC_CTL::Mode::DpSst
-		    || get<TRANSCODER_DDI_FUNC_CTL::Port>(ctl) != trans_ddi_port_a)
-			continue;
-		if (state.transcoder) {
-			lil_log(
-			    WARNING,
-			    "ptl: transcoders %s and %s both drive port A\n",
-			    regs::IndexValues<Transcoder>::values[std::to_underlying(*state.transcoder)].name,
-			    regs::IndexValues<Transcoder>::values[std::to_underlying(transcoder)].name
-			);
-			continue;
-		}
-
-		state.transcoder = transcoder;
-		state.bpc = trans_ddi_bpc(get<TRANSCODER_DDI_FUNC_CTL::Bpc>(ctl));
-		state.hsync_high = get<TRANSCODER_DDI_FUNC_CTL::HsyncHigh>(ctl);
-		state.vsync_high = get<TRANSCODER_DDI_FUNC_CTL::VsyncHigh>(ctl);
-		state.lanes = get<TRANSCODER_DDI_FUNC_CTL::PortWidth>(ctl) + 1;
-	}
 	auto controller = gpu->backlight.controller;
-	state.panel_power = read_panel_power(mmio, controller);
+	state.panel_power = ptl::read_panel_power(mmio, controller);
 	auto pwm_ctl = regs::read<BXT_BLC_PWM_CTL>(mmio, controller);
 	state.backlight = {
 	    .controller = controller,
@@ -203,6 +185,131 @@ HwState read_hw_state(GpuImpl<G> *gpu) {
 	};
 	state.backlight_duty =
 	    get<BXT_BLC_PWM_DUTY::DutyCycle>(regs::read<BXT_BLC_PWM_DUTY>(mmio, controller));
+
+	auto tp = regs::read<DP_TP_CTL>(mmio, transcoder);
+	state.transport = {
+	    .enabled = get<DP_TP_CTL::Enable>(tp),
+	    .mst = get<DP_TP_CTL::ModeMst>(tp),
+	    .enhanced_framing = get<DP_TP_CTL::EnhancedFraming>(tp),
+	    .training = get<DP_TP_CTL::LinkTraining>(tp),
+	};
+	if (get<DP_TP_CTL::FecEnable>(tp))
+		lil_log(WARNING, "ptl: port A uses features that lil does not\n");
+
+	auto data_m = regs::read<TRANSCODER_DATA_M1>(mmio, transcoder);
+	state.m_n = {
+	    .tu = static_cast<uint8_t>(get<PIPE_DATA_M1::TuSize>(data_m) + 1),
+	    .data_m = get<PIPE_DATA_M1::DataM>(data_m),
+	    .data_n = get<PIPE_DATA_N1::DataN>(regs::read<TRANSCODER_DATA_N1>(mmio, transcoder)),
+	    .link_m = get<PIPE_LINK_M1::LinkM>(regs::read<TRANSCODER_LINK_M1>(mmio, transcoder)),
+	    .link_n = get<PIPE_LINK_N1::LinkN>(regs::read<TRANSCODER_LINK_N1>(mmio, transcoder)),
+	};
+	return state;
+}
+
+// Computes the link of the eDP panel for config's pixel clock, and what else only the panel has.
+template <Generation G>
+LilError compute_edp_config(GpuImpl<G> *gpu, const LilModeInfo &mode, ptl::ModeConfig &config) {
+	const auto &boot = gpu->boot_state;
+	const auto &sink = gpu->edp_sink;
+	if (!boot.transcoder || !sink.dpcd_rev)
+		return LIL_UNSUPPORTED;
+
+	uint32_t max_bpc = mode.bpc > 0 ? static_cast<uint32_t>(std::clamp(mode.bpc, 6, 12)) & ~1u : 8;
+	auto link = ptl::select_link(
+	    gpu->edp, sink, config.pixel_clock, static_cast<uint8_t>(max_bpc), gpu->use_fastest_link
+	);
+	if (!link)
+		return LIL_UNSUPPORTED;
+	config.bpc = link->bpc;
+	config.lanes = link->lanes;
+	config.port_clock = link->rate;
+	bool ssc = gpu->edp.ssc && sink.ssc;
+	config.pll = ptl::compute_pll(link->rate, link->lanes, gpu->edp.lane_reversal, ssc);
+
+	ptl::EdpConfig edp;
+	// eDP 1.4 sinks that list their rates take the rate's index. Linux: intel_dp.c,
+	// intel_dp_compute_rate()
+	if (sink.num_rates) {
+		size_t index = 0;
+		while (sink.rates[index] != config.port_clock)
+			index++;
+		edp.rate_select = static_cast<uint8_t>(index);
+	} else {
+		edp.link_bw = static_cast<uint8_t>(config.port_clock / ptl::link_bw_unit);
+	}
+	edp.m_n = link_m_n(config.bpc * 3, config.lanes, config.pixel_clock, config.port_clock);
+	// Linux: intel_ddi.c, mtl_ddi_prepare_link_retrain()
+	edp.transport = {
+	    .enabled = true,
+	    .mst = false,
+	    .enhanced_framing = sink.enhanced_framing,
+	    .training = DP_TP_CTL::Training::Normal,
+	};
+	edp.panel_power = ptl::compute_panel_power(gpu->backlight.controller, gpu->panel_delays);
+
+	// Keep the PWM's period and polarity as the firmware programmed them. Without a period, take
+	// both from the VBT; Linux keeps the polarity even then. Linux: intel_backlight.c,
+	// cnp_setup_backlight()
+	const auto &vbt = gpu->backlight;
+	if (vbt.display_pwm()) {
+		const auto &boot = gpu->boot_state.edp->backlight;
+		uint32_t period = boot.period;
+		bool polarity = boot.polarity;
+		if (!period) {
+			uint32_t pwm_hz = vbt.pwm_hz ? vbt.pwm_hz : default_pwm_hz;
+			period = (rawclk_hz + pwm_hz / 2) / pwm_hz;
+			polarity = vbt.active_low;
+		}
+		edp.backlight = ptl::BacklightConfig{
+		    .controller = vbt.controller,
+		    .pwm_enabled = true,
+		    .polarity = polarity,
+		    .period = period,
+		};
+	}
+	config.edp = edp;
+	return LIL_SUCCESS;
+}
+
+void log_edp_panel(const ptl::EdpState &state) {
+	const auto &b = state.backlight;
+	const auto &pp = state.panel_power;
+	lil_log(
+	    INFO,
+	    "ptl: panel power %s (target %s%s%s), delays: up %u us, backlight on %u us, backlight off "
+	    "%u us, down %u us, cycle %u us\n",
+	    pp.on ? "on" : "off",
+	    pp.target_on ? "on" : "off",
+	    pp.force_vdd ? ", VDD forced" : "",
+	    pp.power_down_on_reset ? ", down on reset" : "",
+	    pp.delays.power_up * 100,
+	    pp.delays.backlight_on * 100,
+	    pp.delays.backlight_off * 100,
+	    pp.delays.power_down * 100,
+	    pp.delays.power_cycle * 100
+	);
+	lil_log(
+	    INFO,
+	    "ptl: backlight controller %u: PWM %s%s, duty %u of %u, backlight %s\n",
+	    static_cast<unsigned>(std::to_underlying(b.controller)),
+	    b.pwm_enabled ? "enabled" : "disabled",
+	    b.polarity ? " (inverted)" : "",
+	    state.backlight_duty,
+	    b.period,
+	    pp.backlight ? "enabled" : "disabled"
+	);
+}
+
+} // namespace
+
+namespace ptl {
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+DisplayState read_display_state(GpuImpl<G> *gpu) {
+	auto mmio = gpu->mmio();
+	DisplayState state;
 
 	state.cdclk = read_cdclk(mmio);
 	auto lp0_lp1 = regs::read<MTL_LATENCY_LP0_LP1>(mmio);
@@ -218,23 +325,59 @@ HwState read_hw_state(GpuImpl<G> *gpu) {
 	};
 	state.sagv_block_time = get<MTL_LATENCY_SAGV::QclkSagv>(regs::read<MTL_LATENCY_SAGV>(mmio));
 	state.ipc_enabled = get<DISP_ARB_CTL2::IpcEnable>(regs::read<DISP_ARB_CTL2>(mmio));
-	state.wm.pkgc_latency = get<LNL_PKG_C_LATENCY::Latency>(regs::read<LNL_PKG_C_LATENCY>(mmio));
-	state.link_rate =
-	    get<DDI_CLK_VALFREQ::Frequency>(regs::read<DDI_CLK_VALFREQ>(mmio, regs::Port::A));
-
-	state.pll = read_pll(gpu);
+	state.pkgc_latency = get<LNL_PKG_C_LATENCY::Latency>(regs::read<LNL_PKG_C_LATENCY>(mmio));
 	read_pm_demand(mmio, state);
+	// Like read_hw_state(), only counts the first transcoder on port A as the panel's.
+	bool found_edp = false;
 	for (auto transcoder : regs::all<Transcoder, G>) {
-		if (transcoder != state.transcoder
-		    && get<TRANSCODER_CONF::Enable>(regs::read<TRANSCODER_CONF>(mmio, transcoder)))
-			state.other_transcoders = true;
+		if (!found_edp
+		    && drives_port(regs::read<TRANSCODER_DDI_FUNC_CTL>(mmio, transcoder), Port::A)) {
+			found_edp = true;
+			continue;
+		}
+		if (get<TRANSCODER_CONF::Enable>(regs::read<TRANSCODER_CONF>(mmio, transcoder)))
+			state.other_transcoders |= 1 << std::to_underlying(transcoder);
 	}
+	return state;
+}
 
-	auto buf = regs::read<DDI_BUF_CTL>(mmio, regs::Port::A);
-	auto phy_buf = regs::read<PORT_BUF_CTL1>(mmio);
-	auto port_transcoder = state.transcoder.value_or(Transcoder::A);
-	auto tp = regs::read<DP_TP_CTL>(mmio, port_transcoder);
-	state.port = {
+template DisplayState read_display_state(GpuImpl<Generation::PantherLake> *);
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+HwState read_hw_state(GpuImpl<G> *gpu, Port port) {
+	auto mmio = gpu->mmio();
+	HwState state;
+	state.port = port;
+
+	for (auto transcoder : regs::all<Transcoder, G>) {
+		auto ctl = regs::read<TRANSCODER_DDI_FUNC_CTL>(mmio, transcoder);
+		if (!drives_port(ctl, port))
+			continue;
+		if (state.transcoder) {
+			lil_log(
+			    WARNING,
+			    "ptl: transcoders %s and %s both drive port %s\n",
+			    regs::IndexValues<Transcoder>::values[std::to_underlying(*state.transcoder)].name,
+			    regs::IndexValues<Transcoder>::values[std::to_underlying(transcoder)].name,
+			    port_name(port)
+			);
+			continue;
+		}
+
+		state.transcoder = transcoder;
+		state.bpc = trans_ddi_bpc(get<TRANSCODER_DDI_FUNC_CTL::Bpc>(ctl));
+		state.hsync_high = get<TRANSCODER_DDI_FUNC_CTL::HsyncHigh>(ctl);
+		state.vsync_high = get<TRANSCODER_DDI_FUNC_CTL::VsyncHigh>(ctl);
+		state.lanes = get<TRANSCODER_DDI_FUNC_CTL::PortWidth>(ctl) + 1;
+	}
+	state.port_clock = get<DDI_CLK_VALFREQ::Frequency>(regs::read<DDI_CLK_VALFREQ>(mmio, port));
+
+	state.pll = read_pll(gpu, port);
+
+	auto buf = regs::read<DDI_BUF_CTL>(mmio, port);
+	auto phy_buf = regs::read<PORT_BUF_CTL1>(mmio, port);
+	state.buffer = {
 	    .enabled = get<DDI_BUF_CTL::Enable>(buf),
 	    .d2d = get<DDI_BUF_CTL::D2dLinkEnable>(buf),
 	    .lanes = ddi_buf_lanes(get<DDI_BUF_CTL::PortWidth>(buf)),
@@ -244,15 +387,16 @@ HwState read_hw_state(GpuImpl<G> *gpu) {
 	    .phy_reversal = get<PORT_BUF_CTL1::PortReversal>(phy_buf),
 	    .phy_data_width = get<PORT_BUF_CTL1::DataWidth>(phy_buf),
 	    .tbt_io = get<PORT_BUF_CTL1::IoSelectTbt>(phy_buf),
-	    .transport_enabled = get<DP_TP_CTL::Enable>(tp),
-	    .transport_mst = get<DP_TP_CTL::ModeMst>(tp),
-	    .enhanced_framing = get<DP_TP_CTL::EnhancedFraming>(tp),
-	    .training = get<DP_TP_CTL::LinkTraining>(tp),
-	    .clock_phy =
-	        get<TRANSCODER_CLK_SEL::Phy>(regs::read<TRANSCODER_CLK_SEL>(mmio, port_transcoder)),
 	};
-	if (get<DDI_BUF_CTL::TransSelect>(buf) || get<DP_TP_CTL::FecEnable>(tp))
-		lil_log(WARNING, "ptl: port A uses features that lil does not\n");
+	if (get<DDI_BUF_CTL::TransSelect>(buf))
+		lil_log(WARNING, "ptl: port %s uses features that lil does not\n", port_name(port));
+
+	// Without a transcoder on the port, this describes the one that lil would use.
+	auto clock_transcoder = state.transcoder.value_or(port_transcoder(port));
+	state.clock_phy =
+	    get<TRANSCODER_CLK_SEL::Phy>(regs::read<TRANSCODER_CLK_SEL>(mmio, clock_transcoder));
+	if (port == Port::A)
+		state.edp = read_edp_state(gpu, clock_transcoder);
 
 	if (!state.transcoder)
 		return state;
@@ -290,14 +434,6 @@ HwState read_hw_state(GpuImpl<G> *gpu) {
 	state.pipe_bpc = pipe_misc_bpc(get<PIPE_MISC::Bpc>(misc));
 
 	auto &p = state.pipe;
-	auto data_m = regs::read<TRANSCODER_DATA_M1>(mmio, transcoder);
-	p.m_n = {
-	    .tu = static_cast<uint8_t>(get<PIPE_DATA_M1::TuSize>(data_m) + 1),
-	    .data_m = get<PIPE_DATA_M1::DataM>(data_m),
-	    .data_n = get<PIPE_DATA_N1::DataN>(regs::read<TRANSCODER_DATA_N1>(mmio, transcoder)),
-	    .link_m = get<PIPE_LINK_M1::LinkM>(regs::read<TRANSCODER_LINK_M1>(mmio, transcoder)),
-	    .link_n = get<PIPE_LINK_N1::LinkN>(regs::read<TRANSCODER_LINK_N1>(mmio, transcoder)),
-	};
 	p.set_context_latency = get<TRANSCODER_SET_CONTEXT_LATENCY::Lines>(
 	    regs::read<TRANSCODER_SET_CONTEXT_LATENCY>(mmio, transcoder)
 	);
@@ -384,11 +520,9 @@ HwState read_hw_state(GpuImpl<G> *gpu) {
 	return state;
 }
 
-template HwState read_hw_state(GpuImpl<Generation::PantherLake> *);
+template HwState read_hw_state(GpuImpl<Generation::PantherLake> *, Port);
 
-void log_hw_state(const HwState &state) {
-	const auto &b = state.backlight;
-	const auto &pp = state.panel_power;
+void log_display_state(const DisplayState &state) {
 	lil_log(INFO, "ptl: CDCLK %u kHz\n", state.cdclk);
 	lil_log(
 	    INFO,
@@ -402,31 +536,7 @@ void log_hw_state(const HwState &state) {
 	    state.wm_latency[5],
 	    state.sagv_block_time,
 	    state.ipc_enabled ? "enabled" : "disabled",
-	    state.wm.pkgc_latency
-	);
-	lil_log(
-	    INFO,
-	    "ptl: panel power %s (target %s%s%s), delays: up %u us, backlight on %u us, backlight off "
-	    "%u us, down %u us, cycle %u us\n",
-	    pp.on ? "on" : "off",
-	    pp.target_on ? "on" : "off",
-	    pp.force_vdd ? ", VDD forced" : "",
-	    pp.power_down_on_reset ? ", down on reset" : "",
-	    pp.delays.power_up * 100,
-	    pp.delays.backlight_on * 100,
-	    pp.delays.backlight_off * 100,
-	    pp.delays.power_down * 100,
-	    pp.delays.power_cycle * 100
-	);
-	lil_log(
-	    INFO,
-	    "ptl: backlight controller %u: PWM %s%s, duty %u of %u, backlight %s\n",
-	    static_cast<unsigned>(std::to_underlying(b.controller)),
-	    b.pwm_enabled ? "enabled" : "disabled",
-	    b.polarity ? " (inverted)" : "",
-	    state.backlight_duty,
-	    b.period,
-	    pp.backlight ? "enabled" : "disabled"
+	    state.pkgc_latency
 	);
 
 	const auto &pm = state.pm_demand;
@@ -443,41 +553,50 @@ void log_hw_state(const HwState &state) {
 	    state.qgv_bandwidth,
 	    state.qgv_index
 	);
-	log_pll(state.pll);
+}
 
-	const auto &port = state.port;
+void log_hw_state(const HwState &state) {
+	const auto *name = port_name(state.port);
+	if (state.edp)
+		log_edp_panel(*state.edp);
+	log_pll(state.port, state.pll);
+
+	const auto &buf = state.buffer;
+	auto transport = state.edp ? state.edp->transport : TransportConfig{};
 	lil_log(
 	    INFO,
-	    "ptl: port A %s, D2D %s, %u lanes%s, data width %u; PHY %u lanes%s, data width %u%s; "
+	    "ptl: port %s %s, D2D %s, %u lanes%s, data width %u; PHY %u lanes%s, data width %u%s; "
 	    "transport %s%s%s, training %u; clock of PHY %u\n",
-	    port.enabled ? "enabled" : "disabled",
-	    port.d2d ? "enabled" : "disabled",
-	    port.lanes,
-	    port.reversal ? " reversed" : "",
-	    port.data_width,
-	    port.phy_lanes,
-	    port.phy_reversal ? " reversed" : "",
-	    port.phy_data_width,
-	    port.tbt_io ? ", Thunderbolt" : "",
-	    port.transport_enabled ? "enabled" : "disabled",
-	    port.transport_mst ? ", MST" : "",
-	    port.enhanced_framing ? ", enhanced framing" : "",
-	    std::to_underlying(port.training),
-	    port.clock_phy
+	    name,
+	    buf.enabled ? "enabled" : "disabled",
+	    buf.d2d ? "enabled" : "disabled",
+	    buf.lanes,
+	    buf.reversal ? " reversed" : "",
+	    buf.data_width,
+	    buf.phy_lanes,
+	    buf.phy_reversal ? " reversed" : "",
+	    buf.phy_data_width,
+	    buf.tbt_io ? ", Thunderbolt" : "",
+	    transport.enabled ? "enabled" : "disabled",
+	    transport.mst ? ", MST" : "",
+	    transport.enhanced_framing ? ", enhanced framing" : "",
+	    std::to_underlying(transport.training),
+	    state.clock_phy
 	);
 
 	if (!state.transcoder) {
-		lil_log(INFO, "ptl: no transcoder drives port A\n");
+		lil_log(INFO, "ptl: no transcoder drives port %s\n", name);
 		return;
 	}
 
 	const auto &t = state.timings;
 	lil_log(
 	    INFO,
-	    "ptl: transcoder %s (%s) drives port A over %u lanes at %u bpc (pipe %u bpc), "
+	    "ptl: transcoder %s (%s) drives port %s over %u lanes at %u bpc (pipe %u bpc), "
 	    "%s hsync, %s vsync\n",
 	    regs::IndexValues<Transcoder>::values[std::to_underlying(*state.transcoder)].name,
 	    state.transcoder_enabled ? "enabled" : "disabled",
+	    name,
 	    state.lanes,
 	    state.bpc,
 	    state.pipe_bpc,
@@ -505,17 +624,21 @@ void log_hw_state(const HwState &state) {
 	);
 	lil_log(INFO, "ptl: pipe source %ux%u\n", state.pipe_width, state.pipe_height);
 
+	if (state.edp) {
+		const auto &m_n = state.edp->m_n;
+		lil_log(
+		    INFO,
+		    "ptl: link rate %u kHz, data M/N %u/%u, link M/N %u/%u, TU %u\n",
+		    state.port_clock,
+		    m_n.data_m,
+		    m_n.data_n,
+		    m_n.link_m,
+		    m_n.link_n,
+		    m_n.tu
+		);
+	}
+
 	const auto &pc = state.pipe;
-	lil_log(
-	    INFO,
-	    "ptl: link rate %u kHz, data M/N %u/%u, link M/N %u/%u, TU %u\n",
-	    state.link_rate,
-	    pc.m_n.data_m,
-	    pc.m_n.data_n,
-	    pc.m_n.link_m,
-	    pc.m_n.link_n,
-	    pc.m_n.tu
-	);
 	lil_log(
 	    INFO,
 	    "ptl: set context latency %u, frame start delay %u, pixel multiplier %u, min hblank %u\n",
@@ -587,37 +710,22 @@ void log_hw_state(const HwState &state) {
 
 template <Generation G>
     requires GenIn<G, regs::PTL>
-std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilModeInfo &mode) {
+std::expected<ModeConfig, LilError>
+compute_config(GpuImpl<G> *gpu, Port port, const LilModeInfo &mode) {
 	auto fits = [](int value) { return value > 0 && value <= UINT16_MAX; };
 	if (!fits(mode.hactive) || !fits(mode.htotal) || !fits(mode.hsyncStart) || !fits(mode.hsyncEnd)
 	    || !fits(mode.vactive) || !fits(mode.vtotal) || !fits(mode.vsyncStart)
 	    || !fits(mode.vsyncEnd))
 		return std::unexpected(LIL_UNSUPPORTED);
 
-	// CDCLK and the pipe's DBUF blocks are the firmware's.
-	const auto &boot = gpu->boot_state;
-	const auto &sink = gpu->edp_sink;
-	if (!boot.transcoder || !mode.clock || !sink.dpcd_rev)
+	if (!mode.clock)
 		return std::unexpected(LIL_UNSUPPORTED);
-
 	auto pixel_clock = static_cast<uint32_t>(mode.clock);
 
 	// Like Linux, reject what the firmware's CDCLK cannot carry at 2 pixels per clock. Linux:
 	// intel_cdclk.c, _intel_pixel_rate_to_cdclk()
-	if ((pixel_clock + 1) / 2 > boot.cdclk)
-		return std::unexpected(LIL_UNSUPPORTED);
-
-	uint32_t max_bpc = mode.bpc > 0 ? static_cast<uint32_t>(std::clamp(mode.bpc, 6, 12)) & ~1u : 8;
-	auto link = select_link(
-	    gpu->edp, sink, pixel_clock, static_cast<uint8_t>(max_bpc), gpu->use_fastest_link
-	);
-	if (!link)
-		return std::unexpected(LIL_UNSUPPORTED);
-	uint32_t bpc = link->bpc;
-
-	// lil drives the eDP panel from transcoder A. Firmware that lit it from another transcoder
-	// keeps it, as lil would not turn that transcoder off.
-	if (boot.transcoder != Transcoder::A)
+	const auto &display = gpu->boot_display;
+	if ((pixel_clock + 1) / 2 > display.cdclk)
 		return std::unexpected(LIL_UNSUPPORTED);
 
 	// The sync pulses lie within the blanking intervals, which the VRR timing generator's lines
@@ -635,7 +743,12 @@ std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilMod
 
 	auto u16 = [](int value) { return static_cast<uint16_t>(value); };
 	ModeConfig config;
-	config.transcoder = Transcoder::A;
+	config.port = port;
+	config.transcoder = port_transcoder(port);
+	// lil does not turn off what the firmware lit on a port that lil does not know.
+	if (display.other_transcoders & (1 << std::to_underlying(config.transcoder)))
+		return std::unexpected(LIL_UNSUPPORTED);
+	config.clock_phy = trans_clock_phy(port);
 	// No borders: blanking spans everything past the active area.
 	config.timings = {
 	    .htotal = u16(mode.htotal),
@@ -654,52 +767,44 @@ std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilMod
 	config.pipe_height = u16(mode.vactive);
 	config.hsync_high = mode.hsyncPolarity == sync_positive;
 	config.vsync_high = mode.vsyncPolarity == sync_positive;
-	config.bpc = static_cast<uint8_t>(bpc);
 	config.pixel_clock = pixel_clock;
-	config.lanes = link->lanes;
-	config.link_rate = link->rate;
-	bool ssc = gpu->edp.ssc && sink.ssc;
-	config.pll = compute_pll(link->rate, link->lanes, gpu->edp.lane_reversal, ssc);
-	config.pm_demand = compute_pm_demand(boot, link->rate);
 
-	// eDP 1.4 sinks that list their rates take the rate's index. Linux: intel_dp.c,
-	// intel_dp_compute_rate()
-	if (sink.num_rates) {
-		size_t index = 0;
-		while (sink.rates[index] != config.link_rate)
-			index++;
-		config.rate_select = static_cast<uint8_t>(index);
-	} else {
-		config.link_bw = static_cast<uint8_t>(config.link_rate / link_bw_unit);
+	bool reversal = false;
+	DdbRange pipe_ddb;
+	switch (port) {
+		case Port::A:
+			if (auto err = compute_edp_config(gpu, mode, config); err != LIL_SUCCESS)
+				return std::unexpected(err);
+			reversal = gpu->edp.lane_reversal;
+			// The DBUF blocks are those of the pipe that the firmware lit the panel from. With
+			// a split MBUS, they count from the start of the pipe's half of the DBUF, so another
+			// pipe can have the same ones, if its slices are on.
+			pipe_ddb = gpu->boot_state.pipe_ddb;
+			break;
+		case Port::Tc1:
+			return std::unexpected(LIL_UNSUPPORTED);
 	}
 
-	// Linux: intel_ddi.c, intel_ddi_init_dp_buf_reg(), mtl_ddi_prepare_link_retrain(),
-	// mtl_port_buf_ctl_program() and intel_ddi_enable_transcoder_clock()
-	config.port = {
+	// Linux: intel_ddi.c, intel_ddi_init_dp_buf_reg() and mtl_port_buf_ctl_program()
+	config.buffer = {
 	    .enabled = true,
 	    .d2d = true,
 	    .lanes = config.lanes,
-	    .reversal = gpu->edp.lane_reversal,
+	    .reversal = reversal,
 	    .data_width = 0,
 	    .phy_lanes = config.lanes,
-	    .phy_reversal = gpu->edp.lane_reversal,
+	    .phy_reversal = reversal,
 	    .phy_data_width = 0,
 	    .tbt_io = false,
-	    .transport_enabled = true,
-	    .transport_mst = false,
-	    .enhanced_framing = sink.enhanced_framing,
-	    .training = DP_TP_CTL::Training::Normal,
-	    .clock_phy = clock_phy_a,
 	};
 
 	// Linux: intel_display.c, hsw_configure_cpu_transcoder(), bdw_set_pipe_misc() and
 	// icl_set_pipe_chicken(); intel_color.c, icl_gamma_mode() and icl_csc_mode()
 	auto &p = config.pipe;
-	p.m_n = link_m_n(bpc * 3, config.lanes, pixel_clock, config.link_rate);
 	p.set_context_latency = set_context_latency;
 	p.frame_start_delay = 1;
 	p.pixel_multiplier = 1;
-	p.dithering = bpc == 6;
+	p.dithering = config.bpc == 6;
 	// Plane 1 is the only plane that lil uses.
 	p.hdr_precision = true;
 	p.pixel_rounding_truncate = true;
@@ -735,41 +840,50 @@ std::expected<ModeConfig, LilError> compute_config(GpuImpl<G> *gpu, const LilMod
 	    .height = u16(mode.vactive),
 	};
 
-	auto wm = compute_watermarks(config, boot);
+	auto wm = compute_watermarks(config, display, pipe_ddb);
 	if (!wm)
 		return std::unexpected(LIL_UNSUPPORTED);
 	config.wm = *wm;
-	config.panel_power = compute_panel_power(gpu->backlight.controller, gpu->panel_delays);
-
-	// Keep the PWM's period and polarity as the firmware programmed them. Without a period, take
-	// both from the VBT; Linux keeps the polarity even then. Linux: intel_backlight.c,
-	// cnp_setup_backlight()
-	const auto &vbt = gpu->backlight;
-	if (vbt.display_pwm()) {
-		const auto &boot = gpu->boot_state.backlight;
-		uint32_t period = boot.period;
-		bool polarity = boot.polarity;
-		if (!period) {
-			uint32_t pwm_hz = vbt.pwm_hz ? vbt.pwm_hz : default_pwm_hz;
-			period = (rawclk_hz + pwm_hz / 2) / pwm_hz;
-			polarity = vbt.active_low;
-		}
-		config.backlight = BacklightConfig{
-		    .controller = vbt.controller,
-		    .pwm_enabled = true,
-		    .polarity = polarity,
-		    .period = period,
-		};
-	}
 	return config;
 }
 
 template std::expected<ModeConfig, LilError>
-compute_config(GpuImpl<Generation::PantherLake> *, const LilModeInfo &);
+compute_config(GpuImpl<Generation::PantherLake> *, Port, const LilModeInfo &);
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+ActiveConfigs active_configs(const GpuImpl<G> *gpu) {
+	ActiveConfigs active{};
+	for (size_t i = 0; i < gpu->pipes.size(); i++) {
+		if (gpu->pipes[i].config)
+			active[i] = &*gpu->pipes[i].config;
+	}
+	return active;
+}
+
+template ActiveConfigs active_configs(const GpuImpl<Generation::PantherLake> *);
+
+DisplayConfig compute_display_config(const DisplayState &boot, const ActiveConfigs &active) {
+	// The longest line time counts, to a multiple of which the latency is rounded up. Linux:
+	// skl_watermark.c, intel_program_dpkgc_latency()
+	uint16_t linetime = 0;
+	for (const auto *config : active) {
+		if (config)
+			linetime = std::max(linetime, config->wm.linetime);
+	}
+	uint16_t pkgc_latency = compute_pkgc_latency(boot, linetime);
+	// The firmware's limit also covers the transcoders that it left running.
+	if (boot.other_transcoders)
+		pkgc_latency = std::min(pkgc_latency, boot.pkgc_latency);
+	return {
+	    .pm_demand = compute_pm_demand(boot, active),
+	    .pkgc_latency = pkgc_latency,
+	};
+}
 
 bool verify(const ModeConfig &config, const HwState &state) {
 	if (!state.transcoder) {
-		lil_log(WARNING, "ptl: verify: no transcoder drives port A\n");
+		lil_log(WARNING, "ptl: verify: no transcoder drives port %s\n", port_name(state.port));
 		return false;
 	}
 
@@ -803,46 +917,27 @@ bool verify(const ModeConfig &config, const HwState &state) {
 	check("pipe height", config.pipe_height, state.pipe_height);
 	check("hsync high", config.hsync_high, state.hsync_high);
 	check("vsync high", config.vsync_high, state.vsync_high);
-	const auto &cport = config.port;
-	const auto &sport = state.port;
-	check("port enable", cport.enabled, sport.enabled);
-	check("D2D link enable", cport.d2d, sport.d2d);
-	check("port width", cport.lanes, sport.lanes);
-	check("port reversal", cport.reversal, sport.reversal);
-	check("port data width", cport.data_width, sport.data_width);
-	check("PHY width", cport.phy_lanes, sport.phy_lanes);
-	check("PHY reversal", cport.phy_reversal, sport.phy_reversal);
-	check("PHY data width", cport.phy_data_width, sport.phy_data_width);
-	check("Thunderbolt IO", cport.tbt_io, sport.tbt_io);
-	check("transport enable", cport.transport_enabled, sport.transport_enabled);
-	check("transport MST", cport.transport_mst, sport.transport_mst);
-	check("enhanced framing", cport.enhanced_framing, sport.enhanced_framing);
-	check(
-	    "training pattern", std::to_underlying(cport.training), std::to_underlying(sport.training)
-	);
-	check("transcoder clock", cport.clock_phy, sport.clock_phy);
+	const auto &cbuf = config.buffer;
+	const auto &sbuf = state.buffer;
+	check("port enable", cbuf.enabled, sbuf.enabled);
+	check("D2D link enable", cbuf.d2d, sbuf.d2d);
+	check("port width", cbuf.lanes, sbuf.lanes);
+	check("port reversal", cbuf.reversal, sbuf.reversal);
+	check("port data width", cbuf.data_width, sbuf.data_width);
+	check("PHY width", cbuf.phy_lanes, sbuf.phy_lanes);
+	check("PHY reversal", cbuf.phy_reversal, sbuf.phy_reversal);
+	check("PHY data width", cbuf.phy_data_width, sbuf.phy_data_width);
+	check("Thunderbolt IO", cbuf.tbt_io, sbuf.tbt_io);
+	check("transcoder clock", config.clock_phy, state.clock_phy);
 	check("lanes", config.lanes, state.lanes);
-	check("link rate", config.link_rate, state.link_rate);
+	check("port clock", config.port_clock, state.port_clock);
 	if (!verify_pll(config.pll, state.pll))
 		same = false;
-	const auto &cpm = config.pm_demand;
-	const auto &spm = state.pm_demand;
-	check("PM demand voltage index", cpm.voltage_index, spm.voltage_index);
-	check("PM demand pipes", cpm.pipes, spm.pipes);
-	check("PM demand PHYs", cpm.phys, spm.phys);
-	check("PM demand PLLs", cpm.plls, spm.plls);
-	check("PM demand CDCLK", cpm.cdclk, spm.cdclk);
-	check("PM demand DDI clock", cpm.ddi_clock, spm.ddi_clock);
 	check("port bpc", config.bpc, state.bpc);
 	check("pipe bpc", config.bpc, state.pipe_bpc);
 
 	const auto &cfg = config.pipe;
 	const auto &hw = state.pipe;
-	check("TU size", cfg.m_n.tu, hw.m_n.tu);
-	check("data M", cfg.m_n.data_m, hw.m_n.data_m);
-	check("data N", cfg.m_n.data_n, hw.m_n.data_n);
-	check("link M", cfg.m_n.link_m, hw.m_n.link_m);
-	check("link N", cfg.m_n.link_n, hw.m_n.link_n);
 	check("set context latency", cfg.set_context_latency, hw.set_context_latency);
 	check("frame start delay", cfg.frame_start_delay, hw.frame_start_delay);
 	check("pixel multiplier", cfg.pixel_multiplier, hw.pixel_multiplier);
@@ -888,37 +983,86 @@ bool verify(const ModeConfig &config, const HwState &state) {
 	check("plane offset x", cp.offset_x, sp.offset_x);
 	check("plane offset y", cp.offset_y, sp.offset_y);
 
-	const auto &cpp = config.panel_power;
-	const auto &spp = state.panel_power;
-	check(
-	    "panel power controller",
-	    std::to_underlying(cpp.controller),
-	    std::to_underlying(spp.controller)
-	);
-	check("panel power", cpp.on, spp.on);
-	check("panel power target", cpp.target_on, spp.target_on);
-	check("panel VDD override", cpp.force_vdd, spp.force_vdd);
-	check("panel power down on reset", cpp.power_down_on_reset, spp.power_down_on_reset);
-	check("backlight enable", cpp.backlight, spp.backlight);
-	check("panel power up delay", cpp.delays.power_up, spp.delays.power_up);
-	check("panel backlight on delay", cpp.delays.backlight_on, spp.delays.backlight_on);
-	check("panel backlight off delay", cpp.delays.backlight_off, spp.delays.backlight_off);
-	check("panel power down delay", cpp.delays.power_down, spp.delays.power_down);
-	check("panel power cycle delay", cpp.delays.power_cycle, spp.delays.power_cycle);
-
-	if (config.backlight) {
-		const auto &cb = *config.backlight;
-		const auto &sb = state.backlight;
+	if (config.edp && state.edp) {
+		const auto &cedp = *config.edp;
+		const auto &sedp = *state.edp;
+		const auto &ctp = cedp.transport;
+		const auto &stp = sedp.transport;
+		check("transport enable", ctp.enabled, stp.enabled);
+		check("transport MST", ctp.mst, stp.mst);
+		check("enhanced framing", ctp.enhanced_framing, stp.enhanced_framing);
 		check(
-		    "backlight controller",
-		    std::to_underlying(cb.controller),
-		    std::to_underlying(sb.controller)
+		    "training pattern", std::to_underlying(ctp.training), std::to_underlying(stp.training)
 		);
-		check("backlight PWM enable", cb.pwm_enabled, sb.pwm_enabled);
-		check("backlight PWM polarity", cb.polarity, sb.polarity);
-		check("backlight PWM period", cb.period, sb.period);
+		check("TU size", cedp.m_n.tu, sedp.m_n.tu);
+		check("data M", cedp.m_n.data_m, sedp.m_n.data_m);
+		check("data N", cedp.m_n.data_n, sedp.m_n.data_n);
+		check("link M", cedp.m_n.link_m, sedp.m_n.link_m);
+		check("link N", cedp.m_n.link_n, sedp.m_n.link_n);
+
+		const auto &cpp = cedp.panel_power;
+		const auto &spp = sedp.panel_power;
+		check(
+		    "panel power controller",
+		    std::to_underlying(cpp.controller),
+		    std::to_underlying(spp.controller)
+		);
+		check("panel power", cpp.on, spp.on);
+		check("panel power target", cpp.target_on, spp.target_on);
+		check("panel VDD override", cpp.force_vdd, spp.force_vdd);
+		check("panel power down on reset", cpp.power_down_on_reset, spp.power_down_on_reset);
+		check("backlight enable", cpp.backlight, spp.backlight);
+		check("panel power up delay", cpp.delays.power_up, spp.delays.power_up);
+		check("panel backlight on delay", cpp.delays.backlight_on, spp.delays.backlight_on);
+		check("panel backlight off delay", cpp.delays.backlight_off, spp.delays.backlight_off);
+		check("panel power down delay", cpp.delays.power_down, spp.delays.power_down);
+		check("panel power cycle delay", cpp.delays.power_cycle, spp.delays.power_cycle);
+
+		if (cedp.backlight) {
+			const auto &cb = *cedp.backlight;
+			const auto &sb = sedp.backlight;
+			check(
+			    "backlight controller",
+			    std::to_underlying(cb.controller),
+			    std::to_underlying(sb.controller)
+			);
+			check("backlight PWM enable", cb.pwm_enabled, sb.pwm_enabled);
+			check("backlight PWM polarity", cb.polarity, sb.polarity);
+			check("backlight PWM period", cb.period, sb.period);
+		}
 	}
 	return same;
 }
+
+bool verify_display(const DisplayConfig &config, const DisplayState &state) {
+	bool same = true;
+	auto check = [&](const char *name, unsigned computed, unsigned actual) {
+		if (computed == actual)
+			return;
+		lil_log(WARNING, "ptl: verify: %s is %u instead of %u\n", name, actual, computed);
+		same = false;
+	};
+	const auto &cpm = config.pm_demand;
+	const auto &spm = state.pm_demand;
+	check("PM demand voltage index", cpm.voltage_index, spm.voltage_index);
+	check("PM demand pipes", cpm.pipes, spm.pipes);
+	check("PM demand PHYs", cpm.phys, spm.phys);
+	check("PM demand PLLs", cpm.plls, spm.plls);
+	check("PM demand CDCLK", cpm.cdclk, spm.cdclk);
+	check("PM demand DDI clock", cpm.ddi_clock, spm.ddi_clock);
+	check("package C-state latency", config.pkgc_latency, state.pkgc_latency);
+	return same;
+}
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void verify_modeset(GpuImpl<G> *gpu, const ModeConfig &config) {
+	verify(config, read_hw_state(gpu, config.port));
+	verify_display(
+	    compute_display_config(gpu->boot_display, active_configs(gpu)), read_display_state(gpu)
+	);
+}
+
+template void verify_modeset(GpuImpl<Generation::PantherLake> *, const ModeConfig &);
 
 } // namespace ptl

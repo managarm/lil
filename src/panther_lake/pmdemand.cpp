@@ -23,27 +23,13 @@ bool wait_for_request(regs::Mmio<G> mmio) {
 
 uint16_t to_mhz(uint32_t khz) { return static_cast<uint16_t>((khz + 999) / 1000); }
 
-ptl::PmDemand with_other_transcoders(ptl::PmDemand demand, const ptl::HwState &boot) {
-	if (!boot.other_transcoders)
-		return demand;
-	const auto &other = boot.pm_demand;
-	return {
-	    .voltage_index = std::max(demand.voltage_index, other.voltage_index),
-	    .pipes = std::max(demand.pipes, other.pipes),
-	    .phys = std::max(demand.phys, other.phys),
-	    .plls = std::max(demand.plls, other.plls),
-	    .cdclk = std::max(demand.cdclk, other.cdclk),
-	    .ddi_clock = std::max(demand.ddi_clock, other.ddi_clock),
-	};
-}
-
 } // namespace
 
 namespace ptl {
 
 template <Generation G>
     requires GenIn<G, regs::PTL>
-void read_pm_demand(regs::Mmio<G> mmio, HwState &state) {
+void read_pm_demand(regs::Mmio<G> mmio, DisplayState &state) {
 	auto request0 = regs::read<PMDEMAND_REQUEST0>(mmio);
 	auto request1 = regs::read<PMDEMAND_REQUEST1>(mmio);
 	state.pm_demand = {
@@ -58,41 +44,43 @@ void read_pm_demand(regs::Mmio<G> mmio, HwState &state) {
 	state.qgv_index = get<PMDEMAND_REQUEST0::QgvIndex>(request0);
 }
 
-template void read_pm_demand(regs::Mmio<Generation::PantherLake>, HwState &);
+template void read_pm_demand(regs::Mmio<Generation::PantherLake>, DisplayState &);
 
-PmDemand compute_pm_demand(const HwState &boot, uint32_t rate) {
-	// Linux: intel_pmdemand.c, intel_pmdemand_atomic_check(). The CDCLK PLL counts as a PLL, and
-	// display 30 needs no voltage index (intel_cdclk.c, xe3lpd_calc_voltage_level()).
-	return with_other_transcoders(
-	    {
-	        .voltage_index = 0,
-	        .pipes = 1,
-	        .phys = 1,
-	        .plls = 2,
-	        .cdclk = to_mhz(boot.cdclk),
-	        .ddi_clock = to_mhz(rate),
-	    },
-	    boot
-	);
+PmDemand max_pm_demand(const PmDemand &a, const PmDemand &b) {
+	return {
+	    .voltage_index = std::max(a.voltage_index, b.voltage_index),
+	    .pipes = std::max(a.pipes, b.pipes),
+	    .phys = std::max(a.phys, b.phys),
+	    .plls = std::max(a.plls, b.plls),
+	    .cdclk = std::max(a.cdclk, b.cdclk),
+	    .ddi_clock = std::max(a.ddi_clock, b.ddi_clock),
+	};
 }
 
-PmDemand idle_pm_demand(const HwState &boot) {
-	return with_other_transcoders(
-	    {
-	        .voltage_index = 0,
-	        .pipes = 0,
-	        .phys = 0,
-	        .plls = 1,
-	        .cdclk = to_mhz(boot.cdclk),
-	        .ddi_clock = 0,
-	    },
-	    boot
-	);
+PmDemand compute_pm_demand(const DisplayState &boot, const ActiveConfigs &active) {
+	// Linux: intel_pmdemand.c, intel_pmdemand_atomic_check(). The CDCLK PLL counts as a PLL, and
+	// display 30 needs no voltage index (intel_cdclk.c, xe3lpd_calc_voltage_level()).
+	PmDemand demand{.plls = 1, .cdclk = to_mhz(boot.cdclk)};
+	for (const auto *config : active) {
+		if (!config)
+			continue;
+		demand.pipes++;
+		demand.ddi_clock = std::max(demand.ddi_clock, to_mhz(config->port_clock));
+		// The PHYs of Type-C ports count neither as PHYs nor as PLLs. Linux: intel_pmdemand.c,
+		// intel_pmdemand_update_phys_mask()
+		if (config->port == regs::Port::A) {
+			demand.phys++;
+			demand.plls++;
+		}
+	}
+	return boot.other_transcoders ? max_pm_demand(demand, boot.pm_demand) : demand;
 }
 
 template <Generation G>
     requires GenIn<G, regs::PTL>
 void request_pm_demand(GpuImpl<G> *gpu, const PmDemand &demand) {
+	if (demand == gpu->pm_demand)
+		return;
 	auto mmio = gpu->mmio();
 
 	// Linux: intel_pmdemand.c, intel_pmdemand_program_params(). The firmware's QGV point stays.
@@ -115,6 +103,7 @@ void request_pm_demand(GpuImpl<G> *gpu, const PmDemand &demand) {
 	    PMDEMAND_REQUEST1::Plls{demand.plls}
 	);
 	regs::modify<PMDEMAND_REQUEST1>(mmio, PMDEMAND_REQUEST1::Request{true});
+	gpu->pm_demand = demand;
 	if (!wait_for_request(mmio))
 		lil_log(WARNING, "ptl: the PM demand is not answered\n");
 }

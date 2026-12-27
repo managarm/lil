@@ -35,7 +35,7 @@ void verify_boot_state(GpuImpl<G> *gpu) {
 
 	const auto &modes = gpu->edp_modes;
 	for (size_t i = 0; i < gpu->num_edp_modes; i++) {
-		auto config = ptl::compute_config(gpu, modes[i]);
+		auto config = ptl::compute_config(gpu, state.port, modes[i]);
 		if (!config) {
 			lil_log(
 			    WARNING,
@@ -55,7 +55,13 @@ void verify_boot_state(GpuImpl<G> *gpu) {
 		    modes[i].vactive,
 		    modes[i].clock
 		);
-		if (ptl::verify(*config, state))
+		ptl::ActiveConfigs active{};
+		active[std::to_underlying(config->transcoder)] = &*config;
+		bool same = ptl::verify(*config, state);
+		if (ptl::verify_display(
+		        ptl::compute_display_config(gpu->boot_display, active), gpu->boot_display
+		    )
+		    && same)
 			lil_log(INFO, "ptl: the firmware's state matches the computed configuration\n");
 		return;
 	}
@@ -174,13 +180,16 @@ bool init_gpu(GpuImpl<G> *gpu) {
 		lil_log(WARNING, "ptl: the VBT has no eDP panel on port A; no outputs are supported\n");
 	}
 
-	gpu->boot_state = read_hw_state(gpu);
+	gpu->boot_display = read_display_state(gpu);
+	gpu->pm_demand = gpu->boot_display.pm_demand;
+	gpu->boot_state = read_hw_state(gpu, regs::Port::A);
 	// Linux: intel_ddi.c, intel_ddi_init()
-	gpu->edp.lane_reversal |= gpu->boot_state.port.reversal;
+	gpu->edp.lane_reversal |= gpu->boot_state.buffer.reversal;
+	log_display_state(gpu->boot_display);
 	log_hw_state(gpu->boot_state);
 	if (edp) {
 		auto vbt = vbt_panel_delays(*gpu->bdb, gpu->panel);
-		gpu->panel_delays = compute_panel_delays(gpu->boot_state.panel_power.delays, vbt);
+		gpu->panel_delays = compute_panel_delays(gpu->boot_state.edp->panel_power.delays, vbt);
 		const auto &d = gpu->panel_delays;
 		lil_log(
 		    INFO,
@@ -200,7 +209,7 @@ bool init_gpu(GpuImpl<G> *gpu) {
 	}
 	if (edp && gpu->boot_state.transcoder) {
 		log_sink_link(gpu);
-		if (auto tx = read_phy_tx(gpu))
+		if (auto tx = read_phy_tx(gpu, regs::Port::A))
 			log_phy_tx(*tx);
 	}
 	if (edp)
@@ -211,19 +220,22 @@ bool init_gpu(GpuImpl<G> *gpu) {
 		write_panel_delays(gpu, compute_panel_power(gpu->backlight.controller, gpu->panel_delays));
 
 	// The first disable() turns off the firmware's backlight, plane, pipe, port, panel power and
-	// PLL. A panel that the firmware lit from a transcoder other than A stays as it is, as the CRTC
-	// would not turn that transcoder off first; compute_config() rejects every mode then.
+	// PLL.
 	const auto &boot = gpu->boot_state;
-	if (edp && boot.transcoder.value_or(regs::Transcoder::A) == regs::Transcoder::A) {
-		const auto &panel_power = boot.panel_power;
+	if (edp) {
+		const auto &panel_power = boot.edp->panel_power;
 		gpu->panel_powered = panel_power.on || panel_power.target_on || panel_power.force_vdd;
-		gpu->pll_enabled = boot.pll.pll_requests != 0;
 		gpu->backlight_enabled =
-		    panel_power.backlight || (gpu->backlight.display_pwm() && boot.backlight.pwm_enabled);
-		auto &pipe = gpu->pipes[std::to_underlying(regs::Pipe::A)];
-		pipe.port_enabled = boot.port.enabled;
-		pipe.transcoder_enabled = boot.transcoder.has_value();
-		pipe.plane_enabled = boot.plane.enabled;
+		    panel_power.backlight
+		    || (gpu->backlight.display_pwm() && boot.edp->backlight.pwm_enabled);
+		auto transcoder = boot.transcoder.value_or(port_transcoder(boot.port));
+		gpu->port_state(boot.port) = {
+		    .pll_enabled = boot.pll.pll_requests != 0,
+		    .buffer_enabled = boot.buffer.enabled,
+		    .transcoder = transcoder,
+		    .transcoder_enabled = boot.transcoder.has_value(),
+		};
+		gpu->pipes[std::to_underlying(transcoder)].plane_enabled = boot.plane.enabled;
 	}
 
 	gpu->scanout_needs_flush = true;

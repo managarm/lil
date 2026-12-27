@@ -117,7 +117,7 @@ void write_ddi_func(regs::Mmio<G> mmio, const ModeConfig &config, bool enable) {
 	    mmio,
 	    config.transcoder,
 	    TRANSCODER_DDI_FUNC_CTL::Enable{enable},
-	    TRANSCODER_DDI_FUNC_CTL::Port{trans_ddi_port_a},
+	    TRANSCODER_DDI_FUNC_CTL::Port{trans_ddi_port(config.port)},
 	    TRANSCODER_DDI_FUNC_CTL::ModeSelect{TRANSCODER_DDI_FUNC_CTL::Mode::DpSst},
 	    TRANSCODER_DDI_FUNC_CTL::Bpc{trans_ddi_bpc(config.bpc)},
 	    TRANSCODER_DDI_FUNC_CTL::VsyncHigh{config.vsync_high},
@@ -153,7 +153,8 @@ void enable_pipe(GpuImpl<G> *gpu, const ModeConfig &config) {
 	);
 
 	// Linux: intel_display.c, hsw_configure_cpu_transcoder()
-	write_m_n(mmio, transcoder, p.m_n);
+	if (config.edp)
+		write_m_n(mmio, transcoder, config.edp->m_n);
 	write_timings(mmio, transcoder, config);
 	regs::write<TRANSCODER_MULT>(
 	    mmio, transcoder, TRANSCODER_MULT::Multiplier{static_cast<uint8_t>(p.pixel_multiplier - 1)}
@@ -231,8 +232,6 @@ void enable_pipe(GpuImpl<G> *gpu, const ModeConfig &config) {
 		    return get<TRANSCODER_CONF::State>(regs::read<TRANSCODER_CONF>(mmio, transcoder));
 	    }))
 		lil_log(WARNING, "ptl: transcoder %u does not start\n", std::to_underlying(transcoder));
-
-	regs::write<LNL_PKG_C_LATENCY>(mmio, LNL_PKG_C_LATENCY::Latency{config.wm.pkgc_latency});
 }
 
 template <Generation G>
@@ -276,14 +275,19 @@ void disable_pipe(GpuImpl<G> *gpu, Transcoder transcoder) {
 	    TRANSCODER_DDI_FUNC_CTL::Port{0},
 	    TRANSCODER_DDI_FUNC_CTL::ModeSelect{TRANSCODER_DDI_FUNC_CTL::Mode::Hdmi}
 	);
+}
 
-	// Without an active pipe, the display no longer limits package C-states. Linux:
-	// skl_watermark.c, intel_program_dpkgc_latency()
-	regs::write<LNL_PKG_C_LATENCY>(mmio, LNL_PKG_C_LATENCY::Latency{pkgc_latency_max});
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void write_pkgc_latency(GpuImpl<G> *gpu) {
+	// Linux: skl_watermark.c, intel_program_dpkgc_latency()
+	auto config = compute_display_config(gpu->boot_display, active_configs(gpu));
+	regs::write<LNL_PKG_C_LATENCY>(gpu->mmio(), LNL_PKG_C_LATENCY::Latency{config.pkgc_latency});
 }
 
 template void write_ddi_func(regs::Mmio<Generation::PantherLake>, const ModeConfig &, bool);
 template void enable_pipe(GpuImpl<Generation::PantherLake> *, const ModeConfig &);
 template void disable_pipe(GpuImpl<Generation::PantherLake> *, Transcoder);
+template void write_pkgc_latency(GpuImpl<Generation::PantherLake> *);
 
 } // namespace ptl

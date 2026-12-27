@@ -40,14 +40,15 @@ struct IndexValues<Cmtg> {
 	static constexpr IndexValue values[] = {{"A", PTL}, {"B", PTL}};
 };
 
-// The DDI ports of PTL that lil drives: port A, the one with a C10 PHY.
+// The DDI ports of PTL that lil knows: port A, the one with a C10 PHY, and the first Type-C port,
+// whose C20 PHY belongs to the Type-C subsystem.
 //
-// PTL: intel_display.c, intel_encoder_is_c10phy()
-enum class Port : uint8_t { A };
+// PTL: intel_display.c, intel_encoder_is_c10phy(); intel_display_limits.h, enum port
+enum class Port : uint8_t { A, Tc1 };
 
 template <>
 struct IndexValues<Port> {
-	static constexpr IndexValue values[] = {{"A", PTL}};
+	static constexpr IndexValue values[] = {{"A", PTL}, {"TC1", PTL}};
 };
 
 } // namespace regs
@@ -1421,7 +1422,7 @@ static_assert(check<
 // PTL: intel_cx0_phy_regs.h, DDI_CLK_VALFREQ; intel_cx0_phy.c, intel_cx0pll_enable()
 struct DDI_CLK_VALFREQ : Register<DDI_CLK_VALFREQ> {
 	static constexpr Gens gens = PTL;
-	static constexpr auto addresses = per<Port>(0x64030).stride(0x100);
+	static constexpr auto addresses = per<Port>({0x64030, 0x64330});
 
 	struct Frequency : Field<uint32_t, bits(31, 0)> {};
 
@@ -1433,7 +1434,7 @@ struct DDI_CLK_VALFREQ : Register<DDI_CLK_VALFREQ> {
 // PTL: intel_display_regs.h, DDI_BUF_CTL; intel_ddi.c, intel_ddi_init_dp_buf_reg()
 struct DDI_BUF_CTL : Register<DDI_BUF_CTL> {
 	static constexpr Gens gens = PTL;
-	static constexpr auto addresses = per<Port>(0x64000).stride(0x100);
+	static constexpr auto addresses = per<Port>({0x64000, 0x64300});
 
 	enum class Width : uint8_t {
 		X1 = 0,

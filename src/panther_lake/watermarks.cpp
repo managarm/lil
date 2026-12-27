@@ -424,20 +424,11 @@ bool verify_watermarks(const Watermarks &config, const Watermarks &state) {
 		);
 		same = false;
 	}
-	if (config.pkgc_latency != state.pkgc_latency) {
-		lil_log(
-		    WARNING,
-		    "ptl: verify: package C-state latency is %u instead of %u\n",
-		    state.pkgc_latency,
-		    config.pkgc_latency
-		);
-		same = false;
-	}
 	return same;
 }
 
 // Linux: skl_watermark.c, adjust_wm_latency()
-std::array<uint16_t, num_wm_levels> wm_latencies(const HwState &state) {
+std::array<uint16_t, num_wm_levels> wm_latencies(const DisplayState &state) {
 	auto wm = state.wm_latency;
 
 	// A level without latency disables the levels above it.
@@ -459,8 +450,9 @@ std::array<uint16_t, num_wm_levels> wm_latencies(const HwState &state) {
 	return wm;
 }
 
-std::optional<Watermarks> compute_watermarks(const ModeConfig &config, const HwState &state) {
-	auto latency = wm_latencies(state);
+std::optional<Watermarks>
+compute_watermarks(const ModeConfig &config, const DisplayState &display, DdbRange pipe_ddb) {
+	auto latency = wm_latencies(display);
 	const auto &t = config.timings;
 	auto pixel_rate = config.pixel_clock;
 	Watermarks wm;
@@ -476,15 +468,19 @@ std::optional<Watermarks> compute_watermarks(const ModeConfig &config, const HwS
 	for (unsigned i = 0; i < num_wm_levels; i++)
 		levels[i] = compute_level(i, latency[i], params, levels[i ? i - 1 : 0], true);
 	Level trans{};
-	if (state.ipc_enabled)
+	if (display.ipc_enabled)
 		trans = compute_transition(levels[0]);
 	// lil cannot tell whether SAGV is enabled, which Linux asks the power controller for, and
 	// takes the block time as reported.
 	Level sagv = compute_level(
-	    0, state.sagv_block_time ? state.sagv_block_time + latency[0] : 0, params, levels[0], true
+	    0,
+	    display.sagv_block_time ? display.sagv_block_time + latency[0] : 0,
+	    params,
+	    levels[0],
+	    true
 	);
 	Level sagv_trans{};
-	if (state.ipc_enabled)
+	if (display.ipc_enabled)
 		sagv_trans = compute_transition(sagv);
 
 	// Linux: skl_watermark.c, skl_wm_check_vblank()
@@ -507,7 +503,7 @@ std::optional<Watermarks> compute_watermarks(const ModeConfig &config, const HwS
 	}
 	for (size_t i = vblank_level + 1; i < num_wm_levels; i++)
 		levels[i].wm.enabled = false;
-	if (state.sagv_block_time && prefill.vblank_too_short(guardband, state.sagv_block_time)) {
+	if (display.sagv_block_time && prefill.vblank_too_short(guardband, display.sagv_block_time)) {
 		sagv.wm.enabled = false;
 		sagv_trans.wm.enabled = false;
 	}
@@ -529,7 +525,6 @@ std::optional<Watermarks> compute_watermarks(const ModeConfig &config, const HwS
 
 	// Plane 1 gets the rest of the pipe's blocks. Linux: skl_watermark.c,
 	// skl_crtc_allocate_plane_ddb()
-	auto pipe_ddb = state.pipe_ddb;
 	if (pipe_ddb.size() <= cursor_size) {
 		lil_log(WARNING, "ptl: the pipe has %u DBUF blocks, too few\n", pipe_ddb.size());
 		return std::nullopt;
@@ -577,17 +572,21 @@ std::optional<Watermarks> compute_watermarks(const ModeConfig &config, const HwS
 	wm.plane.trans = trans.wm;
 	wm.plane.sagv = sagv.wm;
 	wm.plane.sagv_trans = sagv_trans.wm;
+	return wm;
+}
+
+uint16_t compute_pkgc_latency(const DisplayState &display, uint16_t linetime) {
+	auto latency = wm_latencies(display);
 
 	// The latency of the highest level from 1 on, rounded up to a multiple of the line time.
 	// Linux: skl_watermark.c, intel_program_dpkgc_latency()
 	uint32_t pkgc = 0;
 	for (size_t i = num_wm_levels - 1; i >= 1 && !pkgc; i--)
 		pkgc = latency[i];
-	uint32_t linetime_us = div_round_up(wm.linetime, 8);
-	wm.pkgc_latency = pkgc && linetime_us
-	                      ? static_cast<uint16_t>(div_round_up(pkgc, linetime_us) * linetime_us)
-	                      : pkgc_latency_max;
-	return wm;
+	uint32_t linetime_us = div_round_up(linetime, 8);
+	return pkgc && linetime_us
+	           ? static_cast<uint16_t>(div_round_up(pkgc, linetime_us) * linetime_us)
+			   : pkgc_latency_max;
 }
 
 } // namespace ptl

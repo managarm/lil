@@ -10,8 +10,11 @@
 using namespace regs::pica;
 using regs::get;
 using regs::PhyLane;
+using regs::Port;
+using regs::port_lane;
+using regs::PortLane;
 
-// Transactions with port A's C10 PHY over the message bus of each of its lanes. Linux:
+// Transactions with a port's PHY over the message bus of each of its lanes. Linux:
 // intel_cx0_phy.c, __intel_cx0_read_once(), __intel_cx0_write_once(), intel_cx0_wait_for_ack()
 // and intel_cx0_bus_reset(). PSR and display C-states must be off, which quiesce() sees to.
 
@@ -24,19 +27,19 @@ constexpr int msgbus_attempts = 3;
 // Linux: intel_cx0_phy_regs.h, XELPDP_PORT_MSGBUS_TIMER_VAL
 constexpr uint32_t msgbus_timer = 0xA000;
 
-const char *lane_name(PhyLane lane) {
-	return regs::IndexValues<PhyLane>::values[std::to_underlying(lane)].name;
+const char *lane_name(PortLane lane) {
+	return regs::IndexValues<PortLane>::values[std::to_underlying(lane)].name;
 }
 
 template <Generation G>
-void clear_response(regs::Mmio<G> mmio, PhyLane lane) {
+void clear_response(regs::Mmio<G> mmio, PortLane lane) {
 	regs::modify<P2M_MSGBUS_STATUS>(
 	    mmio, lane, P2M_MSGBUS_STATUS::ResponseReady{true}, P2M_MSGBUS_STATUS::ErrorSet{true}
 	);
 }
 
 template <Generation G>
-void bus_reset(regs::Mmio<G> mmio, PhyLane lane) {
+void bus_reset(regs::Mmio<G> mmio, PortLane lane) {
 	regs::write<M2P_MSGBUS_CTL>(mmio, lane, M2P_MSGBUS_CTL::TransactionReset{true});
 	if (!ptl::wait_for(msgbus_timeout_us, [&] {
 		    return !get<M2P_MSGBUS_CTL::TransactionReset>(regs::read<M2P_MSGBUS_CTL>(mmio, lane));
@@ -48,7 +51,7 @@ void bus_reset(regs::Mmio<G> mmio, PhyLane lane) {
 }
 
 template <Generation G>
-bool wait_idle(regs::Mmio<G> mmio, PhyLane lane) {
+bool wait_idle(regs::Mmio<G> mmio, PortLane lane) {
 	return ptl::wait_for(msgbus_timeout_us, [&] {
 		return !get<M2P_MSGBUS_CTL::TransactionPending>(regs::read<M2P_MSGBUS_CTL>(mmio, lane));
 	});
@@ -57,7 +60,7 @@ bool wait_idle(regs::Mmio<G> mmio, PhyLane lane) {
 // The PHY's response to a committed write or a read; resets the bus on a failure.
 template <Generation G>
 std::expected<uint8_t, LilError>
-wait_for_ack(regs::Mmio<G> mmio, PhyLane lane, P2M_MSGBUS_STATUS::Command command) {
+wait_for_ack(regs::Mmio<G> mmio, PortLane lane, P2M_MSGBUS_STATUS::Command command) {
 	regs::Value<P2M_MSGBUS_STATUS, G> status{};
 	bool ready = ptl::wait_for(msgbus_timeout_us, [&] {
 		status = regs::read<P2M_MSGBUS_STATUS>(mmio, lane);
@@ -72,7 +75,7 @@ wait_for_ack(regs::Mmio<G> mmio, PhyLane lane, P2M_MSGBUS_STATUS::Command comman
 }
 
 template <Generation G>
-std::expected<uint8_t, LilError> read_once(regs::Mmio<G> mmio, PhyLane lane, uint16_t address) {
+std::expected<uint8_t, LilError> read_once(regs::Mmio<G> mmio, PortLane lane, uint16_t address) {
 	if (!wait_idle(mmio, lane)) {
 		bus_reset(mmio, lane);
 		return std::unexpected(LIL_TIMEOUT);
@@ -93,7 +96,7 @@ std::expected<uint8_t, LilError> read_once(regs::Mmio<G> mmio, PhyLane lane, uin
 
 template <Generation G>
 LilError
-write_once(regs::Mmio<G> mmio, PhyLane lane, uint16_t address, uint8_t data, bool committed) {
+write_once(regs::Mmio<G> mmio, PortLane lane, uint16_t address, uint8_t data, bool committed) {
 	if (!wait_idle(mmio, lane)) {
 		bus_reset(mmio, lane);
 		return LIL_TIMEOUT;
@@ -135,88 +138,111 @@ namespace ptl {
 
 template <Generation G>
     requires GenIn<G, regs::PTL>
-void program_msgbus_timer(GpuImpl<G> *gpu) {
+void program_msgbus_timer(GpuImpl<G> *gpu, Port port) {
 	// Linux: intel_cx0_phy.c, intel_cx0_program_msgbus_timer()
 	for (auto lane : regs::all<PhyLane, G>)
-		regs::modify<MSGBUS_TIMER>(gpu->mmio(), lane, MSGBUS_TIMER::Timeout{msgbus_timer});
+		regs::modify<MSGBUS_TIMER>(
+		    gpu->mmio(), port_lane(port, lane), MSGBUS_TIMER::Timeout{msgbus_timer}
+		);
 }
 
 template <Generation G>
     requires GenIn<G, regs::PTL>
-std::expected<uint8_t, LilError> phy_read(GpuImpl<G> *gpu, PhyLane lane, uint16_t address) {
+std::expected<uint8_t, LilError>
+phy_read(GpuImpl<G> *gpu, Port port, PhyLane lane, uint16_t address) {
+	auto bus = port_lane(port, lane);
 	std::expected<uint8_t, LilError> data = std::unexpected(LIL_TIMEOUT);
 	for (int attempt = 0; attempt < msgbus_attempts; attempt++) {
-		data = read_once(gpu->mmio(), lane, address);
+		data = read_once(gpu->mmio(), bus, address);
 		if (data)
 			return data;
 	}
-	lil_log(WARNING, "ptl: reading %#x of PHY lane %s failed\n", address, lane_name(lane));
+	lil_log(WARNING, "ptl: reading %#x of PHY lane %s failed\n", address, lane_name(bus));
 	return data;
 }
 
 template <Generation G>
     requires GenIn<G, regs::PTL>
-LilError phy_write(GpuImpl<G> *gpu, PhyLane lane, uint16_t address, uint8_t data, bool committed) {
+LilError phy_write(
+    GpuImpl<G> *gpu, Port port, PhyLane lane, uint16_t address, uint8_t data, bool committed
+) {
+	auto bus = port_lane(port, lane);
 	LilError err = LIL_TIMEOUT;
 	for (int attempt = 0; attempt < msgbus_attempts; attempt++) {
-		err = write_once(gpu->mmio(), lane, address, data, committed);
+		err = write_once(gpu->mmio(), bus, address, data, committed);
 		if (err == LIL_SUCCESS)
 			return err;
 	}
-	lil_log(WARNING, "ptl: writing %#x of PHY lane %s failed\n", address, lane_name(lane));
+	lil_log(WARNING, "ptl: writing %#x of PHY lane %s failed\n", address, lane_name(bus));
 	return err;
 }
 
 template <Generation G>
     requires GenIn<G, regs::PTL>
 LilError phy_modify(
-    GpuImpl<G> *gpu, PhyLane lane, uint16_t address, uint8_t clear, uint8_t set, bool committed
+    GpuImpl<G> *gpu,
+    Port port,
+    PhyLane lane,
+    uint16_t address,
+    uint8_t clear,
+    uint8_t set,
+    bool committed
 ) {
 	// Linux: intel_cx0_phy.c, __intel_cx0_rmw()
-	auto old = phy_read(gpu, lane, address);
+	auto old = phy_read(gpu, port, lane, address);
 	if (!old)
 		return old.error();
 	uint8_t value = (*old & ~clear) | set;
 	if (value == *old)
 		return LIL_SUCCESS;
-	return phy_write(gpu, lane, address, value, committed);
+	return phy_write(gpu, port, lane, address, value, committed);
 }
 
 template <Generation G>
     requires GenIn<G, regs::PTL>
-void change_phy_power(GpuImpl<G> *gpu, uint8_t power_state) {
+void change_phy_power(GpuImpl<G> *gpu, Port port, uint8_t power_state) {
 	auto mmio = gpu->mmio();
 
 	// Linux: intel_cx0_phy.c, intel_cx0_powerdown_change_sequence()
 	regs::modify<PORT_BUF_CTL2>(
 	    mmio,
+	    port,
 	    PORT_BUF_CTL2::Lane0PowerdownState{power_state},
 	    PORT_BUF_CTL2::Lane1PowerdownState{power_state}
 	);
 	for (auto lane : regs::all<PhyLane, G>) {
-		if (!wait_idle(mmio, lane))
-			bus_reset(mmio, lane);
+		auto bus = port_lane(port, lane);
+		if (!wait_idle(mmio, bus))
+			bus_reset(mmio, bus);
 	}
 	regs::modify<PORT_BUF_CTL2>(
-	    mmio, PORT_BUF_CTL2::Lane0PowerdownUpdate{true}, PORT_BUF_CTL2::Lane1PowerdownUpdate{true}
+	    mmio,
+	    port,
+	    PORT_BUF_CTL2::Lane0PowerdownUpdate{true},
+	    PORT_BUF_CTL2::Lane1PowerdownUpdate{true}
 	);
 	if (!wait_for(powerdown_timeout_us, [&] {
-		    auto buf = regs::read<PORT_BUF_CTL2>(mmio);
+		    auto buf = regs::read<PORT_BUF_CTL2>(mmio, port);
 		    return !get<PORT_BUF_CTL2::Lane0PowerdownUpdate>(buf)
 		           && !get<PORT_BUF_CTL2::Lane1PowerdownUpdate>(buf);
 	    }))
-		lil_log(WARNING, "ptl: port A's PHY does not change to power state %#x\n", power_state);
+		lil_log(
+		    WARNING,
+		    "ptl: port %s's PHY does not change to power state %#x\n",
+		    port_name(port),
+		    power_state
+		);
 }
 
 template <Generation G>
     requires GenIn<G, regs::PTL>
-LilError begin_phy_access(GpuImpl<G> *gpu) {
+LilError begin_phy_access(GpuImpl<G> *gpu, Port port) {
 	// Reading the PHY's registers needs message bus access on the lane. Linux: intel_cx0_phy.c,
 	// intel_c10pll_readout_hw_state()
-	program_msgbus_timer(gpu);
+	program_msgbus_timer(gpu, port);
 	for (auto lane : regs::all<PhyLane, G>) {
 		if (auto err =
-		        phy_modify(gpu, lane, c10::vdr_control1, 0, c10::control_msgbus_access, true);
+		        phy_modify(gpu, port, lane, c10::vdr_control1, 0, c10::control_msgbus_access, true);
 		    err != LIL_SUCCESS)
 			return err;
 	}
@@ -225,13 +251,13 @@ LilError begin_phy_access(GpuImpl<G> *gpu) {
 
 template <Generation G>
     requires GenIn<G, regs::PTL>
-std::expected<PhyTx, LilError> read_phy_tx(GpuImpl<G> *gpu) {
-	if (auto err = begin_phy_access(gpu); err != LIL_SUCCESS)
+std::expected<PhyTx, LilError> read_phy_tx(GpuImpl<G> *gpu, Port port) {
+	if (auto err = begin_phy_access(gpu, port); err != LIL_SUCCESS)
 		return std::unexpected(err);
 
 	PhyTx tx;
 	auto read = [&](PhyLane lane, uint16_t address, uint8_t &out) {
-		auto value = phy_read(gpu, lane, address);
+		auto value = phy_read(gpu, port, lane, address);
 		if (value)
 			out = *value;
 		return value.has_value();
@@ -256,7 +282,7 @@ std::expected<PhyTx, LilError> read_phy_tx(GpuImpl<G> *gpu) {
 
 template <Generation G>
     requires GenIn<G, regs::PTL>
-LilError set_signal_levels(GpuImpl<G> *gpu, uint8_t lanes, dp_training::Drive drive) {
+LilError set_signal_levels(GpuImpl<G> *gpu, Port port, uint8_t lanes, dp_training::Drive drive) {
 	// The table's index of a swing and pre-emphasis level. Linux: intel_ddi.c,
 	// index_to_dp_signal_levels
 	constexpr uint8_t swing_offsets[] = {0, 4, 7, 9};
@@ -268,10 +294,10 @@ LilError set_signal_levels(GpuImpl<G> *gpu, uint8_t lanes, dp_training::Drive dr
 	constexpr uint8_t termctl = 2;
 	// Like Linux, a failed transaction does not stop the ones after it; the first error is
 	// returned.
-	program_msgbus_timer(gpu);
+	program_msgbus_timer(gpu, port);
 	LilError err = LIL_SUCCESS;
 	auto modify = [&](PhyLane lane, uint16_t address, uint8_t clear, uint8_t set, bool committed) {
-		auto result = phy_modify(gpu, lane, address, clear, set, committed);
+		auto result = phy_modify(gpu, port, lane, address, clear, set, committed);
 		if (err == LIL_SUCCESS)
 			err = result;
 	};
@@ -323,15 +349,16 @@ void log_phy_tx(const PhyTx &tx) {
 }
 
 template LilError
-set_signal_levels(GpuImpl<Generation::PantherLake> *, uint8_t, dp_training::Drive);
-template void program_msgbus_timer(GpuImpl<Generation::PantherLake> *);
-template void change_phy_power(GpuImpl<Generation::PantherLake> *, uint8_t);
-template LilError begin_phy_access(GpuImpl<Generation::PantherLake> *);
-template std::expected<PhyTx, LilError> read_phy_tx(GpuImpl<Generation::PantherLake> *);
+set_signal_levels(GpuImpl<Generation::PantherLake> *, Port, uint8_t, dp_training::Drive);
+template void program_msgbus_timer(GpuImpl<Generation::PantherLake> *, Port);
+template void change_phy_power(GpuImpl<Generation::PantherLake> *, Port, uint8_t);
+template LilError begin_phy_access(GpuImpl<Generation::PantherLake> *, Port);
+template std::expected<PhyTx, LilError> read_phy_tx(GpuImpl<Generation::PantherLake> *, Port);
 template std::expected<uint8_t, LilError>
-phy_read(GpuImpl<Generation::PantherLake> *, PhyLane, uint16_t);
-template LilError phy_write(GpuImpl<Generation::PantherLake> *, PhyLane, uint16_t, uint8_t, bool);
+phy_read(GpuImpl<Generation::PantherLake> *, Port, PhyLane, uint16_t);
 template LilError
-phy_modify(GpuImpl<Generation::PantherLake> *, PhyLane, uint16_t, uint8_t, uint8_t, bool);
+phy_write(GpuImpl<Generation::PantherLake> *, Port, PhyLane, uint16_t, uint8_t, bool);
+template LilError
+phy_modify(GpuImpl<Generation::PantherLake> *, Port, PhyLane, uint16_t, uint8_t, uint8_t, bool);
 
 } // namespace ptl
