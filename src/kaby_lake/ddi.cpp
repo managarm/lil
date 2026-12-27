@@ -4,6 +4,7 @@
 #include "src/base.hpp"
 #include "src/kaby_lake/ddi-translations.hpp"
 #include "src/kaby_lake/ddi.hpp"
+#include "src/kaby_lake/dpio.hpp"
 #include "src/regs.hpp"
 
 namespace kbl::ddi {
@@ -74,6 +75,10 @@ static bool has_iboost(LilConnector *con) {
 #define DDI_BUF_TRANS_HDMI_ENTRY 9
 
 void buffer_setup_translations(Gpu *gpu, LilConnector *con, uint32_t reg) {
+	// GLK programs this via the DPIO PHY TX registers
+	if (gpu->is(regs::GLK))
+		return;
+
 	const struct lil_ddi_buf_trans *table = ddi_translation_table(gpu, con, false);
 
 	if (!table)
@@ -98,7 +103,10 @@ void buffer_setup_translations(Gpu *gpu, LilConnector *con, uint32_t reg) {
 	}
 }
 
-void power_enable(Gpu *gpu, LilCrtc *crtc) {
+LilError power_enable(Gpu *gpu, LilCrtc *crtc) {
+	if (gpu->is(regs::GLK))
+		return kbl::dpio::phy_power_enable(gpu, crtc->connector);
+
 	uint32_t val = 0;
 	uint32_t wait_mask = 0;
 
@@ -130,6 +138,7 @@ void power_enable(Gpu *gpu, LilCrtc *crtc) {
 
 	if (!wait_for_bit_set(REG_PTR(HSW_PWR_WELL_CTL1), wait_mask, 20, 1))
 		lil_panic("timeout on DDI powerup?");
+	return LilError::LIL_SUCCESS;
 }
 
 void power_disable(Gpu *gpu, LilConnector *con) {
@@ -152,12 +161,21 @@ void power_disable(Gpu *gpu, LilConnector *con) {
 }
 
 void balance_leg_set(Gpu *gpu, enum LilDdiId ddi_id, uint8_t balance_leg) {
+	// GLK programs the balance leg through the DPIO PHY, and this register's address is inside
+	// its PHY0 block
+	if (gpu->is(regs::GLK))
+		return;
+
 	REG(DISPIO_CR_TX_BMU_CR0) =
 	    DISPIO_CR_TX_BMU_CR0_DDI_BALANCE_LEG(ddi_id, balance_leg)
 	    | (REG(DISPIO_CR_TX_BMU_CR0) & ~DISPIO_CR_TX_BMU_CR0_DDI_BALANCE_LEG_MASK(ddi_id));
 }
 
 void clock_disable(Gpu *gpu, LilCrtc *crtc) {
+	// GLK has no DPLL_CTRL2; its address is inside the PHY0 block
+	if (gpu->is(regs::GLK))
+		return;
+
 	REG(DPLL_CTRL2) |= (1 << (15 + crtc->connector->ddi_id));
 }
 

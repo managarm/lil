@@ -6,6 +6,7 @@
 #include "src/kaby_lake/backlight.hpp"
 #include "src/kaby_lake/ddi.hpp"
 #include "src/kaby_lake/dp-aux.hpp"
+#include "src/kaby_lake/dpio.hpp"
 #include "src/kaby_lake/edp.hpp"
 #include "src/kaby_lake/pps.hpp"
 #include "src/regs.hpp"
@@ -58,6 +59,16 @@ bool pre_enable(Gpu *gpu, LilConnector *con) {
 
 	lil_log(VERBOSE, "pre-enabling eDP on DDI %c\n", con->ddi_id + 'A');
 
+	// GLK powers AUX A separately from the PCH
+	if (gpu->is(regs::GLK)) {
+		if (kbl::dpio::phy_power_enable(gpu, con) != LIL_SUCCESS)
+			return false;
+
+		// Program the panel power sequencing before the panel is powered up
+		kbl::pps::init(gpu, con);
+		kbl::pps::power_on(gpu, con);
+	}
+
 	if (!kbl::ddi::buf_enabled(gpu, con->crtc)) {
 		if (con->ddi_id == DDI_A) {
 			REG(SHOTPLUG_CTL) |= 0x10000000;
@@ -72,14 +83,16 @@ bool pre_enable(Gpu *gpu, LilConnector *con) {
 
 		aux_readable(gpu, con);
 
-		if (!kbl::ddi::hotplug_detected(gpu, con->ddi_id)) {
+		// GLK/BXT has no PCH hotplug for eDP
+		if (!gpu->is(regs::GLK) && !kbl::ddi::hotplug_detected(gpu, con->ddi_id)) {
 			REG(PP_CONTROL) &= ~8;
 			return false;
 		}
 
 		REG(SHOTPLUG_CTL) = REG(SHOTPLUG_CTL);
 
-		kbl::pps::init(gpu, con);
+		if (!gpu->is(regs::GLK))
+			kbl::pps::init(gpu, con);
 		kbl::backlight::setup(gpu, con);
 
 		uint32_t ddi_buf_trans = 0;

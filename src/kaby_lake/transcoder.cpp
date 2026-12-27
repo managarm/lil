@@ -50,6 +50,10 @@ void clock_disable(Gpu *gpu, LilCrtc *crtc) {
 }
 
 void clock_disable_by_id(Gpu *gpu, LilTranscoder transcoder) {
+	// The eDP transcoder always takes DDI A's clock and has no TRANS_CLK_SEL
+	if (transcoder == TRANSCODER_EDP)
+		return;
+
 	REG(TRANS_CLK_SEL(transcoder)) &= ~TRANS_CLK_SEL_CLOCK_MASK;
 }
 

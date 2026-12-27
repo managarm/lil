@@ -2,6 +2,7 @@
 #include <lil/intel.h>
 #include <stdint.h>
 
+#include "src/kaby_lake/dpio.hpp"
 #include "src/kaby_lake/hdmi.hpp"
 #include "src/kaby_lake/pcode.hpp"
 #include "src/kaby_lake/pll.hpp"
@@ -12,6 +13,11 @@ namespace kbl::pll {
 // TODO(CLEAN;BIT): this function needs to be cleaned up
 // 					specifically, we should be using enums or defines for this bit setting/clearing
 LilError disable(Gpu *gpu, LilConnector *con) {
+	if (gpu->is(regs::GLK)) {
+		kbl::dpio::port_pll_disable(gpu, con->crtc);
+		return LilError::LIL_SUCCESS;
+	}
+
 	uint8_t shift = 0;
 	uint32_t mask = 0;
 
@@ -52,6 +58,10 @@ LilError disable(Gpu *gpu, LilConnector *con) {
 }
 
 void dpll_clock_set(Gpu *gpu, LilCrtc *crtc) {
+	// GLK routes the port PLL straight to the transcoder
+	if (gpu->is(regs::GLK))
+		return;
+
 	uint32_t clock_select = 0;
 	uint32_t clock_ungate = 0;
 
@@ -199,6 +209,11 @@ bool dpll_is_locked(Gpu *gpu, enum LilPllId pll_id) {
 } // namespace
 
 void dpll_ctrl_enable(Gpu *gpu, LilCrtc *crtc, uint32_t link_rate) {
+	if (gpu->is(regs::GLK)) {
+		kbl::dpio::port_pll_enable(gpu, crtc, link_rate);
+		return;
+	}
+
 	uint32_t dpll_link_rate = 0;
 
 	switch (link_rate) {

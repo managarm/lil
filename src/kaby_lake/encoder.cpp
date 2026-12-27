@@ -72,8 +72,8 @@ void edp_init(Gpu *gpu, LilEncoder *enc) {
 	enc->edp.backlight_inverter_polarity = lfp_blc->get<LfpBacklight::ActiveLowPwm>(panel);
 	enc->edp.pwm_inv_freq = lfp_blc->get<LfpBacklight::PwmFreq>(panel).count;
 
-	// The brightness levels moved in version 234; they are 16 bits wide since. The minimum is then
-	// scaled up by 255 if the levels use 16 bits.
+	// The brightness levels moved in version 234 and are 16 bits wide since; scale them down to
+	// the 0 to 255 the rest of the code uses
 	if (auto blc = lfp_blc->at_least<234>()) {
 		uint16_t level = blc->get<LfpBacklight::BrightnessLevel>(panel);
 		uint16_t min_level = blc->get<LfpBacklight::BrightnessMinLevel>(panel);
@@ -81,14 +81,21 @@ void edp_init(Gpu *gpu, LilEncoder *enc) {
 		bool scale = level > 255;
 		if (auto precise = blc->at_least<236>())
 			scale = precise->get<LfpBacklight::BrightnessPrecisionBits>(panel) == 16;
-		if (scale)
+		if (scale) {
+			level /= 255;
 			min_level /= 255;
+		}
 
-		enc->edp.initial_brightness = level;
+		if (level > 255)
+			level = 255;
+
+		// The level is used as a 0 to 255 fraction, where 0 means full brightness
+		enc->edp.initial_brightness = level ? level : 255;
 		enc->edp.min_brightness = min_level > 255 ? 255 : min_level;
 	} else if (auto old_blc = lfp_blc->in<vbt::min_version, 233>()) {
-		// VBTs before version 162 have no level; take 0, as from a zero-padded block.
-		enc->edp.initial_brightness = old_blc->get_if<LfpBacklight::Level>(panel).value_or(0);
+		// VBTs before version 162 have no level, whose 0 then means full brightness
+		uint16_t level = old_blc->get_if<LfpBacklight::Level>(panel).value_or(0);
+		enc->edp.initial_brightness = level ? level : 255;
 		enc->edp.min_brightness = old_blc->get<LfpBacklight::MinBrightness>(panel);
 	}
 

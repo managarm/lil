@@ -12,6 +12,8 @@ auto with_mmio(Gpu *gpu, Fn &&fn) {
 	switch (gpu->generation()) {
 		case regs::Generation::KabyLake:
 			return fn(regs::Mmio<regs::Generation::KabyLake>{gpu->mmio_start});
+		case regs::Generation::GeminiLake:
+			return fn(regs::Mmio<regs::Generation::GeminiLake>{gpu->mmio_start});
 		case regs::Generation::PantherLake:
 			return fn(regs::Mmio<regs::Generation::PantherLake>{gpu->mmio_start});
 		default:

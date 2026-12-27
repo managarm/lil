@@ -918,7 +918,7 @@ static_assert(check<DPFC_CONTROL>());
 //
 // PTL: intel_display_regs.h, DC_STATE_EN
 struct DC_STATE_EN : Register<DC_STATE_EN> {
-	static constexpr Gens gens = PTL;
+	static constexpr Gens gens = GLK | PTL;
 	static constexpr auto addresses = at(0x45504);
 
 	struct Dc9 : Field<bool, bit(3)> {};
@@ -1232,7 +1232,7 @@ struct PRI_STRIDE : Register<PRI_STRIDE> {
 // KBL: IHD-OS-KBL-Vol 2c-1.17, PLANE_SURF_?_A, p. 607
 // PTL: skl_universal_plane_regs.h, PLANE_SURF
 struct PRI_SURF : Register<PRI_SURF> {
-	static constexpr Gens gens = SNB | IVB | KBL | PTL;
+	static constexpr Gens gens = SNB | IVB | KBL | GLK | PTL;
 	static constexpr auto addresses = per<Pipe>(0x7019C).stride(0x1000);
 
 	enum class FlipSource : uint8_t {
@@ -1327,7 +1327,7 @@ struct PLANE_CTL : Register<PLANE_CTL> {
 //
 // PTL: skl_universal_plane_regs.h, PLANE_COLOR_CTL
 struct PLANE_COLOR_CTL : Register<PLANE_COLOR_CTL> {
-	static constexpr Gens gens = PTL;
+	static constexpr Gens gens = GLK | PTL;
 	static constexpr auto addresses = per<Pipe>(0x701CC).stride(0x1000);
 
 	struct PlaneGammaDisable : Field<bool, bit(13)> {};
@@ -1528,7 +1528,7 @@ static_assert(check<DP_TP_CTL, DP_TP_STATUS, TRANSCODER_CLK_SEL>());
 //
 // PTL: intel_display_regs.h, CDCLK_CTL; intel_cdclk.c, bxt_get_cdclk()
 struct CDCLK_CONTROL : Register<CDCLK_CONTROL> {
-	static constexpr Gens gens = PTL;
+	static constexpr Gens gens = GLK | PTL;
 	static constexpr auto addresses = at(0x46000);
 
 	enum class Cd2xDivider : uint8_t {
@@ -1540,8 +1540,12 @@ struct CDCLK_CONTROL : Register<CDCLK_CONTROL> {
 
 	// CDCLK is the CDCLK PLL's frequency divided by twice this divider.
 	struct Cd2xDividerSelect : Field<Cd2xDivider, bits(23, 22)> {};
+	// The pipe the divider change synchronises to, the top value means no pipe
+	struct Cd2xPipe : Field<uint8_t, bits(21, 20)> {};
+	// The fractional part of CDCLK, in 500 kHz steps above 1 MHz
+	struct Decimal : Field<uint16_t, bits(10, 0)> {};
 
-	using fields = FieldList<Cd2xDividerSelect>;
+	using fields = FieldList<Cd2xDividerSelect, Cd2xPipe, Decimal>;
 };
 
 // CDCLK squashing: CDCLK passes only the cycles of the PLL's output whose bit is set in the
@@ -1565,7 +1569,7 @@ struct CDCLK_SQUASH_CTL : Register<CDCLK_SQUASH_CTL> {
 //
 // PTL: intel_display_regs.h, BXT_DE_PLL_ENABLE
 struct BXT_DE_PLL_ENABLE : Register<BXT_DE_PLL_ENABLE> {
-	static constexpr Gens gens = PTL;
+	static constexpr Gens gens = GLK | PTL;
 	static constexpr auto addresses = at(0x46070);
 
 	struct Enable : Field<bool, bit(31)> {};
@@ -1574,6 +1578,19 @@ struct BXT_DE_PLL_ENABLE : Register<BXT_DE_PLL_ENABLE> {
 	struct Ratio : Field<uint8_t, bits(7, 0)> {};
 
 	using fields = FieldList<Enable, Lock, Ratio>;
+};
+
+// CDCLK PLL ratio, which BXT/GLK store here rather than BXT_DE_PLL_ENABLE
+//
+// PTL: intel_display_regs.h, BXT_DE_PLL_CTL
+struct BXT_DE_PLL_CTL : Register<BXT_DE_PLL_CTL> {
+	static constexpr Gens gens = GLK | PTL;
+	static constexpr auto addresses = at(0x6d000);
+
+	// The PLL's frequency as a multiple of its reference clock
+	struct Ratio : Field<uint8_t, bits(7, 0)> {};
+
+	using fields = FieldList<Ratio>;
 };
 
 // Display strap state
@@ -1596,7 +1613,9 @@ struct SKL_DSSM : Register<SKL_DSSM> {
 	using fields = FieldList<CdclkPllRefClock>;
 };
 
-static_assert(check<CDCLK_CONTROL, CDCLK_SQUASH_CTL, BXT_DE_PLL_ENABLE, SKL_DSSM>());
+static_assert(
+    check<CDCLK_CONTROL, CDCLK_SQUASH_CTL, BXT_DE_PLL_ENABLE, BXT_DE_PLL_CTL, SKL_DSSM>()
+);
 
 #pragma mark - Power management demand
 

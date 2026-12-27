@@ -8,7 +8,7 @@
 #include "src/base.hpp"
 
 template <Generation G>
-    requires GenIn<G, regs::KBL>
+    requires GenIn<G, regs::KBL | regs::GLK>
 struct GpuOps<G> : Gpu {
 	using Gpu::Gpu;
 
@@ -17,7 +17,7 @@ struct GpuOps<G> : Gpu {
 };
 
 template <Generation G>
-    requires GenIn<G, regs::KBL>
+    requires GenIn<G, regs::KBL | regs::GLK>
 struct PlaneOps<G> : LilPlane {
 	static std::span<uint32_t> formats();
 	bool set_surface(GpuImpl<G> *gpu, GpuAddr address, GpuAddr line_stride);
@@ -33,14 +33,14 @@ private:
 };
 
 template <Generation G>
-    requires GenIn<G, regs::KBL>
+    requires GenIn<G, regs::KBL | regs::GLK>
 struct CrtcOps<G> : LilCrtc {
 	void modeset(GpuImpl<G> *gpu);
 	void disable(GpuImpl<G> *gpu);
 };
 
 template <Generation G>
-    requires GenIn<G, regs::KBL>
+    requires GenIn<G, regs::KBL | regs::GLK>
 struct ConnectorOps<G> : LilConnector {
 	bool connected(GpuImpl<G> *gpu);
 	LilConnectorInfo info(GpuImpl<G> *gpu);
@@ -49,7 +49,7 @@ struct ConnectorOps<G> : LilConnector {
 namespace kbl {
 
 template <Generation G>
-    requires GenIn<G, regs::KBL>
+    requires GenIn<G, regs::KBL | regs::GLK>
 void init_gpu(GpuImpl<G> *gpu);
 
 } // namespace kbl

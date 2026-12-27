@@ -26,13 +26,13 @@ uint32_t linetime_us(uint32_t pixel_clock, uint32_t htotal) {
 } // namespace
 
 template <Generation G>
-    requires GenIn<G, regs::KBL>
+    requires GenIn<G, regs::KBL | regs::GLK>
 std::span<uint32_t> PlaneOps<G>::formats() {
 	return supported_formats;
 }
 
 template <Generation G>
-    requires GenIn<G, regs::KBL>
+    requires GenIn<G, regs::KBL | regs::GLK>
 bool PlaneOps<G>::set_surface(GpuImpl<G> *gpu, GpuAddr address, GpuAddr line_stride) {
 	using namespace regs::cpu;
 
@@ -47,7 +47,7 @@ bool PlaneOps<G>::set_surface(GpuImpl<G> *gpu, GpuAddr address, GpuAddr line_str
 }
 
 template <Generation G>
-    requires GenIn<G, regs::KBL>
+    requires GenIn<G, regs::KBL | regs::GLK>
 void PlaneOps<G>::page_flip(GpuImpl<G> *gpu) {
 	using namespace regs::cpu;
 
@@ -57,7 +57,7 @@ void PlaneOps<G>::page_flip(GpuImpl<G> *gpu) {
 }
 
 template <Generation G>
-    requires GenIn<G, regs::KBL>
+    requires GenIn<G, regs::KBL | regs::GLK>
 void PlaneOps<G>::wait_for_vblank(GpuImpl<G> *gpu) {
 	REG(IIR(pipe_id)) |= 1;
 
@@ -66,7 +66,7 @@ void PlaneOps<G>::wait_for_vblank(GpuImpl<G> *gpu) {
 }
 
 template <Generation G>
-    requires GenIn<G, regs::KBL>
+    requires GenIn<G, regs::KBL | regs::GLK>
 void PlaneOps<G>::enable(GpuImpl<G> *gpu, const LilModeInfo &mode, bool vblank_wait) {
 	uint32_t htotal = mode.htotal;
 	uint32_t pixel_clock = mode.clock;
@@ -142,6 +142,9 @@ void PlaneOps<G>::enable(GpuImpl<G> *gpu, const LilModeInfo &mode, bool vblank_w
 
 	REG(PLANE_CTL(pipe_id)) |= PLANE_CTL_ENABLE | PLANE_CTL_INTERNAL_GAMMA_DISABLE | plane_format;
 
+	if (gpu->is(regs::GLK))
+		REG(PLANE_COLOR_CTL(pipe_id)) |= PLANE_COLOR_PLANE_GAMMA_DISABLE;
+
 	page_flip(gpu);
 
 	if (vblank_wait)
@@ -149,7 +152,7 @@ void PlaneOps<G>::enable(GpuImpl<G> *gpu, const LilModeInfo &mode, bool vblank_w
 }
 
 template <Generation G>
-    requires GenIn<G, regs::KBL>
+    requires GenIn<G, regs::KBL | regs::GLK>
 void PlaneOps<G>::disable(GpuImpl<G> *gpu) {
 	REG(PLANE_CTL(pipe_id)) &= ~PLANE_CTL_ENABLE;
 
@@ -164,9 +167,10 @@ void PlaneOps<G>::disable(GpuImpl<G> *gpu) {
 }
 
 template <Generation G>
-    requires GenIn<G, regs::KBL>
+    requires GenIn<G, regs::KBL | regs::GLK>
 void PlaneOps<G>::set_size(GpuImpl<G> *gpu, const LilModeInfo &mode) {
 	REG(PLANE_SIZE(pipe_id)) = (mode.hactive - 1) | ((mode.vactive - 1) << 16);
 }
 
 template struct PlaneOps<Generation::KabyLake>;
+template struct PlaneOps<Generation::GeminiLake>;

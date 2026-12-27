@@ -58,6 +58,10 @@
 #define HSW_PWR_WELL_CTL1_POWER_WELL_MISC_IO_REQUEST (1 << 1)
 #define HSW_PWR_WELL_CTL1_POWER_WELL_MISC_IO_STATE (1 << 0)
 
+#define HSW_PWR_WELL_CTL2 0x45404
+#define HSW_PWR_WELL_REQ(idx) (2u << ((idx) * 2))
+#define HSW_PWR_WELL_STATE(idx) (1u << ((idx) * 2))
+
 #define CDCLK_CTL 0x46000
 #define CDCLK_CTL_DECIMAL_MASK (0x7FF)
 #define CDCLK_CTL_DECIMAL(v) (v & CDCLK_CTL_DECIMAL_MASK)
@@ -266,6 +270,9 @@
 #define PLANE_CTL_COLOR_ORDER_RGBX (1 << 20)
 #define PLANE_CTL_INTERNAL_GAMMA_DISABLE (1 << 13)
 
+#define PLANE_COLOR_CTL(i) (0x701CC + (0x1000 * i))
+#define PLANE_COLOR_PLANE_GAMMA_DISABLE (1 << 13)
+
 #define DSP_ADDR(i) (0x70184 + (0x1000 * i))
 #define PRI_STRIDE(i) (0x70188 + (0x1000 * i))
 #define PLANE_POS(i) (0x7018C + (0x1000 * i))
@@ -313,6 +320,7 @@
 #define PP_CONTROL_BACKLIGHT (1 << 2)
 #define PP_CONTROL_FORCE_VDD (1 << 3)
 
+#define PP_ON_DELAYS 0xC7208
 #define PP_OFF_DELAYS 0xC720C
 #define PP_DIVISOR 0xC7210
 

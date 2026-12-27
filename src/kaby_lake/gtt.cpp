@@ -7,16 +7,18 @@
 #define GTT_HAW 39
 
 template <Generation G>
-    requires GenIn<G, regs::KBL>
+    requires GenIn<G, regs::KBL | regs::GLK>
 void GpuOps<G>::gtt_clear() {
 	gtt::clear64(this);
 }
 
 template <Generation G>
-    requires GenIn<G, regs::KBL>
+    requires GenIn<G, regs::KBL | regs::GLK>
 void GpuOps<G>::gtt_map(uint64_t host, GpuAddr gpu_addr) {
 	gtt::map64(this, host, gpu_addr, GTT_HAW);
 }
 
 template void GpuOps<Generation::KabyLake>::gtt_clear();
+template void GpuOps<Generation::GeminiLake>::gtt_clear();
 template void GpuOps<Generation::KabyLake>::gtt_map(uint64_t, GpuAddr);
+template void GpuOps<Generation::GeminiLake>::gtt_map(uint64_t, GpuAddr);

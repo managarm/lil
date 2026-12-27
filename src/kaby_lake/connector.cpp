@@ -6,7 +6,7 @@
 #include "src/kaby_lake/kbl.hpp"
 
 template <Generation G>
-    requires GenIn<G, regs::KBL>
+    requires GenIn<G, regs::KBL | regs::GLK>
 bool ConnectorOps<G>::connected(GpuImpl<G> *gpu) {
 	switch (type) {
 		case EDP:
@@ -20,7 +20,7 @@ bool ConnectorOps<G>::connected(GpuImpl<G> *gpu) {
 }
 
 template <Generation G>
-    requires GenIn<G, regs::KBL>
+    requires GenIn<G, regs::KBL | regs::GLK>
 LilConnectorInfo ConnectorOps<G>::info(GpuImpl<G> *gpu) {
 	switch (type) {
 		case EDP:
@@ -34,3 +34,4 @@ LilConnectorInfo ConnectorOps<G>::info(GpuImpl<G> *gpu) {
 }
 
 template struct ConnectorOps<Generation::KabyLake>;
+template struct ConnectorOps<Generation::GeminiLake>;

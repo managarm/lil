@@ -117,6 +117,12 @@ namespace kbl::dp {
 bool pre_enable(Gpu *gpu, LilConnector *con) {
 	LilEncoder *enc = con->encoder;
 
+	// GLK has no SFUSE_STRAP, and its external DP PHY and AUX bring-up is not implemented
+	if (gpu->is(regs::GLK)) {
+		lil_log(WARNING, "external DP is unsupported on GLK\n");
+		return false;
+	}
+
 	if ((gpu->variant == ULT || gpu->variant == ULX)
 	    && (con->ddi_id == DDI_D || con->ddi_id == DDI_E)) {
 		lil_panic("unsupported DP configuration");
@@ -242,7 +248,10 @@ LilConnectorInfo get_connector_info(Gpu *gpu, struct LilConnector *connector) {
 	DisplayData edid = {};
 	kbl::dp::aux::read_edid(gpu, connector, &edid);
 
-	uint32_t edp_max_pixel_clock = 990 * gpu->boot_cdclk_freq;
+	// GLK raises CDCLK at bring-up and does not restore the firmware value, so the limit is the
+	// programmed CDCLK rather than the boot one
+	uint32_t cdclk_freq = gpu->is(regs::GLK) ? gpu->cdclk_freq : gpu->boot_cdclk_freq;
+	uint32_t edp_max_pixel_clock = 990 * cdclk_freq;
 
 	int j = 0;
 	for (int i = 0; i < 4; i++) { // Maybe 4 Detailed Timings
@@ -270,12 +279,14 @@ LilConnectorInfo get_connector_info(Gpu *gpu, struct LilConnector *connector) {
 }
 
 template <Generation G>
-    requires GenIn<G, regs::KBL>
+    requires GenIn<G, regs::KBL | regs::GLK>
 void commit_modeset(GpuImpl<G> *gpu, Crtc<G> *crtc) {
 	LilConnector *con = crtc->connector;
 	LilEncoder *enc = con->encoder;
 
-	if (enc->edp.dynamic_cdclk_supported && gpu->connectors[0].type == EDP) {
+	if (gpu->is(regs::GLK)) {
+		// GLK CDCLK is programmed in kbl::setup::initialize_display()
+	} else if (enc->edp.dynamic_cdclk_supported && gpu->connectors[0].type == EDP) {
 		kbl::cdclk::set_for_pixel_clock(gpu, &crtc->current_mode.clock);
 	} else {
 		if (gpu->cdclk_freq != gpu->boot_cdclk_freq) {
@@ -297,6 +308,7 @@ void commit_modeset(GpuImpl<G> *gpu, Crtc<G> *crtc) {
 
 	uint32_t stride = (crtc->current_mode.hactive * 4 + 63) >> 6;
 
+	REG(PRI_STRIDE(crtc->pipe_id)) = stride;
 	REG(PLANE_CTL(crtc->pipe_id)) = (REG(PLANE_CTL(crtc->pipe_id)) & 0xF0FFFFFF) | 0x4000000;
 
 	uint8_t link_rate_index = 0;
@@ -305,8 +317,10 @@ void commit_modeset(GpuImpl<G> *gpu, Crtc<G> *crtc) {
 		link_rate_index = dp_link_rate_for_crtc(gpu, crtc);
 		uint16_t looked_up_link_rate = enc->edp.supported_link_rates[link_rate_index];
 
-		if (((looked_up_link_rate == 10800 || looked_up_link_rate == 21600) && !gpu->vco_8640)
-		    || ((looked_up_link_rate != 10800 && looked_up_link_rate != 21600) && gpu->vco_8640)) {
+		if (!gpu->is(regs::GLK)
+		    && (((looked_up_link_rate == 10800 || looked_up_link_rate == 21600) && !gpu->vco_8640)
+		        || ((looked_up_link_rate != 10800 && looked_up_link_rate != 21600)
+		            && gpu->vco_8640))) {
 			lil_panic("unimplemented");
 		}
 	}
@@ -416,6 +430,10 @@ void commit_modeset(GpuImpl<G> *gpu, Crtc<G> *crtc) {
 	    DDI_BUF_CTL_DP_PORT_WIDTH(max_lanes)
 	    | (REG(DDI_BUF_CTL(con->ddi_id)) & ~DDI_BUF_CTL_DP_PORT_WIDTH_MASK);
 
+	// Always use DDI_A_4_LANES on DDI A for GLK
+	if (gpu->is(regs::GLK) && con->ddi_id == DDI_A)
+		REG(DDI_BUF_CTL(con->ddi_id)) |= DDI_BUF_CTL_DDI_A_4_LANES;
+
 	if (con->type == EDP) {
 		uint32_t dispio_cr_tx_bmu_cr0 = 0;
 
@@ -488,7 +506,7 @@ void commit_modeset(GpuImpl<G> *gpu, Crtc<G> *crtc) {
 }
 
 template <Generation G>
-    requires GenIn<G, regs::KBL>
+    requires GenIn<G, regs::KBL | regs::GLK>
 void crtc_shutdown(GpuImpl<G> *gpu, Crtc<G> *crtc) {
 	switch (crtc->connector->type) {
 		case DISPLAYPORT:
@@ -521,6 +539,8 @@ void crtc_shutdown(GpuImpl<G> *gpu, Crtc<G> *crtc) {
 }
 
 template void commit_modeset(GpuImpl<Generation::KabyLake> *, Crtc<Generation::KabyLake> *);
+template void commit_modeset(GpuImpl<Generation::GeminiLake> *, Crtc<Generation::GeminiLake> *);
 template void crtc_shutdown(GpuImpl<Generation::KabyLake> *, Crtc<Generation::KabyLake> *);
+template void crtc_shutdown(GpuImpl<Generation::GeminiLake> *, Crtc<Generation::GeminiLake> *);
 
 } // namespace kbl::dp

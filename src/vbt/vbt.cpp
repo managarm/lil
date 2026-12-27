@@ -163,8 +163,11 @@ enum LilAuxChannel parse_aux_channel(uint8_t aux_ch) {
 	}
 }
 
-LilCrtc *
-create_crtc(LilConnector *con, uint32_t pipe_id, LilTranscoder transcoder, bool plane_enabled) {
+LilCrtc *create_crtc(
+    Gpu *gpu, LilConnector *con, uint32_t pipe_id, LilTranscoder transcoder, bool plane_enabled
+) {
+	if (gpu->is(regs::GLK))
+		return Crtc<Generation::GeminiLake>::create(con, pipe_id, transcoder, plane_enabled);
 	return Crtc<Generation::KabyLake>::create(con, pipe_id, transcoder, plane_enabled);
 }
 
@@ -198,7 +201,7 @@ void setup_children(Gpu *gpu) {
 		con->encoder = reinterpret_cast<LilEncoder *>(lil_malloc(sizeof(LilEncoder)));
 
 		con->crtc =
-		    create_crtc(con, 0, (con->ddi_id == DDI_A) ? TRANSCODER_EDP : TRANSCODER_A, false);
+		    create_crtc(gpu, con, 0, (con->ddi_id == DDI_A) ? TRANSCODER_EDP : TRANSCODER_A, false);
 
 		kbl::encoder::edp_init(gpu, con->encoder);
 
@@ -225,7 +228,7 @@ void setup_children(Gpu *gpu) {
 
 				// TODO(CLEAN):	not optimal
 				// 				on gemini lake this seems to always be 0
-				con->crtc = create_crtc(con, 0, TRANSCODER_A, true);
+				con->crtc = create_crtc(gpu, con, 0, TRANSCODER_A, true);
 
 				kbl::encoder::dp_init(gpu, con->encoder, dev);
 
@@ -243,7 +246,7 @@ void setup_children(Gpu *gpu) {
 
 				con->encoder = reinterpret_cast<LilEncoder *>(lil_malloc(sizeof(LilEncoder)));
 
-				con->crtc = create_crtc(con, 1, TRANSCODER_B, true);
+				con->crtc = create_crtc(gpu, con, 1, TRANSCODER_B, true);
 
 				kbl::encoder::hdmi_init(gpu, con->encoder, dev);
 
@@ -262,7 +265,7 @@ void setup_children(Gpu *gpu) {
 
 				con->encoder = reinterpret_cast<LilEncoder *>(lil_malloc(sizeof(LilEncoder)));
 
-				con->crtc = create_crtc(con, 1, TRANSCODER_B, true);
+				con->crtc = create_crtc(gpu, con, 1, TRANSCODER_B, true);
 
 				kbl::encoder::hdmi_init(gpu, con->encoder, dev);
 

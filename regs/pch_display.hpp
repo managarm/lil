@@ -46,7 +46,7 @@ enum class PanelController : uint8_t { First, Second };
 
 template <>
 struct IndexValues<PanelController> {
-	static constexpr IndexValue values[] = {{"0", PTL}, {"1", PTL}};
+	static constexpr IndexValue values[] = {{"0", GLK | PTL}, {"1", GLK | PTL}};
 };
 
 } // namespace regs
@@ -564,7 +564,7 @@ static_assert(check<PP_STATUS, PP_CONTROL>());
 //
 // PTL: intel_pps_regs.h, PP_STATUS
 struct PPS_STATUS : Register<PPS_STATUS> {
-	static constexpr Gens gens = PTL;
+	static constexpr Gens gens = GLK | PTL;
 	static constexpr auto addresses = per<PanelController>(0xC7200).stride(0x100);
 	static constexpr Access access = Access::RO;
 
@@ -590,7 +590,7 @@ struct PPS_STATUS : Register<PPS_STATUS> {
 //
 // PTL: intel_pps_regs.h, PP_CONTROL
 struct PPS_CONTROL : Register<PPS_CONTROL> {
-	static constexpr Gens gens = PTL;
+	static constexpr Gens gens = GLK | PTL;
 	static constexpr auto addresses = per<PanelController>(0xC7204).stride(0x100);
 
 	// In units of 100 ms, plus 1.
@@ -610,7 +610,7 @@ struct PPS_CONTROL : Register<PPS_CONTROL> {
 //
 // PTL: intel_pps_regs.h, PP_ON_DELAYS
 struct PPS_ON_DELAYS : Register<PPS_ON_DELAYS> {
-	static constexpr Gens gens = PTL;
+	static constexpr Gens gens = GLK | PTL;
 	static constexpr auto addresses = per<PanelController>(0xC7208).stride(0x100);
 
 	// eDP's T1 + T3
@@ -625,7 +625,7 @@ struct PPS_ON_DELAYS : Register<PPS_ON_DELAYS> {
 //
 // PTL: intel_pps_regs.h, PP_OFF_DELAYS
 struct PPS_OFF_DELAYS : Register<PPS_OFF_DELAYS> {
-	static constexpr Gens gens = PTL;
+	static constexpr Gens gens = GLK | PTL;
 	static constexpr auto addresses = per<PanelController>(0xC720C).stride(0x100);
 
 	// eDP's T10
@@ -644,7 +644,7 @@ static_assert(check<PPS_STATUS, PPS_CONTROL, PPS_ON_DELAYS, PPS_OFF_DELAYS>());
 //
 // PTL: intel_backlight_regs.h, BXT_BLC_PWM_CTL
 struct BXT_BLC_PWM_CTL : Register<BXT_BLC_PWM_CTL> {
-	static constexpr Gens gens = PTL;
+	static constexpr Gens gens = GLK | PTL;
 	static constexpr auto addresses = per<PanelController>(0xC8250).stride(0x100);
 
 	struct Enable : Field<bool, bit(31)> {};
@@ -658,7 +658,7 @@ struct BXT_BLC_PWM_CTL : Register<BXT_BLC_PWM_CTL> {
 //
 // PTL: intel_backlight_regs.h, BXT_BLC_PWM_FREQ; intel_backlight.c, cnp_hz_to_pwm()
 struct BXT_BLC_PWM_FREQ : Register<BXT_BLC_PWM_FREQ> {
-	static constexpr Gens gens = PTL;
+	static constexpr Gens gens = GLK | PTL;
 	static constexpr auto addresses = per<PanelController>(0xC8254).stride(0x100);
 
 	struct Period : Field<uint32_t, bits(31, 0)> {};
@@ -670,7 +670,7 @@ struct BXT_BLC_PWM_FREQ : Register<BXT_BLC_PWM_FREQ> {
 //
 // PTL: intel_backlight_regs.h, BXT_BLC_PWM_DUTY
 struct BXT_BLC_PWM_DUTY : Register<BXT_BLC_PWM_DUTY> {
-	static constexpr Gens gens = PTL;
+	static constexpr Gens gens = GLK | PTL;
 	static constexpr auto addresses = per<PanelController>(0xC8258).stride(0x100);
 
 	struct DutyCycle : Field<uint32_t, bits(31, 0)> {};

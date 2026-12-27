@@ -4,6 +4,7 @@
 #include "src/base.hpp"
 #include "src/dpcd.hpp"
 #include "src/kaby_lake/dp-aux.hpp"
+#include "src/kaby_lake/dpio.hpp"
 #include "src/regs.hpp"
 
 namespace {
@@ -20,6 +21,11 @@ uint32_t vswing_emp_sel_table[32] = {
 };
 
 void vswing_emp_select(Gpu *gpu, LilCrtc *crtc, uint8_t vswing, uint8_t preemph) {
+	if (gpu->is(regs::GLK)) {
+		kbl::dpio::set_dp_signal_levels(gpu, crtc->connector, vswing, preemph);
+		return;
+	}
+
 	LilConnector *con = crtc->connector;
 	LilEncoder *enc = con->encoder;
 

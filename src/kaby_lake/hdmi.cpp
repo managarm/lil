@@ -76,6 +76,10 @@ uint8_t HDMI_DDI_TRANS_TABLE[] = {0x18, 0x00, 0x00, 0x00, 0xAC, 0x00, 0x00, 0x00
 } // namespace
 
 bool pre_enable(Gpu *gpu, LilConnector *con) {
+	// HDMI on Gemini Lake is added in a later change
+	if (gpu->is(regs::GLK))
+		return false;
+
 	if (con->ddi_id == DDI_E || ddi_in_use_by_hdport(gpu, con->ddi_id))
 		return false;
 
@@ -125,6 +129,10 @@ bool pre_enable(Gpu *gpu, LilConnector *con) {
 }
 
 bool is_connected(Gpu *gpu, LilConnector *con) {
+	// HDMI on Gemini Lake is added in a later change
+	if (gpu->is(regs::GLK))
+		return false;
+
 	DisplayData edid = {};
 	bool read = gmbus::read(gpu, con, 0x50, 0, 128, reinterpret_cast<uint8_t *>(&edid));
 

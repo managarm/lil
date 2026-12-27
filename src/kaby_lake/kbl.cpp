@@ -87,7 +87,7 @@ void kbl_crtc_init(Gpu *gpu, LilCrtc *crtc) {
 namespace kbl {
 
 template <Generation G>
-    requires GenIn<G, regs::KBL>
+    requires GenIn<G, regs::KBL | regs::GLK>
 void init_gpu(GpuImpl<G> *gpu) {
 	gpu->max_connectors = 4;
 	gpu->connectors = Connector<G>::allocate(gpu->max_connectors);
@@ -113,42 +113,55 @@ void init_gpu(GpuImpl<G> *gpu) {
 
 	kbl::setup::setup(gpu);
 	kbl::setup::initialize_display(gpu);
+
 	kbl::setup::hotplug_enable(gpu);
 	kbl::setup::psr_disable(gpu);
 
 	/* TODO: on cold boot, perform the display init sequence */
-	std::array transcoders = {TRANSCODER_A, TRANSCODER_B, TRANSCODER_C};
+	std::array transcoders = {TRANSCODER_A, TRANSCODER_B, TRANSCODER_C, TRANSCODER_EDP};
 
-	// Disable every transcoder
+	// Disable every transcoder, eDP's included
 	for (auto transcoder : transcoders) {
 		kbl::transcoder::disable(gpu, transcoder);
 		kbl::transcoder::ddi_disable(gpu, transcoder);
 		kbl::transcoder::clock_disable_by_id(gpu, transcoder);
 	}
 
-	REG(DPLL_CTRL2) |= (1 << 16);
+	if (gpu->is(regs::GLK)) {
+		// GLK has no DPLL_CTRL1/2. The transcoders are off by now, so the DE PLL and CDCLK can
+		// come up, and only then the DBUF
+		kbl::cdclk::set_bxt_freq(gpu, 316800);
+		if (!gpu->boot_cdclk_freq)
+			gpu->boot_cdclk_freq = gpu->cdclk_freq;
+		gpu->vco_8640 = false;
 
-	if (gpu->is(regs::KBL | regs::CFL)) {
-		/* Display WA #1142:kbl,cfl,cml */
-		REG(CHICKEN_MISC2) = (REG(CHICKEN_MISC2) & ~CHICKEN_MISC2_KBL_ARB_FILL_SPARE_13)
-		                     | CHICKEN_MISC2_KBL_ARB_FILL_SPARE_14;
-		REG(CHICKEN_PAR1_1) |= CHICKEN_PAR1_1_KBL_ARB_FILL_SPARE_22;
+		REG(DBUF_CTL) |= DBUF_CTL_POWER_ENABLE;
+		wait_for_bit_set(REG_PTR(DBUF_CTL), DBUF_CTL_POWER_STATE, 10, 2);
+	} else {
+		REG(DPLL_CTRL2) |= (1 << 16);
 
-		/* Display WA #0828:skl,bxt,kbl,cfl */
-		REG(CHICKEN_PAR1_1) |= CHICKEN_PAR1_1_SKL_EDP_PSR_FIX_RDWRAP;
+		if (gpu->is(regs::KBL | regs::CFL)) {
+			/* Display WA #1142:kbl,cfl,cml */
+			REG(CHICKEN_MISC2) = (REG(CHICKEN_MISC2) & ~CHICKEN_MISC2_KBL_ARB_FILL_SPARE_13)
+			                     | CHICKEN_MISC2_KBL_ARB_FILL_SPARE_14;
+			REG(CHICKEN_PAR1_1) |= CHICKEN_PAR1_1_KBL_ARB_FILL_SPARE_22;
 
-		REG(GEN8_CHICKEN_DCPR_1) |= GEN8_CHICKEN_DCPR_1_MASK_WAKEMEM;
+			/* Display WA #0828:skl,bxt,kbl,cfl */
+			REG(CHICKEN_PAR1_1) |= CHICKEN_PAR1_1_SKL_EDP_PSR_FIX_RDWRAP;
 
-		REG(DISP_ARB_CTL) |= DISP_ARB_CTL_FBC_MEMORY_WAKE;
+			REG(GEN8_CHICKEN_DCPR_1) |= GEN8_CHICKEN_DCPR_1_MASK_WAKEMEM;
+
+			REG(DISP_ARB_CTL) |= DISP_ARB_CTL_FBC_MEMORY_WAKE;
+		}
+
+		uint8_t dpll0_link_rate = (REG(DPLL_CTRL1) & DPLL_CTRL1_LINK_RATE_MASK(0)) >> 1;
+		gpu->vco_8640 = dpll0_link_rate == 4 || dpll0_link_rate == 5;
+		gpu->boot_cdclk_freq = kbl::cdclk::dec_to_int(REG(SWF_6) & CDCLK_CTL_DECIMAL_MASK);
+		gpu->cdclk_freq = kbl::cdclk::dec_to_int(REG(CDCLK_CTL) & CDCLK_CTL_DECIMAL_MASK);
+
+		if (!gpu->boot_cdclk_freq)
+			gpu->boot_cdclk_freq = gpu->cdclk_freq;
 	}
-
-	uint8_t dpll0_link_rate = (REG(DPLL_CTRL1) & DPLL_CTRL1_LINK_RATE_MASK(0)) >> 1;
-	gpu->vco_8640 = dpll0_link_rate == 4 || dpll0_link_rate == 5;
-	gpu->boot_cdclk_freq = kbl::cdclk::dec_to_int(REG(SWF_6) & CDCLK_CTL_DECIMAL_MASK);
-	gpu->cdclk_freq = kbl::cdclk::dec_to_int(REG(CDCLK_CTL) & CDCLK_CTL_DECIMAL_MASK);
-
-	if (!gpu->boot_cdclk_freq)
-		gpu->boot_cdclk_freq = gpu->cdclk_freq;
 
 	wm_latency_setup(gpu);
 
@@ -198,5 +211,6 @@ void init_gpu(GpuImpl<G> *gpu) {
 }
 
 template void init_gpu(GpuImpl<Generation::KabyLake> *);
+template void init_gpu(GpuImpl<Generation::GeminiLake> *);
 
 } // namespace kbl

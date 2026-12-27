@@ -1,6 +1,8 @@
 #include <lil/imports.h>
 #include <lil/intel.h>
 
+#include "regs/cpu_display.hpp"
+#include "regs/mmio.hpp"
 #include "src/base.hpp"
 #include "src/kaby_lake/cdclk.hpp"
 #include "src/pci.hpp"
@@ -56,6 +58,10 @@ static struct port_info {
         (3 << 16),
     },
 };
+
+// GLK's PW_1/PW_2 power-well indices
+constexpr unsigned GLK_PW_CTL_IDX_PW_1 = 14;
+constexpr unsigned GLK_PW_CTL_IDX_PW_2 = 15;
 
 } // namespace
 
@@ -115,6 +121,35 @@ void setup(Gpu *gpu) {
 }
 
 void initialize_display(Gpu *gpu) {
+	// Disable DC power gating and the PCH reset handshake first, then enable PG1/PW_1. The DE PLL,
+	// CDCLK and the DBUF come up later, once the transcoders are off. lil also brings up PW_2
+	if (gpu->is(regs::GLK)) {
+		regs::Mmio<regs::Generation::GeminiLake> mmio{gpu->mmio_start};
+		gpu->boot_cdclk_freq = kbl::cdclk::get_bxt_freq(gpu) / 1000;
+
+		regs::modify<regs::cpu::DC_STATE_EN>(
+		    mmio, regs::cpu::DC_STATE_EN::Dc9{false}, regs::cpu::DC_STATE_EN::UpTo{0}
+		);
+		REG(NDE_RSTWRN_OPT) &= ~(1u << 4);
+
+		lil_assert(wait_for_bit_set(REG_PTR(FUSE_STATUS), FUSE_STATUS_PG0, 5, 1));
+
+		REG(HSW_PWR_WELL_CTL2) |= HSW_PWR_WELL_REQ(GLK_PW_CTL_IDX_PW_1);
+		if (!wait_for_bit_set(
+		        REG_PTR(HSW_PWR_WELL_CTL2), HSW_PWR_WELL_STATE(GLK_PW_CTL_IDX_PW_1), 1000, 100
+		    ))
+			lil_log(WARNING, "glk: PW_1 did not come up (CTL2=0x%08x)\n", REG(HSW_PWR_WELL_CTL2));
+		lil_assert(wait_for_bit_set(REG_PTR(FUSE_STATUS), FUSE_STATUS_PG1, 5, 1));
+
+		REG(HSW_PWR_WELL_CTL2) |= HSW_PWR_WELL_REQ(GLK_PW_CTL_IDX_PW_2);
+		if (!wait_for_bit_set(
+		        REG_PTR(HSW_PWR_WELL_CTL2), HSW_PWR_WELL_STATE(GLK_PW_CTL_IDX_PW_2), 1000, 100
+		    ))
+			lil_log(WARNING, "glk: PW_2 did not come up (CTL2=0x%08x)\n", REG(HSW_PWR_WELL_CTL2));
+
+		return;
+	}
+
 	REG(GDT_CHICKEN_BITS) &= ~0x80;
 	REG(NDE_RSTWRN_OPT) |= 0x10;
 

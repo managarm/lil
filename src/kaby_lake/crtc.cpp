@@ -105,7 +105,7 @@ void pll_find(Gpu *gpu, LilCrtc *crtc) {
 // The sequences depend on the connector the CRTC drives.
 
 template <Generation G>
-    requires GenIn<G, regs::KBL>
+    requires GenIn<G, regs::KBL | regs::GLK>
 void CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	auto crtc = static_cast<Crtc<G> *>(this);
 
@@ -115,7 +115,11 @@ void CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 			kbl::dp::commit_modeset(gpu, crtc);
 			break;
 		case HDMI:
-			kbl::hdmi::commit_modeset(gpu, crtc);
+			if constexpr (G == regs::Generation::KabyLake) {
+				kbl::hdmi::commit_modeset(gpu, crtc);
+			} else {
+				lil_panic("modeset: HDMI is unsupported on this generation");
+			}
 			break;
 		default:
 			lil_panic("modeset: connector type unhandled");
@@ -123,7 +127,7 @@ void CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 }
 
 template <Generation G>
-    requires GenIn<G, regs::KBL>
+    requires GenIn<G, regs::KBL | regs::GLK>
 void CrtcOps<G>::disable(GpuImpl<G> *gpu) {
 	auto crtc = static_cast<Crtc<G> *>(this);
 
@@ -133,7 +137,11 @@ void CrtcOps<G>::disable(GpuImpl<G> *gpu) {
 			kbl::dp::crtc_shutdown(gpu, crtc);
 			break;
 		case HDMI:
-			kbl::hdmi::shutdown(gpu, crtc);
+			if constexpr (G == regs::Generation::KabyLake) {
+				kbl::hdmi::shutdown(gpu, crtc);
+			} else {
+				lil_panic("disable: HDMI is unsupported on this generation");
+			}
 			break;
 		default:
 			lil_panic("disable: connector type unhandled");
@@ -141,3 +149,4 @@ void CrtcOps<G>::disable(GpuImpl<G> *gpu) {
 }
 
 template struct CrtcOps<Generation::KabyLake>;
+template struct CrtcOps<Generation::GeminiLake>;

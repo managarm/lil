@@ -69,6 +69,19 @@ bool lil_init_gpu(LilGpu **ret, void *device, uint16_t pch_id) {
 			return true;
 		}
 
+		// Linux: include/drm/intel/pciids.h, INTEL_GLK_IDS
+		case 0x3184:
+		case 0x3185: {
+			auto gpu = create<Generation::GeminiLake>(device, pch_id);
+			vbt::init(gpu);
+
+			uint8_t prog_if = gpu->pci_read<uint8_t>(PCI_HDR_PROG_IF);
+			lil_assert(!prog_if);
+			kbl::init_gpu(gpu);
+			*ret = gpu;
+			return true;
+		}
+
 		// Linux: include/drm/intel/pciids.h, INTEL_PTL_IDS
 		case 0xB080:
 		case 0xB081:
