@@ -9,7 +9,7 @@
 namespace kbl::ddi {
 
 bool buf_enabled(Gpu *gpu, LilCrtc *crtc) {
-	return REG(DDI_BUF_CTL(crtc->connector->ddi_id) & DDI_BUF_CTL_ENABLE);
+	return REG(DDI_BUF_CTL(crtc->connector->ddi_id)) & DDI_BUF_CTL_ENABLE;
 }
 
 bool hotplug_detected(Gpu *gpu, enum LilDdiId ddi_id) {
