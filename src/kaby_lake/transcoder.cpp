@@ -170,24 +170,25 @@ void set_dp_msa_misc(Gpu *gpu, LilCrtc *crtc, uint8_t bpp) {
 }
 
 void ddi_polarity_setup(Gpu *gpu, LilCrtc *crtc) {
-	if (crtc->current_mode.hsyncPolarity && crtc->current_mode.vsyncPolarity) {
-		uint32_t val = REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL);
+	uint32_t val = REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL);
 
+	if (crtc->current_mode.hsyncPolarity) {
 		if (crtc->current_mode.hsyncPolarity == 2)
 			val |= TRANS_DDI_FUNC_CTL_HSYNC;
 		else
 			val &= ~TRANS_DDI_FUNC_CTL_HSYNC;
+	}
 
-		REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL) = val;
-		val = REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL);
+	REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL) = val;
+	val = REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL);
 
+	if (crtc->current_mode.vsyncPolarity) {
 		if (crtc->current_mode.vsyncPolarity == 2)
 			val |= TRANS_DDI_FUNC_CTL_VSYNC;
 		else
 			val &= ~TRANS_DDI_FUNC_CTL_VSYNC;
-
-		REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL) = val;
 	}
+	REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL) = val;
 }
 
 void ddi_setup(Gpu *gpu, LilCrtc *crtc, uint32_t lanes) {
@@ -215,15 +216,18 @@ void ddi_setup(Gpu *gpu, LilCrtc *crtc, uint32_t lanes) {
 	    (REG(base(crtc->transcoder) + TRANS_DDI_FUNC_CTL) & 0x8FFFFFFF) | val;
 
 	if (crtc->transcoder == TRANSCODER_EDP) {
+		val = REG(TRANSCODER_EDP_BASE + TRANS_DDI_FUNC_CTL);
+		val &= ~TRANS_DDI_FUNC_CTL_EDP_INPUT_MASK;
+
 		switch (crtc->pipe_id) {
 			case 0:
-				val = TRANS_DDI_FUNC_CTL_EDP_INPUT_PIPE_A;
+				val |= TRANS_DDI_FUNC_CTL_EDP_INPUT_PIPE_A;
 				break;
 			case 1:
-				val = TRANS_DDI_FUNC_CTL_EDP_INPUT_PIPE_B;
+				val |= TRANS_DDI_FUNC_CTL_EDP_INPUT_PIPE_B;
 				break;
 			case 2:
-				val = TRANS_DDI_FUNC_CTL_EDP_INPUT_PIPE_C;
+				val |= TRANS_DDI_FUNC_CTL_EDP_INPUT_PIPE_C;
 				break;
 			default:
 				lil_panic("invalid pipe for transcoder EDP");
