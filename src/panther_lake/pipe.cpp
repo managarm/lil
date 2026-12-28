@@ -112,13 +112,17 @@ namespace ptl {
 template <Generation G>
     requires GenIn<G, regs::PTL>
 void write_ddi_func(regs::Mmio<G> mmio, const ModeConfig &config, bool enable) {
-	// Linux: intel_ddi.c, intel_ddi_transcoder_func_reg_val_get()
+	// Linux: intel_ddi.c, intel_ddi_transcoder_func_reg_val_get(). The bits for HDMI's scrambling
+	// and high character rate stay 0, which only TMDS clocks above 340 MHz need; Linux also
+	// scrambles below if the sink supports it.
 	regs::write<TRANSCODER_DDI_FUNC_CTL>(
 	    mmio,
 	    config.transcoder,
 	    TRANSCODER_DDI_FUNC_CTL::Enable{enable},
 	    TRANSCODER_DDI_FUNC_CTL::Port{trans_ddi_port(config.port)},
-	    TRANSCODER_DDI_FUNC_CTL::ModeSelect{TRANSCODER_DDI_FUNC_CTL::Mode::DpSst},
+	    TRANSCODER_DDI_FUNC_CTL::ModeSelect{
+	        config.hdmi ? config.hdmi->mode : TRANSCODER_DDI_FUNC_CTL::Mode::DpSst
+	    },
 	    TRANSCODER_DDI_FUNC_CTL::Bpc{trans_ddi_bpc(config.bpc)},
 	    TRANSCODER_DDI_FUNC_CTL::VsyncHigh{config.vsync_high},
 	    TRANSCODER_DDI_FUNC_CTL::HsyncHigh{config.hsync_high},

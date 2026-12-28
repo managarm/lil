@@ -132,6 +132,31 @@ write_once(regs::Mmio<G> mmio, PortLane lane, uint16_t address, uint8_t data, bo
 // Linux: intel_cx0_phy_regs.h, XELPDP_PORT_POWERDOWN_UPDATE_TIMEOUT_MS
 constexpr uint64_t powerdown_timeout_us = 2000;
 
+// Overrides the levels of the port's first lanes transmitters. Like Linux, a failed transaction
+// does not stop the ones after it; the first error is returned. Linux: intel_cx0_phy.c,
+// intel_cx0_phy_set_signal_levels()
+template <Generation G>
+LilError
+write_tx_levels(GpuImpl<G> *gpu, Port port, uint8_t lanes, const ptl::cx0::TxLevels &tx_levels) {
+	namespace cx0 = ptl::cx0;
+
+	LilError err = LIL_SUCCESS;
+	auto modify = [&](PhyLane lane, uint16_t address, uint8_t clear, uint8_t set) {
+		auto result = ptl::phy_modify(gpu, port, lane, address, clear, set, true);
+		if (err == LIL_SUCCESS)
+			err = result;
+	};
+	for (unsigned ln = 0; ln < lanes; ln++) {
+		auto lane = static_cast<PhyLane>(ln / 2);
+		uint8_t levels[] = {tx_levels.pre_cursor, tx_levels.vswing, tx_levels.post_cursor};
+		for (unsigned control = 0; control < 3; control++)
+			modify(lane, cx0::vdr_override(ln, control), cx0::override_level_mask, levels[control]);
+	}
+	for (auto lane : regs::all<PhyLane, G>)
+		modify(lane, cx0::vdr_ovrd, 0, cx0::ovrd_tx1 | cx0::ovrd_tx2);
+	return err;
+}
+
 } // namespace
 
 namespace ptl {
@@ -196,6 +221,49 @@ LilError phy_modify(
 	if (value == *old)
 		return LIL_SUCCESS;
 	return phy_write(gpu, port, lane, address, value, committed);
+}
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+std::expected<uint16_t, LilError> c20_sram_read(GpuImpl<G> *gpu, Port port, uint16_t address) {
+	// Linux: intel_cx0_phy.c, intel_c20_sram_read(). Lane 0 has the SRAM.
+	auto write = [&](uint16_t reg, uint8_t data, bool committed) {
+		return phy_write(gpu, port, PhyLane::Zero, reg, data, committed);
+	};
+	if (auto err = write(c20::sram_read_address_high, address >> 8, false); err != LIL_SUCCESS)
+		return std::unexpected(err);
+	if (auto err = write(c20::sram_read_address_low, address & 0xFF, true); err != LIL_SUCCESS)
+		return std::unexpected(err);
+	auto high = phy_read(gpu, port, PhyLane::Zero, c20::sram_read_data_high);
+	if (!high)
+		return std::unexpected(high.error());
+	auto low = phy_read(gpu, port, PhyLane::Zero, c20::sram_read_data_low);
+	if (!low)
+		return std::unexpected(low.error());
+	return static_cast<uint16_t>(*high << 8 | *low);
+}
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError c20_sram_write(GpuImpl<G> *gpu, Port port, uint16_t address, uint16_t data) {
+	// Linux: intel_cx0_phy.c, intel_c20_sram_write(). The last write commits the word, so it must
+	// not follow a failed one.
+	const struct {
+		uint16_t reg;
+		uint8_t data;
+		bool committed;
+	} writes[] = {
+	    {c20::sram_write_address_high, static_cast<uint8_t>(address >> 8), false},
+	    {c20::sram_write_address_low, static_cast<uint8_t>(address), false},
+	    {c20::sram_write_data_high, static_cast<uint8_t>(data >> 8), false},
+	    {c20::sram_write_data_low, static_cast<uint8_t>(data), true},
+	};
+	for (const auto &w : writes) {
+		if (auto err = phy_write(gpu, port, PhyLane::Zero, w.reg, w.data, w.committed);
+		    err != LIL_SUCCESS)
+			return err;
+	}
+	return LIL_SUCCESS;
 }
 
 template <Generation G>
@@ -265,16 +333,16 @@ std::expected<PhyTx, LilError> read_phy_tx(GpuImpl<G> *gpu, Port port) {
 	uint8_t cmn3 = 0;
 	uint8_t tx1 = 0;
 	if (!read(PhyLane::Zero, c10::vdr_cmn3, cmn3) || !read(PhyLane::Zero, c10::vdr_tx1, tx1)
-	    || !read(PhyLane::Zero, c10::vdr_ovrd, tx.overrides))
+	    || !read(PhyLane::Zero, cx0::vdr_ovrd, tx.overrides))
 		return std::unexpected(LIL_TIMEOUT);
 	tx.vboost = cmn3 >> c10::level3_shift;
 	tx.termctl = tx1 >> c10::level3_shift;
 	for (unsigned ln = 0; ln < tx.levels.size(); ln++) {
 		auto lane = static_cast<PhyLane>(ln / 2);
 		for (unsigned control = 0; control < 3; control++) {
-			if (!read(lane, c10::vdr_override(ln, control), tx.levels[ln][control]))
+			if (!read(lane, cx0::vdr_override(ln, control), tx.levels[ln][control]))
 				return std::unexpected(LIL_TIMEOUT);
-			tx.levels[ln][control] &= c10::override_level_mask;
+			tx.levels[ln][control] &= cx0::override_level_mask;
 		}
 	}
 	return tx;
@@ -296,33 +364,28 @@ LilError set_signal_levels(GpuImpl<G> *gpu, Port port, uint8_t lanes, dp_trainin
 	// returned.
 	program_msgbus_timer(gpu, port);
 	LilError err = LIL_SUCCESS;
-	auto modify = [&](PhyLane lane, uint16_t address, uint8_t clear, uint8_t set, bool committed) {
-		auto result = phy_modify(gpu, port, lane, address, clear, set, committed);
+	auto note = [&](LilError result) {
 		if (err == LIL_SUCCESS)
 			err = result;
 	};
 	auto both = [&](uint16_t address, uint8_t clear, uint8_t set, bool committed) {
 		for (auto lane : regs::all<PhyLane, G>)
-			modify(lane, address, clear, set, committed);
+			note(phy_modify(gpu, port, lane, address, clear, set, committed));
 	};
 	both(c10::vdr_control1, 0, c10::control_msgbus_access, true);
 	both(c10::vdr_cmn3, c10::level3_mask, vboost << c10::level3_shift, false);
 	both(c10::vdr_tx1, c10::level3_mask, termctl << c10::level3_shift, true);
-	for (unsigned ln = 0; ln < lanes; ln++) {
-		auto lane = static_cast<PhyLane>(ln / 2);
-		uint8_t levels[] = {entry.pre_cursor, entry.vswing, entry.post_cursor};
-		for (unsigned control = 0; control < 3; control++)
-			modify(
-			    lane,
-			    c10::vdr_override(ln, control),
-			    c10::override_level_mask,
-			    levels[control],
-			    true
-			);
-	}
-	both(c10::vdr_ovrd, 0, c10::ovrd_tx1 | c10::ovrd_tx2, true);
+	note(write_tx_levels(gpu, port, lanes, entry));
 	both(c10::vdr_control1, 0, c10::control_update_cfg, true);
 	return err;
+}
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError set_hdmi_signal_levels(GpuImpl<G> *gpu, Port port, uint8_t lanes) {
+	// Linux: intel_ddi_buf_trans.c, _mtl_c20_trans_hdmi, whose first entry Linux always uses
+	program_msgbus_timer(gpu, port);
+	return write_tx_levels(gpu, port, lanes, {.vswing = 48, .pre_cursor = 0, .post_cursor = 0});
 }
 
 void log_phy_tx(const PhyTx &tx) {
@@ -350,7 +413,11 @@ void log_phy_tx(const PhyTx &tx) {
 
 template LilError
 set_signal_levels(GpuImpl<Generation::PantherLake> *, Port, uint8_t, dp_training::Drive);
+template LilError set_hdmi_signal_levels(GpuImpl<Generation::PantherLake> *, Port, uint8_t);
 template void program_msgbus_timer(GpuImpl<Generation::PantherLake> *, Port);
+template std::expected<uint16_t, LilError>
+c20_sram_read(GpuImpl<Generation::PantherLake> *, Port, uint16_t);
+template LilError c20_sram_write(GpuImpl<Generation::PantherLake> *, Port, uint16_t, uint16_t);
 template void change_phy_power(GpuImpl<Generation::PantherLake> *, Port, uint8_t);
 template LilError begin_phy_access(GpuImpl<Generation::PantherLake> *, Port);
 template std::expected<PhyTx, LilError> read_phy_tx(GpuImpl<Generation::PantherLake> *, Port);

@@ -1,5 +1,6 @@
 #include <lil/imports.h>
 #include <lil/intel.h>
+#include <utility>
 
 #include "src/connector.hpp"
 #include "src/crtc.hpp"
@@ -68,6 +69,52 @@ void verify_boot_state(GpuImpl<G> *gpu) {
 	lil_log(WARNING, "ptl: the firmware's timings are not those of an EDID mode\n");
 }
 
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void add_hdmi_connector(GpuImpl<G> *gpu, const ptl::HdmiPort &port) {
+	if (auto missing = ptl::missing_power(gpu->boot_display.power, regs::Port::Tc1)) {
+		lil_log(WARNING, "ptl: the firmware left HDMI without %s; it is not supported\n", missing);
+		return;
+	}
+
+	auto boot = ptl::read_hw_state(gpu, regs::Port::Tc1);
+	ptl::log_hw_state(boot);
+	// The first disable() turns off what the firmware lit, and gives back the PHY that it took from
+	// the Type-C subsystem, which it also does without lighting HDMI.
+	auto boot_transcoder = boot.transcoder.value_or(ptl::port_transcoder(boot.port));
+	gpu->port_state(regs::Port::Tc1) = {
+	    .typec_connected = boot.typec->owned || boot.typec->power_requested,
+	    .pll_enabled = boot.pll.pll_requests != 0,
+	    .buffer_enabled = boot.buffer.enabled,
+	    .transcoder = boot_transcoder,
+	    .transcoder_enabled = boot.transcoder.has_value(),
+	};
+	if (boot.transcoder)
+		gpu->pipes[std::to_underlying(boot_transcoder)].plane_enabled = boot.plane.enabled;
+	gpu->hdmi = port;
+	// Linux: intel_ddi.c, intel_ddi_init()
+	gpu->hdmi.lane_reversal |= boot.buffer.reversal;
+
+	auto &con = gpu->connectors[gpu->num_connectors];
+	con.id = gpu->num_connectors++;
+	con.type = HDMI;
+	// The index that Linux gives TC1, too: intel_display_limits.h, PORT_TC1
+	con.ddi_id = DDI_D;
+	con.encoder = static_cast<LilEncoder *>(lil_malloc(sizeof(LilEncoder)));
+	memset(con.encoder, 0, sizeof(*con.encoder));
+	con.encoder->hdmi.ddc_pin = port.ddc_pin;
+	auto transcoder = ptl::port_transcoder(regs::Port::Tc1);
+	con.crtc = Crtc<G>::create(
+	    &con, std::to_underlying(transcoder), static_cast<LilTranscoder>(transcoder), false
+	);
+	lil_log(
+	    INFO,
+	    "ptl: HDMI connector on port TC1, GMBUS pin pair %u, lanes %sreversed\n",
+	    port.ddc_pin,
+	    gpu->hdmi.lane_reversal ? "" : "not "
+	);
+}
+
 } // namespace
 
 template <Generation G>
@@ -117,14 +164,13 @@ bool init_gpu(GpuImpl<G> *gpu) {
 	// anything else touches it, but not before init can no longer fail.
 	quiesce(gpu);
 
-	auto edp = vbt_edp_port(*gpu->bdb);
-	gpu->num_connectors = edp ? 1 : 0;
-	gpu->connectors = Connector<G>::allocate(gpu->num_connectors);
+	auto [edp, hdmi] = vbt_ports(*gpu->bdb);
+	gpu->connectors = Connector<G>::allocate(regs::all<regs::Port, G>.size());
 	if (edp) {
 		gpu->edp = *edp;
 
-		auto &con = gpu->connectors[0];
-		con.id = 0;
+		auto &con = gpu->connectors[gpu->num_connectors];
+		con.id = gpu->num_connectors++;
 		con.type = EDP;
 		con.ddi_id = DDI_A;
 		con.aux_ch = AUX_CH_A;
@@ -177,7 +223,7 @@ bool init_gpu(GpuImpl<G> *gpu) {
 		if (!b.display_pwm())
 			lil_log(WARNING, "ptl: the backlight is not driven by the display engine's PWM\n");
 	} else {
-		lil_log(WARNING, "ptl: the VBT has no eDP panel on port A; no outputs are supported\n");
+		lil_log(WARNING, "ptl: the VBT has no eDP panel on port A\n");
 	}
 
 	gpu->boot_display = read_display_state(gpu);
@@ -237,6 +283,9 @@ bool init_gpu(GpuImpl<G> *gpu) {
 		};
 		gpu->pipes[std::to_underlying(transcoder)].plane_enabled = boot.plane.enabled;
 	}
+
+	if (hdmi)
+		add_hdmi_connector(gpu, *hdmi);
 
 	gpu->scanout_needs_flush = true;
 

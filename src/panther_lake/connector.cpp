@@ -1,5 +1,6 @@
 #include <lil/imports.h>
 #include <limits>
+#include <span>
 
 #include "src/connector.hpp"
 #include "src/dp-aux.hpp"
@@ -60,7 +61,7 @@ template <Generation G>
     requires GenIn<G, regs::PTL>
 bool ConnectorOps<G>::connected(GpuImpl<G> *gpu) {
 	// The eDP panel is built in.
-	return type == EDP;
+	return type == EDP || ptl::probe_hdmi(gpu, this);
 }
 
 template <Generation G>
@@ -69,10 +70,16 @@ LilConnectorInfo ConnectorOps<G>::info(GpuImpl<G> *gpu) {
 	auto modes = static_cast<LilModeInfo *>(lil_malloc(sizeof(LilModeInfo) * ptl::max_edid_modes));
 	memset(modes, 0, sizeof(LilModeInfo) * ptl::max_edid_modes);
 
+	std::span<const LilModeInfo> edid_modes;
+	if (type == EDP)
+		edid_modes = {gpu->edp_modes.data(), gpu->num_edp_modes};
+	else if (gpu->hdmi_sink)
+		edid_modes = {gpu->hdmi_sink->modes.data(), gpu->hdmi_sink->num_modes};
+
 	size_t usable = 0;
-	for (size_t i = 0; i < gpu->num_edp_modes; i++) {
-		if (ptl::compute_config(gpu, ptl::connector_port(*this), gpu->edp_modes[i]))
-			modes[usable++] = gpu->edp_modes[i];
+	for (const auto &mode : edid_modes) {
+		if (ptl::compute_config(gpu, ptl::connector_port(*this), mode))
+			modes[usable++] = mode;
 	}
 	return {.num_modes = static_cast<uint32_t>(usable), .modes = modes};
 }

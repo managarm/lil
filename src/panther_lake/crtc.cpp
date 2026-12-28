@@ -9,13 +9,15 @@ template <Generation G>
     requires GenIn<G, regs::PTL>
 LilError
 GpuOps<G>::check_crtc_modes(size_t count, LilCrtc *const *crtcs, const LilModeInfo *modes) {
-	if (count > 1)
-		return LIL_NO_RESOURCES;
-
+	uint8_t used_ports = 0;
 	for (size_t i = 0; i < count; i++) {
-		auto config = ptl::compute_config(
-		    GpuImpl<G>::from(this), ptl::connector_port(*crtcs[i]->connector), modes[i]
-		);
+		auto port = ptl::connector_port(*crtcs[i]->connector);
+		uint8_t mask = 1 << std::to_underlying(port);
+		if (used_ports & mask)
+			return LIL_NO_RESOURCES;
+		used_ports |= mask;
+
+		auto config = ptl::compute_config(GpuImpl<G>::from(this), port, modes[i]);
 		if (!config)
 			return config.error();
 	}
@@ -90,9 +92,9 @@ void raise_pm_demand(GpuImpl<G> *gpu, const ptl::ModeConfig &config) {
 	ptl::request_pm_demand(gpu, ptl::max_pm_demand(gpu->pm_demand, demand));
 }
 
-// Turns off what is enabled of the port's backlight, plane, pipe, buffer, panel power and PLL, in
-// that order, whichever transcoder drives the port. The port's CRTC on pipe_id has no configuration
-// until a modeset succeeds.
+// Turns off what is enabled of the port's backlight, plane, pipe, buffer, panel power, PLL and
+// Type-C PHY, in that order, whichever transcoder drives the port. The port's CRTC on pipe_id has
+// no configuration until a modeset succeeds.
 template <Generation G>
     requires GenIn<G, regs::PTL>
 void tear_down(GpuImpl<G> *gpu, regs::Port port, unsigned pipe_id) {
@@ -109,22 +111,33 @@ void tear_down(GpuImpl<G> *gpu, regs::Port port, unsigned pipe_id) {
 			gpu->pipes[pipe].plane_enabled = false;
 		}
 		ptl::disable_pipe(gpu, state.transcoder);
+		// If the firmware lit HDMI from it.
+		gpu->boot_display.other_transcoders &= ~(1 << std::to_underlying(state.transcoder));
 		ptl::write_pkgc_latency(gpu);
 		state.transcoder_enabled = false;
 	}
 	if (state.buffer_enabled) {
-		ptl::disable_port(gpu, state.transcoder);
+		if (edp)
+			ptl::disable_port(gpu, state.transcoder);
+		else
+			ptl::disable_hdmi_port(gpu, state.transcoder);
 		state.buffer_enabled = false;
 	}
 	if (edp && gpu->panel_powered) {
 		ptl::power_down_panel(gpu, gpu->backlight.controller);
 		gpu->panel_powered = false;
 	}
-	if (state.pll_enabled) {
+	bool pll_enabled = state.pll_enabled;
+	if (pll_enabled) {
 		ptl::disable_pll(gpu, port);
 		state.pll_enabled = false;
-		request_active_pm_demand(gpu);
 	}
+	if (state.typec_connected) {
+		ptl::disconnect_typec(gpu);
+		state.typec_connected = false;
+	}
+	if (pll_enabled)
+		request_active_pm_demand(gpu);
 }
 
 // Powers the panel up and trains its link. After a failure, tear_down() turns off what is on.
@@ -147,6 +160,29 @@ LilError enable_link(GpuImpl<G> *gpu, const ptl::ModeConfig &config) {
 	return ptl::enable_port(gpu, config);
 }
 
+// Enables the transcoder and pipe of config, which the CRTC on pipe_id has from then on.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void start_pipe(GpuImpl<G> *gpu, unsigned pipe_id, const ptl::ModeConfig &config) {
+	gpu->pipes[pipe_id].config = config;
+	ptl::enable_pipe(gpu, config);
+	gpu->port_state(config.port).transcoder_enabled = true;
+	ptl::write_pkgc_latency(gpu);
+}
+
+// Enables the plane of the running pipe, unless it has yet to get a surface.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void show_surface(GpuImpl<G> *gpu, unsigned pipe_id) {
+	auto &state = gpu->pipes[pipe_id];
+	if (!state.stride)
+		return;
+	ptl::enable_plane(
+	    gpu, static_cast<regs::Pipe>(pipe_id), state.config->plane, state.surface, state.stride
+	);
+	state.plane_enabled = true;
+}
+
 // The eDP panel's part of a modeset, which trains the link before the pipe runs.
 template <Generation G>
     requires GenIn<G, regs::PTL>
@@ -165,27 +201,38 @@ modeset_edp(GpuImpl<G> *gpu, unsigned pipe_id, const LilModeInfo &mode, ptl::Mod
 		tear_down(gpu, config.port, pipe_id);
 		err = enable_link(gpu, config);
 	}
-	// What is on after a failure stays on until disable() turns it off.
 	if (err != LIL_SUCCESS)
 		return err;
 	ptl::log_sink_link(gpu);
 
-	auto &state = gpu->pipes[pipe_id];
-
-	state.config = config;
-	ptl::enable_pipe(gpu, config);
-	gpu->port_state(config.port).transcoder_enabled = true;
-	ptl::write_pkgc_latency(gpu);
-
-	// The plane is enabled once it has a surface.
-	if (state.stride) {
-		ptl::enable_plane(
-		    gpu, static_cast<regs::Pipe>(pipe_id), config.plane, state.surface, state.stride
-		);
-		state.plane_enabled = true;
-	}
-
+	start_pipe(gpu, pipe_id, config);
+	show_surface(gpu, pipe_id);
 	turn_on_backlight(gpu, *config.edp);
+	return LIL_SUCCESS;
+}
+
+// HDMI's part of a modeset, which enables the port once the pipe runs. After a failure, tear_down()
+// turns off what is on.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError modeset_hdmi(GpuImpl<G> *gpu, unsigned pipe_id, const ptl::ModeConfig &config) {
+	auto &state = gpu->port_state(config.port);
+
+	raise_pm_demand(gpu, config);
+	state.typec_connected = true;
+	if (auto err = ptl::connect_typec(gpu); err != LIL_SUCCESS)
+		return err;
+	state.pll_enabled = true;
+	if (auto err = ptl::enable_pll(gpu, config.port, config.pll, config.port_clock);
+	    err != LIL_SUCCESS)
+		return err;
+
+	state.transcoder = config.transcoder;
+	state.buffer_enabled = true;
+	ptl::prepare_hdmi_transcoder(gpu, config);
+	start_pipe(gpu, pipe_id, config);
+	ptl::enable_hdmi_port(gpu, config);
+	show_surface(gpu, pipe_id);
 	return LIL_SUCCESS;
 }
 
@@ -203,8 +250,15 @@ LilError CrtcOps<G>::modeset(GpuImpl<G> *gpu) {
 	// turned off first, so that the modeset programs everything in full.
 	tear_down(gpu, port, pipe_id);
 
-	if (auto err = modeset_edp(gpu, pipe_id, current_mode, *config); err != LIL_SUCCESS)
+	auto err = port == regs::Port::A ? modeset_edp(gpu, pipe_id, current_mode, *config)
+	                                 : modeset_hdmi(gpu, pipe_id, *config);
+	if (err != LIL_SUCCESS) {
+		// A PLL without an active pipe would not count towards the PM demand of later modesets.
+		tear_down(gpu, port, pipe_id);
+		// Also if the modeset failed before the PLL was on.
+		request_active_pm_demand(gpu);
 		return err;
+	}
 
 	request_active_pm_demand(gpu);
 

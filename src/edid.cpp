@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <lil/imports.h>
+#include <span>
 
 #include "src/edid.hpp"
 
@@ -98,6 +100,9 @@ static_assert(sizeof(DetailTiming) == 18);
 constexpr int negative = 1;
 constexpr int positive = 2;
 
+// Whether a detailed timing is interlaced, in which case it only describes a field.
+bool interlaced(const DetailTiming &timing) { return timing.features & 0x80; }
+
 struct KnownMode {
 	// The CTA-861 video identification code, or 0 if the mode has none.
 	uint8_t vic;
@@ -182,6 +187,26 @@ Hertz<Prefix::None> refresh_rate(const LilModeInfo &mode) {
 	return Hertz<Prefix::None, uint64_t>{(clock + pixels / 2) / pixels};
 }
 
+// The tags of the CTA-861 extension's data blocks.
+constexpr uint8_t video_data_block = 2;
+constexpr uint8_t vendor_data_block = 3;
+// Its first byte is an extended tag.
+constexpr uint8_t extended_data_block = 7;
+constexpr uint8_t video_capability_extended_tag = 0;
+
+// Calls fn with the tag and the data of each block of the extension's data block collection, which
+// lies between its header and its detailed timings.
+template <typename F>
+void for_each_data_block(const uint8_t *cta, F fn) {
+	size_t end = std::min<size_t>(cta[2], block_size);
+	for (size_t off = 4; off < end;) {
+		uint8_t tag = cta[off] >> 5;
+		size_t len = cta[off] & 0x1F;
+		fn(tag, std::span{cta + off + 1, std::min(len, block_size - off - 1)});
+		off += 1 + len;
+	}
+}
+
 struct ModeList {
 	LilModeInfo *out;
 	size_t max;
@@ -213,6 +238,35 @@ struct ModeList {
 
 } // namespace
 
+CtaInfo parse_cta(const uint8_t *cta) {
+	CtaInfo info;
+	for_each_data_block(cta, [&](uint8_t tag, std::span<const uint8_t> data) {
+		// HDMI Licensing's OUI, 00-0C-03, followed by at least the sink's physical address. Linux:
+		// drm_edid.c, cea_db_is_hdmi_vsdb() and drm_parse_vcdb()
+		if (tag == vendor_data_block && data.size() >= 5 && data[0] == 0x03 && data[1] == 0x0C
+		    && data[2] == 0x00)
+			info.hdmi = true;
+		if (tag == extended_data_block && data.size() >= 2
+		    && data[0] == video_capability_extended_tag)
+			info.rgb_range_selectable = data[1] & (1 << 6);
+	});
+	return info;
+}
+
+uint8_t video_code(const LilModeInfo &mode) {
+	for (const auto &known : known_modes) {
+		const auto &m = known.mode;
+		// Codes also cover the mode at 1000/1001 of its refresh rate, which rounds to the same one.
+		if (known.vic && m.hactive == mode.hactive && m.hsyncStart == mode.hsyncStart
+		    && m.hsyncEnd == mode.hsyncEnd && m.htotal == mode.htotal && m.vactive == mode.vactive
+		    && m.vsyncStart == mode.vsyncStart && m.vsyncEnd == mode.vsyncEnd
+		    && m.vtotal == mode.vtotal && m.hsyncPolarity == mode.hsyncPolarity
+		    && m.vsyncPolarity == mode.vsyncPolarity && refresh_rate(m) == refresh_rate(mode))
+			return known.vic;
+	}
+	return 0;
+}
+
 size_t collect_modes(
     DisplayData *edid,
     const uint8_t *cta,
@@ -225,7 +279,7 @@ size_t collect_modes(
 
 	// Detailed timings; descriptors with a pixel clock of 0 hold other data.
 	for (auto &timing : edid->detailTimings) {
-		if (!timing.pixelClock)
+		if (!timing.pixelClock || interlaced(timing))
 			continue;
 		LilModeInfo mode = {};
 		timing_to_mode(edid, timing, &mode);
@@ -242,23 +296,23 @@ size_t collect_modes(
 				memcpy(&timing, cta + off, sizeof(timing));
 				if (!timing.pixelClock)
 					break;
+				if (interlaced(timing))
+					continue;
 				LilModeInfo mode = {};
 				timing_to_mode(edid, timing, &mode);
 				list.add(mode);
 			}
-
-			// Short video descriptors of the video data blocks (tag 2).
-			for (size_t off = 4; off < dtd_offset && off < block_size;) {
-				uint8_t tag = cta[off] >> 5;
-				size_t len = cta[off] & 0x1F;
-				for (size_t i = 1; tag == 2 && i <= len && off + i < block_size; i++) {
-					uint8_t svd = cta[off + i];
-					// VICs 1 to 64 use bit 7 to mark the sink's native modes.
-					list.add(find_known_mode((svd & 0x7F) <= 64 ? svd & 0x7F : svd));
-				}
-				off += 1 + len;
-			}
 		}
+
+		for_each_data_block(cta, [&](uint8_t tag, std::span<const uint8_t> data) {
+			if (tag != video_data_block)
+				return;
+			// Short video descriptors
+			for (uint8_t svd : data) {
+				// VICs 1 to 64 use bit 7 to mark the sink's native modes.
+				list.add(find_known_mode((svd & 0x7F) <= 64 ? svd & 0x7F : svd));
+			}
+		});
 	}
 
 	// Standard timings: (hactive / 8 - 31, aspect ratio and refresh rate - 60); 0x0101 is unused.

@@ -51,6 +51,16 @@ struct IndexValues<Port> {
 	static constexpr IndexValue values[] = {{"A", PTL}, {"TC1", PTL}};
 };
 
+// The power slices of the DBUF.
+//
+// PTL: intel_display_power.h, enum dbuf_slice
+enum class DbufSlice : uint8_t { S1, S2, S3, S4 };
+
+template <>
+struct IndexValues<DbufSlice> {
+	static constexpr IndexValue values[] = {{"S1", PTL}, {"S2", PTL}, {"S3", PTL}, {"S4", PTL}};
+};
+
 } // namespace regs
 
 namespace regs::cpu {
@@ -440,7 +450,7 @@ struct TRANSCODER_DDI_FUNC_CTL : Register<TRANSCODER_DDI_FUNC_CTL> {
 	// Set for active high sync pulses.
 	struct VsyncHigh : Field<bool, bit(17)> {};
 	struct HsyncHigh : Field<bool, bit(16)> {};
-	// The DisplayPort lanes, minus 1.
+	// The lanes, minus 1. Linux also sets it for HDMI, whose TMDS signal takes 4.
 	struct PortWidth : Field<uint8_t, bits(3, 1)> {};
 
 	using fields = FieldList<Enable, Port, ModeSelect, Bpc, VsyncHigh, HsyncHigh, PortWidth>;
@@ -558,6 +568,75 @@ static_assert(check<
               TRANSCODER_SET_CONTEXT_LATENCY,
               TRANSCODER_CHICKEN,
               DP_MIN_HBLANK_CTL>());
+
+#pragma mark - Infoframes
+
+// Transcoder data island packet control: the infoframes and other packets that HDMI, or DisplayPort
+// as SDPs, carries during blanking. VIDEO_DIP_CTL in src/regs.hpp describes the register of KBL.
+//
+// PTL: intel_display_regs.h, HSW_TVIDEO_DIP_CTL
+struct TRANSCODER_DIP_CTL : Register<TRANSCODER_DIP_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60200).stride(0x1000);
+
+	struct DrmEnable : Field<bool, bit(28)> {};
+	struct AdaptiveSyncEnable : Field<bool, bit(23)> {};
+	struct VscEnable : Field<bool, bit(20)> {};
+	// The general control packet, TRANSCODER_DIP_GCP.
+	struct GcpEnable : Field<bool, bit(16)> {};
+	// The AVI infoframe, TRANSCODER_DIP_AVI_DATA.
+	struct AviEnable : Field<bool, bit(12)> {};
+	struct VendorEnable : Field<bool, bit(8)> {};
+	struct GmpEnable : Field<bool, bit(4)> {};
+	struct SpdEnable : Field<bool, bit(0)> {};
+
+	using fields = FieldList<
+	    DrmEnable,
+	    AdaptiveSyncEnable,
+	    VscEnable,
+	    GcpEnable,
+	    AviEnable,
+	    VendorEnable,
+	    GmpEnable,
+	    SpdEnable>;
+};
+
+// Transcoder general control packet, which HDMI sinks expect; its color depth and phase only matter
+// above 8 bits per color.
+//
+// PTL: intel_display_regs.h, HSW_TVIDEO_DIP_GCP
+struct TRANSCODER_DIP_GCP : Register<TRANSCODER_DIP_GCP> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60210).stride(0x1000);
+
+	struct ColorIndication : Field<bool, bit(2)> {};
+	struct DefaultPhaseEnable : Field<bool, bit(1)> {};
+	struct AvMute : Field<bool, bit(0)> {};
+
+	using fields = FieldList<ColorIndication, DefaultPhaseEnable, AvMute>;
+};
+
+// Dword N (0 to 7) of the transcoder's AVI infoframe, from its first byte in the lowest bits on.
+// Byte 3 of the first dword is a hole for the ECC of the header. All dwords have to be written, as
+// the hardware computes the ECC over them.
+//
+// PTL: intel_display_regs.h, HSW_TVIDEO_DIP_AVI_DATA; intel_hdmi.c, intel_write_infoframe() and
+// hsw_write_infoframe()
+template <unsigned N>
+struct TRANSCODER_DIP_AVI_DATA : Register<TRANSCODER_DIP_AVI_DATA<N>> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Transcoder>(0x60220 + N * 4).stride(0x1000);
+
+	struct Data : Register<TRANSCODER_DIP_AVI_DATA<N>>::template Field<uint32_t, bits(31, 0)> {};
+
+	using fields = FieldList<Data>;
+};
+
+static_assert(check<
+              TRANSCODER_DIP_CTL,
+              TRANSCODER_DIP_GCP,
+              TRANSCODER_DIP_AVI_DATA<0>,
+              TRANSCODER_DIP_AVI_DATA<7>>());
 
 #pragma mark - VRR timing generator
 
@@ -911,6 +990,31 @@ struct DPFC_CONTROL : Register<DPFC_CONTROL> {
 };
 
 static_assert(check<DPFC_CONTROL>());
+
+#pragma mark - Power wells
+
+// The firmware's and the driver's requests for power wells, each next to the well's state; a well
+// is on while anyone requests it. The Type-C ports need PG2, and each pipe its own well (PG_A to
+// PG_D).
+//
+// PTL: intel_display_regs.h, HSW_PWR_WELL_CTL1 and HSW_PWR_WELL_CTL2
+struct PWR_WELL_CTL_BIOS : Register<PWR_WELL_CTL_BIOS> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x45400);
+
+	struct Pg2Request : Field<bool, bit(3)> {};
+	struct Pg2State : RoField<bool, bit(2)> {};
+	struct PipeRequest : FieldArray<Pipe, bool, bit(11).stride(2)> {};
+	struct PipeState : FieldArray<Pipe, bool, bit(10).stride(2)> {};
+
+	using fields = FieldList<Pg2Request, Pg2State, PipeRequest, PipeState>;
+};
+
+struct PWR_WELL_CTL_DRIVER : Like<PWR_WELL_CTL_DRIVER, PWR_WELL_CTL_BIOS> {
+	static constexpr auto addresses = at(0x45404);
+};
+
+static_assert(check<PWR_WELL_CTL_BIOS, PWR_WELL_CTL_DRIVER>());
 
 #pragma mark - Display C-states
 
@@ -1804,6 +1908,65 @@ static_assert(check<
               CUR_WM_SAGV,
               CUR_WM_SAGV_TRANS,
               CUR_BUF_CFG>());
+
+#pragma mark - DBUF slices and MBUS
+
+// Power of a DBUF slice. DBUF_CTL in src/regs.hpp describes the register of KBL.
+//
+// PTL: skl_watermark_regs.h, DBUF_CTL_S
+struct DBUF_SLICE_CTL : Register<DBUF_SLICE_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<DbufSlice>({0x45008, 0x44FE8, 0x44300, 0x44304});
+
+	struct PowerRequest : Field<bool, bit(31)> {};
+	struct PowerState : RoField<bool, bit(30)> {};
+	struct TrackerStateService : Field<uint8_t, bits(23, 19)> {};
+	struct MinTrackerStateService : Field<uint8_t, bits(18, 16)> {};
+
+	using fields = FieldList<PowerRequest, PowerState, TrackerStateService, MinTrackerStateService>;
+};
+
+// The memory bus between the DBUF and the pipes: whether its two halves are joined for one pipe.
+//
+// PTL: skl_watermark_regs.h, MBUS_CTL
+struct MBUS_CTL : Register<MBUS_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = at(0x4438C);
+
+	struct Join : Field<bool, bit(31)> {};
+	// 0 for 2x2, 1 for 1x4, which goes with Join.
+	struct HashingMode : Field<uint8_t, bit(30)> {};
+	// 7 selects none.
+	struct JoinPipeSelect : Field<uint8_t, bits(28, 26)> {};
+	struct TranslationThrottleMin : Field<uint8_t, bits(15, 13)> {};
+
+	using fields = FieldList<Join, HashingMode, JoinPipeSelect, TranslationThrottleMin>;
+};
+
+// A pipe's credits on the memory bus
+//
+// PTL: skl_watermark_regs.h, PIPE_MBUS_DBOX_CTL
+struct PIPE_MBUS_DBOX_CTL : Register<PIPE_MBUS_DBOX_CTL> {
+	static constexpr Gens gens = PTL;
+	static constexpr auto addresses = per<Pipe>(0x7003C).stride(0x1000);
+
+	struct B2bTransactionsMax : Field<uint8_t, bits(24, 20)> {};
+	struct B2bTransactionsDelay : Field<uint8_t, bits(19, 17)> {};
+	struct RegulateB2bTransactions : Field<bool, bit(16)> {};
+	struct BCredit : Field<uint8_t, bits(12, 8)> {};
+	struct ICredit : Field<uint8_t, bits(7, 5)> {};
+	struct ACredit : Field<uint8_t, bits(3, 0)> {};
+
+	using fields = FieldList<
+	    B2bTransactionsMax,
+	    B2bTransactionsDelay,
+	    RegulateB2bTransactions,
+	    BCredit,
+	    ICredit,
+	    ACredit>;
+};
+
+static_assert(check<DBUF_SLICE_CTL, MBUS_CTL, PIPE_MBUS_DBOX_CTL>());
 
 #pragma mark - Memory latencies
 

@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <iterator>
 #include <lil/imports.h>
 
 #include "src/panther_lake/ptl.hpp"
@@ -14,7 +15,16 @@ namespace {
 constexpr uint8_t dvo_port_hdmi_a = 0;
 constexpr uint8_t dvo_port_dp_a = 10;
 
+// The DVO port values of port TC1. Linux: intel_bios.c, xelpd_port_mapping
+constexpr uint8_t dvo_port_dp_f = 13;
+constexpr uint8_t dvo_port_hdmi_f = 14;
+
 constexpr uint8_t aux_channel_a = 0x40;
+
+// The GMBUS pin pairs of ChildDevice::DdcPin, from 1 on. Linux: intel_bios.c, adlp_ddc_pin_map
+constexpr uint8_t ddc_pins[] = {1, 2, 9, 10, 11, 12};
+// The pin pair of TC1 in Linux's intel_gmbus.c, gmbus_pins_mtp
+constexpr uint8_t default_ddc_pin = 9;
 
 // The symbol clock in kHz of ChildDevice::DpMaxLinkRate and DpMaxLinkRateLegacy; 0 for no limit.
 // Rates that port A does not have count as none. Linux: intel_bios.c,
@@ -32,16 +42,97 @@ uint32_t child_max_rate(const Child &child) {
 	return 0;
 }
 
+// The eDP panel's port, if that is what the child device describes and lil supports it.
+template <typename Child>
+std::optional<ptl::EdpPort> edp_port(const vbt::Bdb &bdb, const Child &child) {
+	uint16_t type = child.template get<ChildDevice::DeviceType>();
+	uint8_t dvo_port = child.template get<ChildDevice::DvoPort>();
+	uint8_t aux_channel = child.template get<ChildDevice::AuxChannel>();
+	auto name = vbt::dvo_get_name(dvo_port);
+
+	if (!(type & ChildDevice::TypeDisplayPortOutput)
+	    || !(type & ChildDevice::TypeInternalConnector))
+		return std::nullopt;
+
+	if (dvo_port != dvo_port_dp_a && dvo_port != dvo_port_hdmi_a) {
+		lil_log(
+		    WARNING,
+		    "ptl: the eDP panel on %s is not supported, only port A is\n",
+		    name ? name : "an unknown port"
+		);
+		return std::nullopt;
+	}
+	if (aux_channel != aux_channel_a) {
+		lil_log(
+		    WARNING,
+		    "ptl: the eDP panel uses AUX channel %#x, which is not supported\n",
+		    aux_channel
+		);
+		return std::nullopt;
+	}
+
+	ptl::EdpPort edp;
+	edp.lane_reversal = child.template get_if<ChildDevice::LaneReversal>().value_or(false);
+	// Linux: intel_bios.c, intel_bios_dp_max_lane_count()
+	if (auto lanes = child.template get_if<ChildDevice::DpMaxLaneCount>())
+		edp.max_lanes = *lanes + 1;
+	edp.max_rate = child_max_rate(child);
+	// Linux: intel_bios.c, intel_bios_encoder_reject_edp_rate()
+	constexpr uint16_t all_rates = 0xFFF;
+	edp.rejected_rates = child.template get_if<ChildDevice::EdpRejectedRates>().value_or(0);
+	if (edp.rejected_rates == all_rates)
+		edp.rejected_rates = 0;
+	if (auto features = bdb.block<vbt::GeneralFeatures>())
+		edp.ssc = features->get<vbt::GeneralFeatures::EnableSsc>();
+	return edp;
+}
+
+// The HDMI connector's port, if that is what the child device describes and lil supports it.
+template <typename Child>
+std::optional<ptl::HdmiPort> hdmi_port(const Child &child) {
+	uint16_t type = child.template get<ChildDevice::DeviceType>();
+	uint8_t dvo_port = child.template get<ChildDevice::DvoPort>();
+	auto name = vbt::dvo_get_name(dvo_port);
+
+	// Linux: intel_bios.c, intel_bios_encoder_supports_hdmi(). Ports that also carry DisplayPort
+	// are left out, as they are USB-C or dual-mode connectors.
+	if (!(type & ChildDevice::TypeTmdsDviSignaling) || (type & ChildDevice::TypeNotHdmiOutput)
+	    || (type & ChildDevice::TypeDisplayPortOutput))
+		return std::nullopt;
+
+	if (dvo_port != dvo_port_dp_f && dvo_port != dvo_port_hdmi_f) {
+		lil_log(
+		    WARNING,
+		    "ptl: the HDMI connector on %s is not supported, only port TC1 is\n",
+		    name ? name : "an unknown port"
+		);
+		return std::nullopt;
+	}
+	if (child.template get_if<ChildDevice::DedicatedExternal>().value_or(false)) {
+		lil_log(
+		    WARNING, "ptl: HDMI connectors outside of the Type-C subsystem are not supported\n"
+		);
+		return std::nullopt;
+	}
+
+	ptl::HdmiPort hdmi;
+	hdmi.lane_reversal = child.template get_if<ChildDevice::LaneReversal>().value_or(false);
+	uint8_t vbt_pin = child.template get<ChildDevice::DdcPin>();
+	hdmi.ddc_pin =
+	    vbt_pin >= 1 && vbt_pin <= std::size(ddc_pins) ? ddc_pins[vbt_pin - 1] : default_ddc_pin;
+	return hdmi;
+}
+
 } // namespace
 
 namespace ptl {
 
-std::optional<EdpPort> vbt_edp_port(const vbt::Bdb &bdb) {
+VbtPorts vbt_ports(const vbt::Bdb &bdb) {
+	VbtPorts ports;
 	auto defs = bdb.block<vbt::GeneralDefinitions>();
 	if (!defs)
-		return std::nullopt;
+		return ports;
 
-	std::optional<EdpPort> edp;
 	for (auto child : vbt::child_devices(*defs)) {
 		uint16_t type = child.get<ChildDevice::DeviceType>();
 		if (!type)
@@ -52,53 +143,28 @@ std::optional<EdpPort> vbt_edp_port(const vbt::Bdb &bdb) {
 		auto name = vbt::dvo_get_name(dvo_port);
 		lil_log(
 		    INFO,
-		    "ptl: VBT child device of type %#x on %s, AUX channel %#x\n",
+		    "ptl: VBT child device of type %#x on %s, AUX channel %#x, DDC pin %u\n",
 		    type,
 		    name ? name : "an unknown port",
-		    aux_channel
+		    aux_channel,
+		    child.get<ChildDevice::DdcPin>()
 		);
 
-		if (!(type & ChildDevice::TypeDisplayPortOutput)
-		    || !(type & ChildDevice::TypeInternalConnector))
-			continue;
-
-		if (dvo_port != dvo_port_dp_a && dvo_port != dvo_port_hdmi_a) {
-			lil_log(
-			    WARNING,
-			    "ptl: the eDP panel on %s is not supported, only port A is\n",
-			    name ? name : "an unknown port"
-			);
-			continue;
+		if (auto edp = edp_port(bdb, child)) {
+			if (ports.edp)
+				lil_log(WARNING, "ptl: the VBT has a second eDP panel on port A; it is ignored\n");
+			else
+				ports.edp = edp;
 		}
-		if (aux_channel != aux_channel_a) {
-			lil_log(
-			    WARNING,
-			    "ptl: the eDP panel uses AUX channel %#x, which is not supported\n",
-			    aux_channel
-			);
-			continue;
+		if (auto hdmi = hdmi_port(child)) {
+			if (ports.hdmi)
+				lil_log(WARNING, "ptl: the VBT has a second HDMI connector; it is ignored\n");
+			else
+				ports.hdmi = hdmi;
 		}
-		if (edp) {
-			lil_log(WARNING, "ptl: the VBT has a second eDP panel on port A; it is ignored\n");
-			continue;
-		}
-
-		edp.emplace();
-		edp->lane_reversal = child.get_if<ChildDevice::LaneReversal>().value_or(false);
-		// Linux: intel_bios.c, intel_bios_dp_max_lane_count()
-		if (auto lanes = child.get_if<ChildDevice::DpMaxLaneCount>())
-			edp->max_lanes = *lanes + 1;
-		edp->max_rate = child_max_rate(child);
-		// Linux: intel_bios.c, intel_bios_encoder_reject_edp_rate()
-		constexpr uint16_t all_rates = 0xFFF;
-		edp->rejected_rates = child.get_if<ChildDevice::EdpRejectedRates>().value_or(0);
-		if (edp->rejected_rates == all_rates)
-			edp->rejected_rates = 0;
-		if (auto features = bdb.block<vbt::GeneralFeatures>())
-			edp->ssc = features->get<vbt::GeneralFeatures::EnableSsc>();
 	}
 
-	return edp;
+	return ports;
 }
 
 VbtBacklight vbt_backlight(const vbt::Bdb &bdb, vbt::Panel panel, regs::PanelController fallback) {

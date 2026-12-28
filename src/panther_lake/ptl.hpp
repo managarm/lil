@@ -16,6 +16,7 @@
 #include "src/base.hpp"
 #include "src/dp-aux.hpp"
 #include "src/dp-link-training.hpp"
+#include "src/edid.hpp"
 
 namespace ptl {
 
@@ -228,6 +229,39 @@ struct Watermarks {
 	bool operator==(const Watermarks &) const = default;
 };
 
+// Registers that the C10 and the C20 PHY have on their message bus. Linux: intel_cx0_phy_regs.h
+namespace cx0 {
+
+// PHY_CX0_TX_CONTROL(tx, 2) of the port's transmitter ln, on the PHY lane ln / 2.
+constexpr uint16_t tx_control2(unsigned ln) { return 0x400 + (ln % 2) * 0x200 + 2; }
+inline constexpr uint8_t control2_disable_tx = 1 << 6;
+
+// PHY_C10_VDR_CUSTOM_WIDTH and PHY_C20_VDR_CUSTOM_WIDTH, which is 0 for the 10-bit symbols of
+// 8b/10b links.
+inline constexpr uint16_t vdr_custom_width = 0xD02;
+inline constexpr uint8_t custom_width_mask = 0b11;
+
+// PHY_C10_VDR_OVRD: the override enables of the levels below, for TX1 and TX2 of a lane.
+inline constexpr uint16_t vdr_ovrd = 0xD71;
+inline constexpr uint8_t ovrd_tx1 = 1 << 0;
+inline constexpr uint8_t ovrd_tx2 = 1 << 2;
+inline constexpr uint8_t override_level_mask = 0b11'1111;
+
+// PHY_CX0_VDROVRD_CTL: the pre-cursor (control 0), swing (1) and post-cursor (2) level of the
+// port's transmitter ln, on the PHY lane ln / 2.
+constexpr uint16_t vdr_override(unsigned ln, unsigned control) {
+	return 0xD80 + ((ln / 2) ^ (ln % 2)) * 0x10 + control;
+}
+
+// The drive levels of a transmitter.
+struct TxLevels {
+	uint8_t vswing;
+	uint8_t pre_cursor;
+	uint8_t post_cursor;
+};
+
+} // namespace cx0
+
 // Registers of the C10 PHY on its message bus. Linux: intel_cx0_phy_regs.h
 namespace c10 {
 
@@ -243,30 +277,11 @@ inline constexpr uint16_t vdr_cmn3 = 0xC23;
 inline constexpr uint16_t vdr_tx1 = 0xC31;
 inline constexpr unsigned level3_shift = 5;
 inline constexpr uint8_t level3_mask = 0b111 << level3_shift;
-// PHY_C10_VDR_OVRD: the override enables of the levels below, for TX1 and TX2 of a lane.
-inline constexpr uint16_t vdr_ovrd = 0xD71;
-inline constexpr uint8_t ovrd_tx1 = 1 << 0;
-inline constexpr uint8_t ovrd_tx2 = 1 << 2;
-inline constexpr uint8_t override_level_mask = 0b11'1111;
-
-// PHY_CX0_VDROVRD_CTL: the pre-cursor (control 0), swing (1) and post-cursor (2) level of the
-// port's transmitter ln, on the PHY lane ln / 2.
-constexpr uint16_t vdr_override(unsigned ln, unsigned control) {
-	return 0xD80 + ((ln / 2) ^ (ln % 2)) * 0x10 + control;
-}
 
 // PHY_C10_VDR_PLL(0), PHY_C10_VDR_CMN(0) and PHY_C10_VDR_TX(0)
 inline constexpr uint16_t vdr_pll0 = 0xC00;
 inline constexpr uint16_t vdr_cmn0 = 0xC20;
 inline constexpr uint16_t vdr_tx0 = 0xC30;
-
-// PHY_CX0_TX_CONTROL(tx, 2) of the port's transmitter ln, on the PHY lane ln / 2.
-constexpr uint16_t tx_control2(unsigned ln) { return 0x400 + (ln % 2) * 0x200 + 2; }
-inline constexpr uint8_t control2_disable_tx = 1 << 6;
-
-// PHY_C10_VDR_CUSTOM_WIDTH, which is 0 for the 10-bit symbols of 8b/10b links.
-inline constexpr uint16_t vdr_custom_width = 0xD02;
-inline constexpr uint8_t custom_width_mask = 0b11;
 
 // The registers that set up the PHY's PLL.
 struct Pll {
@@ -278,6 +293,56 @@ struct Pll {
 };
 
 } // namespace c10
+
+// Registers of the C20 PHY on its message bus. Linux: intel_cx0_phy_regs.h
+namespace c20 {
+
+// RAWLANEAONX_DIG_TX_MPLLB_CAL_DONE_BANK: SRAM words that mark PLL B's calibration as done.
+inline constexpr uint16_t mpllb_cal_done_bank = 0x303D;
+inline constexpr unsigned num_cal_done_banks = 4;
+
+// The registers through which the PHY's SRAM is accessed, a 16-bit word at a time.
+inline constexpr uint16_t sram_write_address_low = 0xC02;
+inline constexpr uint16_t sram_write_address_high = 0xC03;
+inline constexpr uint16_t sram_write_data_low = 0xC04;
+inline constexpr uint16_t sram_write_data_high = 0xC05;
+inline constexpr uint16_t sram_read_address_low = 0xC06;
+inline constexpr uint16_t sram_read_address_high = 0xC07;
+inline constexpr uint16_t sram_read_data_low = 0xC08;
+inline constexpr uint16_t sram_read_data_high = 0xC09;
+
+// PHY_C20_VDR_CUSTOM_SERDES_RATE: the protocol (HDMI FRL, DisplayPort) and the DisplayPort rate,
+// all 0 for TMDS, and the context that the PHY uses, B if set.
+inline constexpr uint16_t vdr_serdes_rate = 0xD00;
+inline constexpr uint8_t serdes_rate_mask = 1 << 7 | 1 << 6 | 0b1111 << 1;
+inline constexpr uint8_t serdes_context_b = 1 << 0;
+// PHY_C20_VDR_HDMI_RATE, which is 0 for TMDS.
+inline constexpr uint16_t vdr_hdmi_rate = 0xD01;
+inline constexpr uint8_t hdmi_rate_mask = 0b11;
+
+// The SRAM addresses of a context, i.e. of one of the two configurations that the PHY holds. Word i
+// of a block lies at the block's address minus i.
+struct Context {
+	uint16_t tx;
+	uint16_t cmn;
+	uint16_t mpllb;
+};
+inline constexpr Context context_a{.tx = 0xCF2E, .cmn = 0xCDAA, .mpllb = 0xCB5A};
+inline constexpr Context context_b{.tx = 0xCF2A, .cmn = 0xCDA5, .mpllb = 0xCB4E};
+
+// The SRAM words that set up the PHY's PLL B, and the rate registers.
+struct Pll {
+	std::array<uint16_t, 3> tx{};
+	std::array<uint16_t, 4> cmn{};
+	std::array<uint16_t, 11> mpllb{};
+	uint8_t custom_width = 0;
+	uint8_t serdes_rate = 0;
+	uint8_t hdmi_rate = 0;
+
+	bool operator==(const Pll &) const = default;
+};
+
+} // namespace c20
 
 // The transmitter settings of port A's C10 PHY.
 struct PhyTx {
@@ -304,8 +369,10 @@ struct PllConfig {
 	uint8_t active_state = 0;
 	uint8_t staggering_delay = 0;
 	uint8_t disabled_tx = 0;
-	// Only read back while the PLL is requested.
-	c10::Pll c10;
+	// Has a value for port A, but is only read back while the PLL is requested.
+	std::optional<c10::Pll> c10;
+	// Likewise for port TC1.
+	std::optional<c20::Pll> c20;
 
 	bool operator==(const PllConfig &) const = default;
 };
@@ -376,6 +443,18 @@ struct SinkCaps {
 	size_t num_rates = 0;
 };
 
+// A pipe's credits on the memory bus to its DBUF slices.
+struct MbusCredits {
+	uint8_t a = 0;
+	uint8_t b = 0;
+	uint8_t i = 0;
+	bool regulate_b2b = false;
+	uint8_t b2b_max = 0;
+	uint8_t b2b_delay = 0;
+
+	bool operator==(const MbusCredits &) const = default;
+};
+
 // The part of a ModeConfig that only the eDP panel has.
 struct EdpConfig {
 	// The sink's LINK_BW_SET, or 0 and its LINK_RATE_SET.
@@ -386,6 +465,21 @@ struct EdpConfig {
 	PanelPowerConfig panel_power;
 	// Without a value if the display engine's PWM does not drive the backlight.
 	std::optional<BacklightConfig> backlight;
+};
+
+// The type of HDMI's signal and the packets that it carries: in a ModeConfig as computed, in a
+// HwState as read back.
+struct HdmiConfig {
+	// Hdmi, or Dvi for sinks that only take DVI signals, which carry no packets.
+	regs::cpu::TRANSCODER_DDI_FUNC_CTL::Mode mode{};
+	bool gcp_enabled = false;
+	// TRANSCODER_DIP_GCP, which is 0 for 8 bits per color.
+	uint32_t gcp = 0;
+	bool avi_enabled = false;
+	// TRANSCODER_DIP_AVI_DATA
+	std::array<uint32_t, 8> avi{};
+	// Whether there are packets that lil does not send.
+	bool other_packets = false;
 };
 
 // The display hardware's state that a CRTC's mode determines, as compute_config() computes it.
@@ -404,15 +498,20 @@ struct ModeConfig {
 	// In kHz.
 	uint32_t pixel_clock = 0;
 	uint8_t lanes = 0;
-	// The clock of the port's PHY in kHz: the symbol clock of a DisplayPort link.
+	// The clock of the port's PHY in kHz: the symbol clock of a DisplayPort link, or HDMI's TMDS
+	// character clock.
 	uint32_t port_clock = 0;
 	PllConfig pll;
 	BufferConfig buffer;
 	PipeConfig pipe;
+	// Which the firmware has programmed.
+	MbusCredits mbus;
 	Watermarks wm;
 	PlaneConfig plane;
 	// Has a value for port A.
 	std::optional<EdpConfig> edp;
+	// Has a value for port TC1.
+	std::optional<HdmiConfig> hdmi;
 };
 
 // The configurations of the active pipes, or nullptr.
@@ -437,6 +536,8 @@ struct PipeState {
 
 // What is enabled of a port, by lil or by the firmware.
 struct PortState {
+	// Whether the display has the PHY of port TC1, or at least asks the Type-C subsystem for it.
+	bool typec_connected = false;
 	bool pll_enabled = false;
 	// Whether the buffer is enabled, on port A together with the link.
 	bool buffer_enabled = false;
@@ -447,8 +548,21 @@ struct PortState {
 	bool transcoder_enabled = false;
 };
 
+// The power that the pipes and ports have, which lil leaves as the firmware set it up.
+struct PowerState {
+	// Whether the power well of the Type-C ports is on, and that of their part of the PICA block.
+	bool pg2 = false;
+	bool tc_pica = false;
+	// With a bit per pipe and per DBUF slice.
+	uint8_t pipes = 0;
+	uint8_t dbuf_slices = 0;
+	// Whether a single pipe has all DBUF slices.
+	bool mbus_joined = false;
+};
+
 // The state of the display as a whole, as read_display_state() reads it back.
 struct DisplayState {
+	PowerState power;
 	// In kHz.
 	uint32_t cdclk = 0;
 	// The memory latency of each watermark level, in us, as the hardware reports it.
@@ -462,8 +576,18 @@ struct DisplayState {
 	// The memory bandwidth or frequency that the firmware demands, which lil leaves as it is.
 	uint16_t qgv_bandwidth = 0;
 	uint8_t qgv_index = 0;
-	// The transcoders that run without driving the eDP panel, with a bit per transcoder.
+	// The transcoders that run without driving the eDP panel, with a bit per transcoder. In
+	// boot_display, those that the firmware lit and that lil has not turned off.
 	uint8_t other_transcoders = 0;
+};
+
+// Who has the PHY of port TC1, and the power of the Type-C subsystem.
+struct TypecState {
+	// Whether the display may take the PHY.
+	bool ready = false;
+	bool power_requested = false;
+	bool powered = false;
+	bool owned = false;
 };
 
 // The part of a HwState that only the eDP panel has.
@@ -500,6 +624,7 @@ struct HwState {
 	PllConfig pll;
 	BufferConfig buffer;
 	PipeConfig pipe;
+	MbusCredits mbus;
 	Watermarks wm;
 	// The DBUF blocks of the transcoder's pipe: the union of its planes' allocations.
 	DdbRange pipe_ddb;
@@ -510,10 +635,29 @@ struct HwState {
 	GpuAddr plane_surface = 0;
 	// Has a value for port A.
 	std::optional<EdpState> edp;
+	// Has a value for port TC1.
+	std::optional<TypecState> typec;
+	// Has a value for port TC1 if a transcoder drives it.
+	std::optional<HdmiConfig> hdmi;
 };
 
-// The most modes that lil takes from the eDP panel's EDID.
+// The most modes that lil takes from a sink's EDID.
 inline constexpr size_t max_edid_modes = 8;
+
+// The bits per color of HDMI, which every sink takes.
+inline constexpr uint8_t hdmi_bpc = 8;
+
+// What the last probe of the HDMI connector found.
+struct HdmiSink {
+	bool hotplug_pin = false;
+	bool hotplug_detection = false;
+	bool connected = false;
+	// The base block and the first extension block, or 0 where nothing was read.
+	std::array<uint8_t, 2 * edid::block_size> edid_blocks{};
+	edid::CtaInfo cta;
+	std::array<LilModeInfo, max_edid_modes> modes{};
+	size_t num_modes = 0;
+};
 
 // The eDP panel's backlight, as the VBT's backlight entry of the panel describes it. Linux:
 // intel_bios.c, parse_lfp_backlight()
@@ -548,6 +692,19 @@ struct EdpPort {
 	bool ssc = true;
 };
 
+// The port of the HDMI connector, as the VBT's child device describes it. Only TC1 is supported.
+struct HdmiPort {
+	bool lane_reversal = false;
+	// The GMBUS pin pair of the sink's EDID.
+	uint8_t ddc_pin = 0;
+};
+
+// The ports that the VBT describes and that lil supports.
+struct VbtPorts {
+	std::optional<EdpPort> edp;
+	std::optional<HdmiPort> hdmi;
+};
+
 } // namespace ptl
 
 template <Generation G>
@@ -573,6 +730,11 @@ struct GpuOps<G> : Gpu {
 	bool use_fastest_link = false;
 	// Whether the backlight is on, which it is while a CRTC on the eDP panel is.
 	bool backlight_enabled = false;
+
+	// Valid if the GPU has an HDMI connector.
+	ptl::HdmiPort hdmi{};
+	// Without a value until the connector is probed.
+	std::optional<ptl::HdmiSink> hdmi_sink;
 
 	// The state that the firmware left the hardware in, boot_state that of port A.
 	ptl::DisplayState boot_display{};
@@ -667,6 +829,15 @@ LilError phy_modify(
     bool committed
 );
 
+// Accesses a word of the SRAM of the port's C20 PHY.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+std::expected<uint16_t, LilError> c20_sram_read(GpuImpl<G> *gpu, regs::Port port, uint16_t address);
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError c20_sram_write(GpuImpl<G> *gpu, regs::Port port, uint16_t address, uint16_t data);
+
 // Changes the power state of both lanes of the port's PHY.
 template <Generation G>
     requires GenIn<G, regs::PTL>
@@ -690,6 +861,11 @@ template <Generation G>
 LilError
 set_signal_levels(GpuImpl<G> *gpu, regs::Port port, uint8_t lanes, dp_training::Drive drive);
 
+// Programs the transmitters of the port's C20 PHY for TMDS.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError set_hdmi_signal_levels(GpuImpl<G> *gpu, regs::Port port, uint8_t lanes);
+
 template <Generation G>
     requires GenIn<G, regs::PTL>
 PllConfig read_pll(GpuImpl<G> *gpu, regs::Port port);
@@ -697,7 +873,10 @@ PllConfig read_pll(GpuImpl<G> *gpu, regs::Port port);
 void log_pll(regs::Port port, const PllConfig &pll);
 
 // The PLL's configuration for a link of rate kHz as select_link() returns it.
-PllConfig compute_pll(uint32_t rate, uint8_t lanes, bool reversal, bool ssc);
+PllConfig compute_edp_pll(uint32_t rate, uint8_t lanes, bool reversal, bool ssc);
+
+// The PLL's configuration for a TMDS clock of rate kHz.
+PllConfig compute_hdmi_pll(uint32_t rate, bool reversal);
 
 // Logs every field in which state differs from config; true if there is none.
 bool verify_pll(const PllConfig &config, const PllConfig &state);
@@ -711,6 +890,25 @@ LilError enable_pll(GpuImpl<G> *gpu, regs::Port port, const PllConfig &config, u
 template <Generation G>
     requires GenIn<G, regs::PTL>
 void disable_pll(GpuImpl<G> *gpu, regs::Port port);
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+TypecState read_typec(regs::Mmio<G> mmio);
+
+void log_typec(const TypecState &state);
+
+// Logs what a connected PHY lacks; true if there is nothing.
+bool verify_typec(const TypecState &state);
+
+// Takes the PHY of port TC1 from the Type-C subsystem.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+LilError connect_typec(GpuImpl<G> *gpu);
+
+// Gives the PHY of port TC1 back, whose PLL is off.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void disconnect_typec(GpuImpl<G> *gpu);
 
 // The slowest or fastest link that carries pixel_clock kHz at up to max_bpc bits per color, which
 // are lowered down to 6 before giving up; std::nullopt if there is none.
@@ -748,8 +946,7 @@ template <Generation G>
     requires GenIn<G, regs::PTL>
 void log_sink_link(GpuImpl<G> *gpu);
 
-// The eDP port that the VBT describes; std::nullopt if it has none on port A.
-std::optional<EdpPort> vbt_edp_port(const vbt::Bdb &bdb);
+VbtPorts vbt_ports(const vbt::Bdb &bdb);
 
 // The highest link rate of the panel as the symbol clock in kHz, or 0 if the VBT does not limit it.
 uint32_t vbt_panel_max_rate(const vbt::Bdb &bdb, vbt::Panel panel);
@@ -763,6 +960,15 @@ void power_up_edp_aux(GpuImpl<G> *gpu);
 template <Generation G>
     requires GenIn<G, regs::PTL>
 dp_aux::Channel edp_aux();
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+PowerState read_power(regs::Mmio<G> mmio);
+
+void log_power(const PowerState &power);
+
+// What the port or the pipe that lil drives it from lacks, or nullptr.
+const char *missing_power(const PowerState &power, regs::Port port);
 
 template <Generation G>
     requires GenIn<G, regs::PTL>
@@ -856,7 +1062,24 @@ template <Generation G>
     requires GenIn<G, regs::PTL>
 void disable_port(GpuImpl<G> *gpu, regs::Transcoder transcoder);
 
-// Enables the transcoder and pipe of config on port A's trained link, without planes.
+// Connects the disabled transcoder of config to its port, whose PLL runs, and sets up its packets.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void prepare_hdmi_transcoder(GpuImpl<G> *gpu, const ModeConfig &config);
+
+// Enables the HDMI port, whose transcoder runs.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void enable_hdmi_port(GpuImpl<G> *gpu, const ModeConfig &config);
+
+// Disables the HDMI port and undoes prepare_hdmi_transcoder() for the transcoder, which is
+// disabled.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+void disable_hdmi_port(GpuImpl<G> *gpu, regs::Transcoder transcoder);
+
+// Enables the transcoder and pipe of config, without planes, on port A's trained link or after
+// prepare_hdmi_transcoder().
 template <Generation G>
     requires GenIn<G, regs::PTL>
 void enable_pipe(GpuImpl<G> *gpu, const ModeConfig &config);
@@ -903,6 +1126,25 @@ void disable_plane(GpuImpl<G> *gpu, regs::Pipe pipe);
 template <Generation G>
     requires GenIn<G, regs::PTL>
 size_t read_edid_modes(GpuImpl<G> *gpu, LilModeInfo *out, size_t max, uint8_t *pnp_id);
+
+// Reads the EDID of the HDMI connector's sink into gpu->hdmi_sink; false if there is no sink.
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+bool probe_hdmi(GpuImpl<G> *gpu, LilConnector *connector);
+
+// Computes the signal for mode, whose pixel clock config has, and the packets for the sink.
+LilError compute_hdmi_config(
+    ModeConfig &config, const LilModeInfo &mode, const edid::CtaInfo &sink, bool reversal
+);
+
+template <Generation G>
+    requires GenIn<G, regs::PTL>
+HdmiConfig read_hdmi(regs::Mmio<G> mmio, regs::Transcoder transcoder);
+
+void log_hdmi(const HdmiConfig &hdmi);
+
+// Logs every field in which state differs from config; true if there is none.
+bool verify_hdmi(const HdmiConfig &config, const HdmiConfig &state);
 
 // The panel's backlight; its controller is fallback if the VBT does not select a valid one.
 VbtBacklight vbt_backlight(const vbt::Bdb &bdb, vbt::Panel panel, regs::PanelController fallback);

@@ -214,6 +214,10 @@ LilError compute_edp_config(GpuImpl<G> *gpu, const LilModeInfo &mode, ptl::ModeC
 	const auto &sink = gpu->edp_sink;
 	if (!boot.transcoder || !sink.dpcd_rev)
 		return LIL_UNSUPPORTED;
+	// The firmware powered the pipe that it lit the panel from, which may be another one.
+	if (*boot.transcoder != config.transcoder
+	    && ptl::missing_power(gpu->boot_display.power, Port::A))
+		return LIL_UNSUPPORTED;
 
 	uint32_t max_bpc = mode.bpc > 0 ? static_cast<uint32_t>(std::clamp(mode.bpc, 6, 12)) & ~1u : 8;
 	auto link = ptl::select_link(
@@ -225,7 +229,7 @@ LilError compute_edp_config(GpuImpl<G> *gpu, const LilModeInfo &mode, ptl::ModeC
 	config.lanes = link->lanes;
 	config.port_clock = link->rate;
 	bool ssc = gpu->edp.ssc && sink.ssc;
-	config.pll = ptl::compute_pll(link->rate, link->lanes, gpu->edp.lane_reversal, ssc);
+	config.pll = ptl::compute_edp_pll(link->rate, link->lanes, gpu->edp.lane_reversal, ssc);
 
 	ptl::EdpConfig edp;
 	// eDP 1.4 sinks that list their rates take the rate's index. Linux: intel_dp.c,
@@ -311,6 +315,7 @@ DisplayState read_display_state(GpuImpl<G> *gpu) {
 	auto mmio = gpu->mmio();
 	DisplayState state;
 
+	state.power = read_power(mmio);
 	state.cdclk = read_cdclk(mmio);
 	auto lp0_lp1 = regs::read<MTL_LATENCY_LP0_LP1>(mmio);
 	auto lp2_lp3 = regs::read<MTL_LATENCY_LP2_LP3>(mmio);
@@ -397,12 +402,16 @@ HwState read_hw_state(GpuImpl<G> *gpu, Port port) {
 	    get<TRANSCODER_CLK_SEL::Phy>(regs::read<TRANSCODER_CLK_SEL>(mmio, clock_transcoder));
 	if (port == Port::A)
 		state.edp = read_edp_state(gpu, clock_transcoder);
+	if (port == Port::Tc1)
+		state.typec = read_typec(mmio);
 
 	if (!state.transcoder)
 		return state;
 
 	auto transcoder = *state.transcoder;
 	auto pipe = static_cast<regs::Pipe>(std::to_underlying(transcoder));
+	if (port == Port::Tc1)
+		state.hdmi = read_hdmi(mmio, transcoder);
 
 	state.transcoder_enabled =
 	    get<TRANSCODER_CONF::Enable>(regs::read<TRANSCODER_CONF>(mmio, transcoder));
@@ -489,6 +498,16 @@ HwState read_hw_state(GpuImpl<G> *gpu, Port port) {
 	p.csc = get<PIPE_CSC_MODE::CscEnable>(csc);
 	p.output_csc = get<PIPE_CSC_MODE::OutputCscEnable>(csc);
 
+	auto mbus = regs::read<PIPE_MBUS_DBOX_CTL>(mmio, pipe);
+	state.mbus = {
+	    .a = get<PIPE_MBUS_DBOX_CTL::ACredit>(mbus),
+	    .b = get<PIPE_MBUS_DBOX_CTL::BCredit>(mbus),
+	    .i = get<PIPE_MBUS_DBOX_CTL::ICredit>(mbus),
+	    .regulate_b2b = get<PIPE_MBUS_DBOX_CTL::RegulateB2bTransactions>(mbus),
+	    .b2b_max = get<PIPE_MBUS_DBOX_CTL::B2bTransactionsMax>(mbus),
+	    .b2b_delay = get<PIPE_MBUS_DBOX_CTL::B2bTransactionsDelay>(mbus),
+	};
+
 	state.wm.linetime = get<WM_LINETIME::Linetime>(regs::read<WM_LINETIME>(mmio, pipe));
 	read_watermarks(mmio, pipe, state);
 
@@ -523,6 +542,7 @@ HwState read_hw_state(GpuImpl<G> *gpu, Port port) {
 template HwState read_hw_state(GpuImpl<Generation::PantherLake> *, Port);
 
 void log_display_state(const DisplayState &state) {
+	log_power(state.power);
 	lil_log(INFO, "ptl: CDCLK %u kHz\n", state.cdclk);
 	lil_log(
 	    INFO,
@@ -559,6 +579,8 @@ void log_hw_state(const HwState &state) {
 	const auto *name = port_name(state.port);
 	if (state.edp)
 		log_edp_panel(*state.edp);
+	if (state.typec)
+		log_typec(*state.typec);
 	log_pll(state.port, state.pll);
 
 	const auto &buf = state.buffer;
@@ -636,6 +658,10 @@ void log_hw_state(const HwState &state) {
 		    m_n.link_n,
 		    m_n.tu
 		);
+	}
+	if (state.hdmi) {
+		lil_log(INFO, "ptl: TMDS clock %u kHz\n", state.port_clock);
+		log_hdmi(*state.hdmi);
 	}
 
 	const auto &pc = state.pipe;
@@ -745,8 +771,15 @@ compute_config(GpuImpl<G> *gpu, Port port, const LilModeInfo &mode) {
 	ModeConfig config;
 	config.port = port;
 	config.transcoder = port_transcoder(port);
-	// lil does not turn off what the firmware lit on a port that lil does not know.
-	if (display.other_transcoders & (1 << std::to_underlying(config.transcoder)))
+	// lil does not turn off what the firmware lit on another port. Pipe C shares the DBUF slices of
+	// pipe B, all of whose blocks lil uses. Linux: skl_watermark.c, adlp_allowed_dbufs
+	unsigned needed = 1 << std::to_underlying(config.transcoder);
+	if (config.transcoder == Transcoder::B)
+		needed |= 1 << std::to_underlying(Transcoder::C);
+	const auto &port_state = gpu->port_state(port);
+	if (port_state.transcoder_enabled)
+		needed &= ~(1 << std::to_underlying(port_state.transcoder));
+	if (display.other_transcoders & needed)
 		return std::unexpected(LIL_UNSUPPORTED);
 	config.clock_phy = trans_clock_phy(port);
 	// No borders: blanking spans everything past the active area.
@@ -782,10 +815,20 @@ compute_config(GpuImpl<G> *gpu, Port port, const LilModeInfo &mode) {
 			pipe_ddb = gpu->boot_state.pipe_ddb;
 			break;
 		case Port::Tc1:
-			return std::unexpected(LIL_UNSUPPORTED);
+			reversal = gpu->hdmi.lane_reversal;
+			if (auto err = compute_hdmi_config(
+			        config, mode, gpu->hdmi_sink ? gpu->hdmi_sink->cta : edid::CtaInfo{}, reversal
+			    );
+			    err != LIL_SUCCESS)
+				return std::unexpected(err);
+			// Pipe B's half of the DBUF, which the firmware did not allocate. Linux:
+			// skl_watermark.c, mbus_ddb_offset()
+			pipe_ddb = {.start = 0, .end = 2048};
+			break;
 	}
 
-	// Linux: intel_ddi.c, intel_ddi_init_dp_buf_reg() and mtl_port_buf_ctl_program()
+	// Linux: intel_ddi.c, intel_ddi_init_dp_buf_reg() and mtl_port_buf_ctl_program(), for HDMI
+	// intel_ddi_enable_hdmi()
 	config.buffer = {
 	    .enabled = true,
 	    .d2d = true,
@@ -810,6 +853,16 @@ compute_config(GpuImpl<G> *gpu, Port port, const LilModeInfo &mode) {
 	p.pixel_rounding_truncate = true;
 	p.fb_passthrough = true;
 	p.alpha_bypass = true;
+
+	// Linux: skl_watermark.c, pipe_mbus_dbox_ctl()
+	config.mbus = {
+	    .a = static_cast<uint8_t>(display.power.mbus_joined ? 12 : 8),
+	    .b = 10,
+	    .i = 2,
+	    .regulate_b2b = true,
+	    .b2b_max = 16,
+	    .b2b_delay = 1,
+	};
 
 	// A fixed refresh rate: every frame is vtotal lines. The guardband reaches back to the start
 	// of vertical blank, as Linux's guardband for HDMI does; for DisplayPort Linux uses a shorter
@@ -931,7 +984,11 @@ bool verify(const ModeConfig &config, const HwState &state) {
 	check("transcoder clock", config.clock_phy, state.clock_phy);
 	check("lanes", config.lanes, state.lanes);
 	check("port clock", config.port_clock, state.port_clock);
+	if (state.typec && !verify_typec(*state.typec))
+		same = false;
 	if (!verify_pll(config.pll, state.pll))
+		same = false;
+	if (config.hdmi && state.hdmi && !verify_hdmi(*config.hdmi, *state.hdmi))
 		same = false;
 	check("port bpc", config.bpc, state.bpc);
 	check("pipe bpc", config.bpc, state.pipe_bpc);
@@ -965,6 +1022,12 @@ bool verify(const ModeConfig &config, const HwState &state) {
 	check("gamma mode", cfg.gamma_mode, hw.gamma_mode);
 	check("CSC", cfg.csc, hw.csc);
 	check("output CSC", cfg.output_csc, hw.output_csc);
+	check("MBUS A credits", config.mbus.a, state.mbus.a);
+	check("MBUS B credits", config.mbus.b, state.mbus.b);
+	check("MBUS I credits", config.mbus.i, state.mbus.i);
+	check("MBUS transaction regulation", config.mbus.regulate_b2b, state.mbus.regulate_b2b);
+	check("MBUS transaction maximum", config.mbus.b2b_max, state.mbus.b2b_max);
+	check("MBUS transaction delay", config.mbus.b2b_delay, state.mbus.b2b_delay);
 	if (!verify_watermarks(config.wm, state.wm))
 		same = false;
 
