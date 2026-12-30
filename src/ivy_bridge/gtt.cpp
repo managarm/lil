@@ -27,7 +27,7 @@ void GpuOps<G>::gtt_clear() {
 
 template <Generation G>
     requires GenIn<G, regs::SNB | regs::IVB>
-void GpuOps<G>::gtt_map(uint64_t host, GpuAddr gpu_addr) {
+void GpuOps<G>::gtt_map(uint64_t host, GpuAddr gpu_addr, uint8_t) {
 	if ((host & ~0xFFFFFFFFFF) != 0)
 		lil_panic("Ivy Bridge GPU only supports 40-bit host addresses");
 
@@ -38,5 +38,5 @@ void GpuOps<G>::gtt_map(uint64_t host, GpuAddr gpu_addr) {
 
 template void GpuOps<Generation::SandyBridge>::gtt_clear();
 template void GpuOps<Generation::IvyBridge>::gtt_clear();
-template void GpuOps<Generation::SandyBridge>::gtt_map(uint64_t, GpuAddr);
-template void GpuOps<Generation::IvyBridge>::gtt_map(uint64_t, GpuAddr);
+template void GpuOps<Generation::SandyBridge>::gtt_map(uint64_t, GpuAddr, uint8_t);
+template void GpuOps<Generation::IvyBridge>::gtt_map(uint64_t, GpuAddr, uint8_t);

@@ -264,7 +264,10 @@ typedef struct LilGpu {
 	void (*process_interrupt)(struct LilGpu *gpu);
 
 	void (*vmem_clear)(struct LilGpu *gpu);
-	void (*vmem_map)(struct LilGpu *gpu, uint64_t host, GpuAddr gpu_addr);
+	// pat_index (0 to 3) selects how accesses through the mapping are cached, as Linux's xe driver
+	// programs the PAT: 2 is coherent with the CPU's caches and 3 is uncached, as for scanout. GPUs
+	// before Panther Lake ignore it.
+	void (*vmem_map)(struct LilGpu *gpu, uint64_t host, GpuAddr gpu_addr, uint8_t pat_index);
 
 	// Checks whether the count CRTCs can have their modes at the same time, with every other CRTC
 	// disabled, without changing the hardware; modes[i] is the mode of crtcs[i]. NULL if the GPU

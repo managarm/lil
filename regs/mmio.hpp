@@ -62,21 +62,31 @@ volatile uint32_t *ptr(Mmio<G> mmio, uint32_t offset) {
 	return reinterpret_cast<volatile uint32_t *>(mmio.base() + offset);
 }
 
+template <Generation G>
+uint32_t load_raw(Mmio<G> mmio, uint32_t offset) {
+	uint32_t raw = *ptr(mmio, offset);
+	trace("read ", offset, raw);
+	return raw;
+}
+
+template <Generation G>
+void store_raw(Mmio<G> mmio, uint32_t offset, uint32_t raw) {
+	trace("write", offset, raw);
+	*ptr(mmio, offset) = raw;
+}
+
 template <typename Reg, Generation G>
 uint32_t load(Mmio<G> mmio, size_t slot) {
 	static_assert(Reg::gens.has(G), "the register does not exist on this generation");
 	static_assert(Reg::access != Access::WO, "the register is write-only");
-	uint32_t raw = *ptr(mmio, Reg::addresses[slot]);
-	trace("read ", Reg::addresses[slot], raw);
-	return raw;
+	return load_raw(mmio, Reg::addresses[slot]);
 }
 
 template <typename Reg, Generation G>
 void store(Mmio<G> mmio, size_t slot, uint32_t raw) {
 	static_assert(Reg::gens.has(G), "the register does not exist on this generation");
 	static_assert(Reg::access != Access::RO, "the register is read-only");
-	trace("write", Reg::addresses[slot], raw);
-	*ptr(mmio, Reg::addresses[slot]) = raw;
+	store_raw(mmio, Reg::addresses[slot], raw);
 }
 
 template <typename Reg, Generation G>
@@ -114,11 +124,13 @@ Value<Reg, G> read(Mmio<G> mmio, detail::index_t<Reg> index) {
 
 template <SingleRegister Reg, Generation G>
 void write(Mmio<G> mmio, Value<Reg, G> value) {
+	static_assert(!Reg::masked, "masked registers are written with write_masked()");
 	detail::store<Reg>(mmio, 0, value.raw());
 }
 
 template <IndexedRegister Reg, Generation G>
 void write(Mmio<G> mmio, detail::index_t<Reg> index, Value<Reg, G> value) {
+	static_assert(!Reg::masked, "masked registers are written with write_masked()");
 	detail::store<Reg>(mmio, detail::slot<Reg, G>(index), value.raw());
 }
 
@@ -134,6 +146,26 @@ template <IndexedRegister Reg, Generation G, typename... Fs>
     requires(sizeof...(Fs) > 0 && (FieldOf<Fs, Reg> && ...))
 void write(Mmio<G> mmio, detail::index_t<Reg> index, Fs... fields) {
 	write(mmio, index, Value<Reg, G>{}.set(fields...));
+}
+
+// Writes of the given fields of a masked register; all other bits keep their values.
+
+template <SingleRegister Reg, Generation G, typename... Fs>
+    requires(sizeof...(Fs) > 0 && (FieldOf<Fs, Reg> && ...))
+void write_masked(Mmio<G> mmio, Fs... fields) {
+	static_assert(Reg::masked, "the register is not masked");
+	auto mask = detail::mask_of<Reg, G>(fields...);
+	detail::store<Reg>(mmio, 0, mask << 16 | Value<Reg, G>{}.set(fields...).raw());
+}
+
+template <IndexedRegister Reg, Generation G, typename... Fs>
+    requires(sizeof...(Fs) > 0 && (FieldOf<Fs, Reg> && ...))
+void write_masked(Mmio<G> mmio, detail::index_t<Reg> index, Fs... fields) {
+	static_assert(Reg::masked, "the register is not masked");
+	auto mask = detail::mask_of<Reg, G>(fields...);
+	detail::store<Reg>(
+	    mmio, detail::slot<Reg, G>(index), mask << 16 | Value<Reg, G>{}.set(fields...).raw()
+	);
 }
 
 // Read-modify-write, either of the given fields or through a callable taking Value &.
@@ -164,6 +196,18 @@ void modify(Mmio<G> mmio, detail::index_t<Reg> index, Fn &&fn) {
 	auto value = detail::read_for_modify<Reg>(mmio, detail::slot<Reg, G>(index));
 	std::forward<Fn>(fn)(value);
 	write(mmio, index, value);
+}
+
+// Accesses by address, for lists of registers and values that are only known at run time.
+
+template <Generation G>
+uint32_t read_raw(Mmio<G> mmio, uint32_t address) {
+	return detail::load_raw(mmio, address);
+}
+
+template <Generation G>
+void write_raw(Mmio<G> mmio, uint32_t address, uint32_t raw) {
+	detail::store_raw(mmio, address, raw);
 }
 
 // Reads a register only to flush preceding writes to the hardware.

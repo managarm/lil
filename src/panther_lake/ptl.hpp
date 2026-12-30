@@ -17,6 +17,7 @@
 #include "src/dp-aux.hpp"
 #include "src/dp-link-training.hpp"
 #include "src/edid.hpp"
+#include "src/panther_lake/gt.hpp"
 
 namespace ptl {
 
@@ -745,10 +746,12 @@ struct GpuOps<G> : Gpu {
 	std::array<ptl::PipeState, regs::all<regs::Pipe, G>.size()> pipes{};
 	std::array<ptl::PortState, regs::all<regs::Port, G>.size()> ports{};
 
+	ptl::gt::State gt;
+
 	ptl::PortState &port_state(regs::Port port) { return ports[std::to_underlying(port)]; }
 
 	void gtt_clear();
-	void gtt_map(uint64_t host, GpuAddr gpu_addr);
+	void gtt_map(uint64_t host, GpuAddr gpu_addr, uint8_t pat_index);
 
 	// Implements LilGpu::check_modeset().
 	LilError check_crtc_modes(size_t count, LilCrtc *const *crtcs, const LilModeInfo *modes);
